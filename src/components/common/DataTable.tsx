@@ -1,14 +1,17 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Search,
   Filter,
   ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
   MoreVertical,
   ChevronLeft,
   ChevronRight,
   Eye,
   Edit2,
-  Trash2
+  Trash2,
+  X
 } from 'lucide-react';
 
 export interface Column<T> {
@@ -16,7 +19,16 @@ export interface Column<T> {
   header: string;
   render?: (row: T, index: number) => React.ReactNode;
   sortable?: boolean;
+  sortValue?: (row: T) => string | number;
+  searchValue?: (row: T) => string;
   className?: string;
+}
+
+export interface DataTableFilter<T> {
+  key: string;
+  label: string;
+  options: { label: string; value: string }[];
+  match: (row: T, value: string) => boolean;
 }
 
 interface DataTableProps<T> {
@@ -31,6 +43,24 @@ interface DataTableProps<T> {
   onView?: (row: T) => void;
   customActions?: (row: T) => React.ReactNode;
   enableSelection?: boolean;
+  bulkActions?: (selectedRows: T[], clearSelection: () => void) => React.ReactNode;
+  filters?: DataTableFilter<T>[];
+}
+
+function extractPrimitiveSearchText(val: unknown, depth = 0): string {
+  if (val === null || val === undefined || depth > 2) return '';
+  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+    return String(val);
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => extractPrimitiveSearchText(item, depth + 1)).join(' ');
+  }
+  if (typeof val === 'object') {
+    return Object.values(val as Record<string, unknown>)
+      .map((item) => extractPrimitiveSearchText(item, depth + 1))
+      .join(' ');
+  }
+  return '';
 }
 
 export function DataTable<T extends Record<string, any>>({
@@ -44,13 +74,19 @@ export function DataTable<T extends Record<string, any>>({
   onDelete,
   onView,
   customActions,
-  enableSelection = true,
+  enableSelection = false,
+  bulkActions,
+  filters,
 }: DataTableProps<T>) {
   const [searchTerm, setSearchTerm] = useState('');
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
+  const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
+  const [showFilterPanel, setShowFilterPanel] = useState(false);
+  const [activeFilters, setActiveFilters] = useState<Record<string, string>>({});
+  const filterPopoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!activeMenuId) return;
@@ -64,24 +100,111 @@ export function DataTable<T extends Record<string, any>>({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [activeMenuId]);
 
-  // Filter based on search term
+  useEffect(() => {
+    if (!showFilterPanel) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (filterPopoverRef.current && !filterPopoverRef.current.contains(e.target as Node)) {
+        setShowFilterPanel(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [showFilterPanel]);
+
+  // Clear stale selected IDs when underlying data changes
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const validIds = new Set(data.map(keyExtractor));
+      const next = new Set([...prev].filter((id) => validIds.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [data, keyExtractor]);
+
+  const activeFilterCount = useMemo(
+    () => Object.values(activeFilters).filter(Boolean).length,
+    [activeFilters]
+  );
+
+  // Filter based on activeFilters & search term
   const filteredData = useMemo(() => {
-    if (!searchTerm.trim()) return data;
+    let result = data;
+
+    if (filters && activeFilterCount > 0) {
+      result = result.filter((row) =>
+        filters.every((f) => {
+          const val = activeFilters[f.key];
+          return !val || f.match(row, val);
+        })
+      );
+    }
+
+    if (!searchTerm.trim()) return result;
     const term = searchTerm.toLowerCase();
-    return data.filter((row) =>
-      Object.values(row).some((val) =>
-        val !== null && val !== undefined && String(val).toLowerCase().includes(term)
-      )
-    );
-  }, [data, searchTerm]);
+    return result.filter((row) => {
+      const colMatch = columns.some((col) => {
+        if (col.searchValue) {
+          return col.searchValue(row).toLowerCase().includes(term);
+        }
+        return false;
+      });
+      if (colMatch) return true;
+      return Object.values(row).some((val) =>
+        extractPrimitiveSearchText(val).toLowerCase().includes(term)
+      );
+    });
+  }, [data, searchTerm, filters, activeFilters, activeFilterCount, columns]);
+
+  // Apply sorting
+  const sortedData = useMemo(() => {
+    if (!sortConfig) return filteredData;
+    const targetCol = columns.find((c) => c.key === sortConfig.key);
+    if (!targetCol) return filteredData;
+
+    const getVal = (row: T): string | number => {
+      if (targetCol.sortValue) return targetCol.sortValue(row);
+      const raw = row[targetCol.key];
+      if (typeof raw === 'number') return raw;
+      if (raw === null || raw === undefined) return '';
+      if (typeof raw === 'object') return extractPrimitiveSearchText(raw).trim();
+      return String(raw);
+    };
+
+    const sorted = [...filteredData].sort((a, b) => {
+      const va = getVal(a);
+      const vb = getVal(b);
+      if (typeof va === 'number' && typeof vb === 'number') {
+        return sortConfig.direction === 'asc' ? va - vb : vb - va;
+      }
+      const cmp = String(va).localeCompare(String(vb), 'vi', { numeric: true, sensitivity: 'base' });
+      return sortConfig.direction === 'asc' ? cmp : -cmp;
+    });
+    return sorted;
+  }, [filteredData, sortConfig, columns]);
 
   // Pagination calculation
-  const totalPages = Math.ceil(filteredData.length / rowsPerPage) || 1;
-  const startIndex = (currentPage - 1) * rowsPerPage;
+  const totalPages = Math.ceil(sortedData.length / rowsPerPage) || 1;
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * rowsPerPage;
   const paginatedData = useMemo(
-    () => filteredData.slice(startIndex, startIndex + rowsPerPage),
-    [filteredData, startIndex, rowsPerPage]
+    () => sortedData.slice(startIndex, startIndex + rowsPerPage),
+    [sortedData, startIndex, rowsPerPage]
   );
+
+  const handleSortColumn = (colKey: string) => {
+    setSortConfig((prev) => {
+      if (!prev || prev.key !== colKey) return { key: colKey, direction: 'asc' };
+      if (prev.direction === 'asc') return { key: colKey, direction: 'desc' };
+      return null;
+    });
+    setCurrentPage(1);
+  };
+
+  const firstSortableCol = columns.find((c) => c.sortable) || columns[0];
+  const handleGlobalSortAZ = () => {
+    if (!firstSortableCol) return;
+    handleSortColumn(firstSortableCol.key);
+  };
 
   // Toggle selection
   const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -101,6 +224,17 @@ export function DataTable<T extends Record<string, any>>({
     });
   };
 
+  const selectedRows = useMemo(
+    () => data.filter((row) => selectedIds.has(keyExtractor(row))),
+    [data, selectedIds, keyExtractor]
+  );
+
+  const clearSelection = () => setSelectedIds(new Set());
+
+  const isGlobalSortActive = Boolean(sortConfig);
+  const globalSortLabel =
+    sortConfig?.direction === 'desc' ? 'Sort By Z-A' : 'Sort By A-Z';
+
   return (
     <div className="rounded-xl border border-gray-100 bg-white shadow-xs overflow-hidden">
       {/* Top Header */}
@@ -108,15 +242,103 @@ export function DataTable<T extends Record<string, any>>({
         <div className="flex flex-col gap-3 border-b border-gray-100 p-4 sm:flex-row sm:items-center sm:justify-between">
           <h2 className="text-base font-bold text-gray-900">{title}</h2>
           <div className="flex items-center gap-2">
-            <button className="flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 transition cursor-pointer">
-              <Filter className="h-3.5 w-3.5 text-gray-400" />
-              <span>Filter</span>
-            </button>
-            <button className="flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 transition cursor-pointer">
-              <ArrowUpDown className="h-3.5 w-3.5 text-gray-400" />
-              <span>Sort By A-Z</span>
+            {filters && filters.length > 0 && (
+              <div className="relative" ref={filterPopoverRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowFilterPanel((prev) => !prev)}
+                  className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    activeFilterCount > 0 || showFilterPanel
+                      ? 'border-blue-300 bg-blue-50 text-blue-700'
+                      : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+                  }`}
+                >
+                  <Filter className={`h-3.5 w-3.5 ${activeFilterCount > 0 ? 'text-blue-600' : 'text-gray-400'}`} />
+                  <span>Filter{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}</span>
+                </button>
+
+                {showFilterPanel && (
+                  <div className="absolute right-0 z-30 mt-2 w-72 rounded-xl border border-gray-200 bg-white p-4 shadow-xl space-y-3 animate-in fade-in">
+                    <div className="flex items-center justify-between border-b border-gray-100 pb-2">
+                      <span className="text-xs font-bold text-gray-800">Bộ Lọc Dữ Liệu</span>
+                      {activeFilterCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveFilters({});
+                            setCurrentPage(1);
+                          }}
+                          className="text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          Xóa bộ lọc
+                        </button>
+                      )}
+                    </div>
+                    {filters.map((f) => (
+                      <div key={f.key} className="space-y-1">
+                        <label className="text-[11px] font-semibold text-gray-600">{f.label}</label>
+                        <select
+                          value={activeFilters[f.key] || ''}
+                          onChange={(e) => {
+                            setActiveFilters((prev) => ({ ...prev, [f.key]: e.target.value }));
+                            setCurrentPage(1);
+                          }}
+                          className="w-full rounded-lg border border-gray-200 bg-gray-50/70 px-2.5 py-1.5 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                        >
+                          <option value="">-- Tất cả --</option>
+                          {f.options.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {firstSortableCol && (
+              <button
+                type="button"
+                onClick={handleGlobalSortAZ}
+                title={`Sắp xếp theo ${firstSortableCol.header}`}
+                className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                  isGlobalSortActive
+                    ? 'border-blue-300 bg-blue-50 text-blue-700'
+                    : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+                }`}
+              >
+                {sortConfig?.direction === 'asc' ? (
+                  <ArrowUp className="h-3.5 w-3.5 text-blue-600" />
+                ) : sortConfig?.direction === 'desc' ? (
+                  <ArrowDown className="h-3.5 w-3.5 text-blue-600" />
+                ) : (
+                  <ArrowUpDown className="h-3.5 w-3.5 text-gray-400" />
+                )}
+                <span>{globalSortLabel}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Selection Bar */}
+      {enableSelection && selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-100 bg-blue-50/70 px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-2 font-semibold text-blue-900">
+            <span>Đã chọn {selectedIds.size} mục</span>
+            <button
+              type="button"
+              onClick={clearSelection}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+              <span>Bỏ chọn</span>
             </button>
           </div>
+          {bulkActions && <div className="flex items-center gap-2">{bulkActions(selectedRows, clearSelection)}</div>}
         </div>
       )}
 
@@ -173,14 +395,29 @@ export function DataTable<T extends Record<string, any>>({
                   />
                 </th>
               )}
-              {columns.map((col) => (
-                <th key={col.key} className={`px-4 py-3 ${col.className || ''}`}>
-                  <div className="flex items-center gap-1.5">
-                    <span>{col.header}</span>
-                    {col.sortable && <ArrowUpDown className="h-3 w-3 text-gray-400" />}
-                  </div>
-                </th>
-              ))}
+              {columns.map((col) => {
+                const isSorted = sortConfig?.key === col.key;
+                return (
+                  <th
+                    key={col.key}
+                    onClick={col.sortable ? () => handleSortColumn(col.key) : undefined}
+                    className={`px-4 py-3 ${col.sortable ? 'cursor-pointer select-none hover:bg-gray-100/70 hover:text-gray-700 transition' : ''} ${col.className || ''}`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span>{col.header}</span>
+                      {col.sortable && (
+                        isSorted && sortConfig?.direction === 'asc' ? (
+                          <ArrowUp className="h-3 w-3 text-blue-600 shrink-0" />
+                        ) : isSorted && sortConfig?.direction === 'desc' ? (
+                          <ArrowDown className="h-3 w-3 text-blue-600 shrink-0" />
+                        ) : (
+                          <ArrowUpDown className="h-3 w-3 text-gray-400 shrink-0" />
+                        )
+                      )}
+                    </div>
+                  </th>
+                );
+              })}
               {(onEdit || onDelete || onView || customActions) && (
                 <th className="w-16 px-4 py-3 text-right">Action</th>
               )}
@@ -303,14 +540,14 @@ export function DataTable<T extends Record<string, any>>({
       {/* Pagination Footer */}
       <div className="flex flex-col gap-3 border-t border-gray-100 p-4 sm:flex-row sm:items-center sm:justify-between text-xs text-gray-500">
         <div>
-          Showing {filteredData.length === 0 ? 0 : startIndex + 1} to{' '}
-          {Math.min(startIndex + rowsPerPage, filteredData.length)} of {filteredData.length} entries
+          Showing {sortedData.length === 0 ? 0 : startIndex + 1} to{' '}
+          {Math.min(startIndex + rowsPerPage, sortedData.length)} of {sortedData.length} entries
         </div>
 
         <div className="flex items-center gap-1">
           <button
             onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-            disabled={currentPage === 1}
+            disabled={safePage === 1}
             className="flex h-8 items-center gap-1 rounded-lg border border-gray-200 px-2.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
@@ -318,7 +555,7 @@ export function DataTable<T extends Record<string, any>>({
           </button>
 
           {Array.from({ length: totalPages }, (_, i) => i + 1)
-            .filter((p) => p === 1 || p === totalPages || Math.abs(p - currentPage) <= 1)
+            .filter((p) => p === 1 || p === totalPages || Math.abs(p - safePage) <= 1)
             .map((page, idx, arr) => {
               const prev = arr[idx - 1];
               return (
@@ -327,7 +564,7 @@ export function DataTable<T extends Record<string, any>>({
                   <button
                     onClick={() => setCurrentPage(page)}
                     className={`flex h-8 w-8 items-center justify-center rounded-lg text-xs font-semibold transition cursor-pointer ${
-                      currentPage === page
+                      safePage === page
                         ? 'bg-[#3d5ee1] text-white shadow-xs'
                         : 'border border-gray-200 text-gray-700 hover:bg-gray-50'
                     }`}
@@ -340,7 +577,7 @@ export function DataTable<T extends Record<string, any>>({
 
           <button
             onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-            disabled={currentPage === totalPages || totalPages === 0}
+            disabled={safePage === totalPages || totalPages === 0}
             className="flex h-8 items-center gap-1 rounded-lg border border-gray-200 px-2.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <span>Next</span>

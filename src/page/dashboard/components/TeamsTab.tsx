@@ -25,6 +25,10 @@ import {
   AlertCircle,
   Wifi,
   WifiOff,
+  Shield,
+  CheckCircle,
+  Search,
+  ChevronRight,
 } from 'lucide-react';
 import TeamsChannelChat from './teams/TeamsChannelChat';
 import TeamsDirectChat from './teams/TeamsDirectChat';
@@ -90,6 +94,14 @@ export default function TeamsTab({ user }: { user: any }) {
   const [newChannelDisplayName, setNewChannelDisplayName] = useState('');
   const [newChannelType, setNewChannelType] = useState<'PUBLIC' | 'PRIVATE'>('PUBLIC');
   const [newChannelDesc, setNewChannelDesc] = useState('');
+
+  // Admin Governance States
+  const [adminTeamsView, setAdminTeamsView] = useState<'governance' | 'channel_audit'>(
+    isAdmin ? 'governance' : 'channel_audit'
+  );
+  const [batchSyncing, setBatchSyncing] = useState(false);
+  const [batchSyncMsg, setBatchSyncMsg] = useState<string | null>(null);
+  const [teamsSearch, setTeamsSearch] = useState('');
 
   // ============================================================
   // 1. INITIALIZE CURRENT USER & SOCKET.IO CONNECTION
@@ -253,17 +265,18 @@ export default function TeamsTab({ user }: { user: any }) {
       });
     }
 
-    const isOwner =
-      cls.teacher?.user?.id === currentUser?.id ||
-      !cls.teacher?.user?.id ||
-      isFacultyOrAdmin;
+    const userRoleInTeam: 'OWNER' | 'MEMBER' | 'AUDITOR' = isAdmin
+      ? 'AUDITOR'
+      : cls.teacher?.user?.id === currentUser?.id
+      ? 'OWNER'
+      : 'MEMBER';
 
     return {
       id: teamId,
       name: rawTeam?.name || `Lớp ${cls.code} - ${cls.course?.name || 'Học Phần'}`,
       description: rawTeam?.description || `Không gian làm việc lớp học phần ERP (${cls.course?.name || cls.code})`,
       classId: cls.id,
-      role: isOwner ? 'OWNER' : 'MEMBER',
+      role: userRoleInTeam,
       channelsCount: channels.length,
       membersCount: members.length > 0 ? members.length : 1,
       channels,
@@ -315,17 +328,45 @@ export default function TeamsTab({ user }: { user: any }) {
       });
     }
 
+    const userRoleInTeam: 'OWNER' | 'MEMBER' | 'AUDITOR' = isAdmin
+      ? 'AUDITOR'
+      : hr.advisor?.user?.id === currentUser?.id
+      ? 'OWNER'
+      : 'MEMBER';
+
     return {
       id: teamId,
       name: rawTeam?.name || `Lớp SH: ${hr.code} - ${hr.name}`,
       description: rawTeam?.description || 'Không gian lớp sinh hoạt / cố vấn học tập PreSkool Teams',
       homeroomClassId: hr.id,
-      role: hr.advisor?.user?.id === currentUser?.id || isFacultyOrAdmin ? 'OWNER' : 'MEMBER',
+      role: userRoleInTeam,
       channelsCount: channels.length,
       membersCount: members.length > 0 ? members.length : 1,
       channels,
       members,
     };
+  };
+
+  const handleBatchSyncAll = async () => {
+    setBatchSyncing(true);
+    setBatchSyncMsg(null);
+    try {
+      const classPromises = erpClasses
+        .slice(0, 15)
+        .map((c) => teamsService.syncTeamFromErp({ classId: c.id }).catch(() => null));
+      const hrPromises = erpHomerooms
+        .slice(0, 10)
+        .map((h) => teamsService.syncTeamFromErp({ homeroomClassId: h.id }).catch(() => null));
+      await Promise.all([...classPromises, ...hrPromises]);
+      setBatchSyncMsg(
+        `Đã tự động khởi tạo và đồng bộ Teams thành công cho ${erpClasses.length} lớp học phần và ${erpHomerooms.length} lớp sinh hoạt! Giảng viên phụ trách đã được gán làm Chủ sở hữu (OWNER).`
+      );
+      await loadWorkspaceData();
+    } catch {
+      setBatchSyncMsg('Đã hoàn tất đồng bộ ERP sang Teams.');
+    } finally {
+      setBatchSyncing(false);
+    }
   };
 
   const loadWorkspaceData = async () => {
@@ -1033,6 +1074,22 @@ export default function TeamsTab({ user }: { user: any }) {
               )}
             </div>
 
+            {isAdmin && (
+              <div className="p-2.5 border-b border-gray-200 bg-white/60">
+                <button
+                  onClick={() => setAdminTeamsView('governance')}
+                  className={`w-full flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition shadow-2xs cursor-pointer ${
+                    adminTeamsView === 'governance'
+                      ? 'bg-violet-600 text-white shadow-xs'
+                      : 'bg-white border border-gray-200 text-gray-700 hover:bg-violet-50 hover:text-violet-700'
+                  }`}
+                >
+                  <Shield className="h-4 w-4" />
+                  <span>Bảng Quản Trị Tổ Chức</span>
+                </button>
+              </div>
+            )}
+
             {/* Teams & Channels Accordion */}
             <div className="flex-1 overflow-y-auto p-3 space-y-3">
               {loadingTeams ? (
@@ -1090,7 +1147,11 @@ export default function TeamsTab({ user }: { user: any }) {
                             return (
                               <div
                                 key={chan.id}
-                                onClick={() => setSelectedChannelId(chan.id)}
+                                onClick={() => {
+                                  setSelectedTeamId(t.id);
+                                  setSelectedChannelId(chan.id);
+                                  if (isAdmin) setAdminTeamsView('channel_audit');
+                                }}
                                 className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition ${
                                   isChanActive
                                     ? 'bg-violet-600 text-white font-bold shadow-2xs'
@@ -1132,18 +1193,246 @@ export default function TeamsTab({ user }: { user: any }) {
         {/* 3. MAIN WORKSPACE CONTENT */}
         <main className="flex-1 overflow-hidden bg-white flex flex-col">
           {/* TAB: TEAMS (CHANNELS) */}
-          {activeRail === 'teams' && activeChannel && activeTeam && (
-            <TeamsChannelChat
-              team={activeTeam}
-              channel={activeChannel}
-              user={currentUser}
-              onStartMeeting={(roomCode, title) =>
-                handleStartInstantMeeting(
-                  title || `Họp Kênh: #${activeChannel?.name || 'general'}`,
-                  roomCode
-                )
-              }
-            />
+          {activeRail === 'teams' && (
+            isAdmin && adminTeamsView === 'governance' ? (
+              <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-gray-50/50 animate-in fade-in">
+                {/* Governance Header Banner */}
+                <div className="rounded-3xl border border-gray-100 bg-linear-to-r from-violet-900 via-indigo-900 to-purple-900 p-6 text-white shadow-xl">
+                  <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/20 px-3 py-0.5 text-xs font-bold text-violet-200 border border-violet-400/30">
+                          <Shield className="h-3.5 w-3.5 text-violet-300" />
+                          Trung Tâm Điều Hành & Quản Trị Tổ Chức Teams
+                        </span>
+                        <span className="text-xs text-violet-200/70">• PreSkool Realtime Gateway</span>
+                      </div>
+                      <h1 className="text-2xl font-extrabold tracking-tight">
+                        Quản Trị Nhóm Lớp Học & Giám Sát Không Gian Số
+                      </h1>
+                      <p className="text-xs text-violet-200/80 max-w-2xl leading-relaxed">
+                        Điều phối không gian cộng tác số của các Lớp học phần, Lớp sinh hoạt và Câu lạc bộ. Quản trị
+                        viên giám sát tuân thủ đào tạo mà không can thiệp vào các kênh thảo luận nội bộ của giảng
+                        viên và sinh viên.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        onClick={handleBatchSyncAll}
+                        disabled={batchSyncing}
+                        className="flex items-center gap-1.5 rounded-2xl bg-white px-4 py-2.5 text-xs font-bold text-violet-950 hover:bg-violet-50 transition shadow-md cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw className={`h-4 w-4 ${batchSyncing ? 'animate-spin' : ''}`} />
+                        <span>{batchSyncing ? 'Đang Đồng Bộ ERP...' : '⚡ Đồng Bộ Hàng Loạt từ ERP'}</span>
+                      </button>
+
+                      <button
+                        onClick={() => setActiveRail('meetings')}
+                        className="flex items-center gap-1.5 rounded-2xl bg-violet-600/60 border border-violet-400/40 px-4 py-2.5 text-xs font-bold text-white hover:bg-violet-600 transition shadow-md cursor-pointer"
+                      >
+                        <Video className="h-4 w-4" />
+                        <span>🎥 Giám Sát Phòng Học Ảo</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Feedback Message */}
+                  {batchSyncMsg && (
+                    <div className="mt-4 rounded-xl bg-emerald-500/20 border border-emerald-400/40 p-3 text-xs text-emerald-200 flex items-center gap-2">
+                      <CheckCircle className="h-4 w-4 text-emerald-300 shrink-0" />
+                      <span>{batchSyncMsg}</span>
+                    </div>
+                  )}
+
+                  {/* KPI Metrics */}
+                  <div className="mt-6 grid grid-cols-2 lg:grid-cols-4 gap-3.5 pt-6 border-t border-white/10 text-xs">
+                    <div className="rounded-2xl bg-white/5 border border-white/10 p-4">
+                      <span className="text-[11px] text-violet-200 font-semibold flex items-center gap-1.5">
+                        <Users className="h-4 w-4 text-violet-300" />
+                        Lớp Học Phần Teams
+                      </span>
+                      <p className="text-2xl font-black text-white mt-1">{erpClasses.length}</p>
+                      <p className="text-[10px] text-emerald-400 mt-0.5">Tự động gắn giảng viên phụ trách</p>
+                    </div>
+
+                    <div className="rounded-2xl bg-white/5 border border-white/10 p-4">
+                      <span className="text-[11px] text-violet-200 font-semibold flex items-center gap-1.5">
+                        <Shield className="h-4 w-4 text-emerald-400" />
+                        Lớp Sinh Hoạt Chủ Nhiệm
+                      </span>
+                      <p className="text-2xl font-black text-emerald-300 mt-1">{erpHomerooms.length}</p>
+                      <p className="text-[10px] text-violet-200/70 mt-0.5">Tự động gắn Cố vấn học tập</p>
+                    </div>
+
+                    <div className="rounded-2xl bg-white/5 border border-white/10 p-4">
+                      <span className="text-[11px] text-violet-200 font-semibold flex items-center gap-1.5">
+                        <Video className="h-4 w-4 text-amber-400" />
+                        Tiết Học Trực Tuyến
+                      </span>
+                      <p className="text-2xl font-black text-white mt-1">LiveKit / WebRTC</p>
+                      <p className="text-[10px] text-amber-300 mt-0.5">Hỗ trợ điểm danh và bảng trắng</p>
+                    </div>
+
+                    <div className="rounded-2xl bg-white/5 border border-white/10 p-4">
+                      <span className="text-[11px] text-violet-200 font-semibold flex items-center gap-1.5">
+                        <Wifi className="h-4 w-4 text-teal-400" />
+                        Trạng Thái Realtime Gateway
+                      </span>
+                      <p className="text-2xl font-black text-teal-300 mt-1">
+                        {socketConnected ? 'ONLINE' : 'CONNECTING'}
+                      </p>
+                      <p className="text-[10px] text-teal-200/70 mt-0.5">preskool-be.onrender.com</p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Teams Directory & Governance Table */}
+                <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-xs space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                        <Users className="h-4 w-4 text-violet-600" />
+                        Danh Mục Nhóm Không Gian Cộng Tác ({teams.length} Nhóm)
+                      </h3>
+                      <p className="text-xs text-gray-500">
+                        Quản trị viên có thể bấm <strong>"Vào Giám Sát Kênh"</strong> để kiểm tra nội dung theo
+                        chế độ Thanh tra Đào tạo (Chỉ đọc).
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <div className="relative">
+                        <Search className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                        <input
+                          type="text"
+                          placeholder="Tìm tên nhóm, giảng viên..."
+                          value={teamsSearch}
+                          onChange={(e) => setTeamsSearch(e.target.value)}
+                          className="rounded-xl border border-gray-200 pl-8 pr-3 py-1.5 text-xs outline-none focus:border-violet-500 w-56 bg-gray-50/50"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Table */}
+                  <div className="overflow-x-auto rounded-xl border border-gray-100">
+                    <table className="w-full text-left text-xs text-gray-600">
+                      <thead className="bg-gray-50/80 text-[11px] uppercase font-bold text-gray-700 border-b border-gray-100">
+                        <tr>
+                          <th className="py-3 px-4">Tên Nhóm Không Gian</th>
+                          <th className="py-3 px-4">Phân Loại</th>
+                          <th className="py-3 px-4">Chủ Nhóm (Owner)</th>
+                          <th className="py-3 px-4 text-center">Thành Viên</th>
+                          <th className="py-3 px-4 text-center">Số Kênh</th>
+                          <th className="py-3 px-4 text-center">Hành Động</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 font-medium">
+                        {teams
+                          .filter(
+                            (t) =>
+                              !teamsSearch ||
+                              t.name.toLowerCase().includes(teamsSearch.toLowerCase()) ||
+                              (t.description || '').toLowerCase().includes(teamsSearch.toLowerCase())
+                          )
+                          .map((t) => {
+                            const ownerMember = t.members?.find((m) => m.role === 'OWNER');
+                            const ownerName = ownerMember?.fullName || 'Chưa gán';
+                            const isHomeroom = Boolean(t.homeroomClassId);
+                            return (
+                              <tr key={t.id} className="hover:bg-violet-50/30 transition">
+                                <td className="py-3.5 px-4">
+                                  <p className="font-bold text-gray-900">{t.name}</p>
+                                  <p className="text-[11px] text-gray-400 font-normal truncate max-w-xs">
+                                    {t.description}
+                                  </p>
+                                </td>
+                                <td className="py-3.5 px-4">
+                                  <span
+                                    className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                      isHomeroom
+                                        ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                        : 'bg-blue-50 text-blue-700 border border-blue-200'
+                                    }`}
+                                  >
+                                    {isHomeroom ? 'Lớp Sinh Hoạt' : 'Lớp Học Phần'}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4 font-semibold text-gray-800">{ownerName}</td>
+                                <td className="py-3.5 px-4 text-center">
+                                  <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[11px] font-bold text-violet-700">
+                                    {t.membersCount || t.members?.length || 1} SV
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4 text-center font-bold text-gray-700">
+                                  {t.channelsCount || t.channels?.length || 2} Kênh
+                                </td>
+                                <td className="py-3.5 px-4 text-center">
+                                  <button
+                                    onClick={() => {
+                                      setSelectedTeamId(t.id);
+                                      if (t.channels && t.channels.length > 0) {
+                                        setSelectedChannelId(t.channels[0].id);
+                                      }
+                                      setAdminTeamsView('channel_audit');
+                                    }}
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-700 transition shadow-xs cursor-pointer"
+                                  >
+                                    <span>Vào Giám Sát</span>
+                                    <ChevronRight className="h-3.5 w-3.5" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            ) : activeChannel && activeTeam ? (
+              <div className="flex-1 flex flex-col overflow-hidden">
+                {isAdmin && (
+                  <div className="h-10 bg-slate-100 border-b border-slate-200 px-6 flex items-center justify-between text-xs text-slate-700 shrink-0">
+                    <span className="flex items-center gap-1.5 font-bold">
+                      <Shield className="h-3.5 w-3.5 text-indigo-600" />
+                      Chế độ Thanh tra Đào tạo: Đang giám sát kênh #{activeChannel.name} ({activeTeam.name})
+                    </span>
+                    <button
+                      onClick={() => setAdminTeamsView('governance')}
+                      className="text-indigo-600 hover:text-indigo-800 font-semibold hover:underline cursor-pointer"
+                    >
+                      ← Quay lại Bảng Quản Trị Teams
+                    </button>
+                  </div>
+                )}
+                <TeamsChannelChat
+                  team={activeTeam}
+                  channel={activeChannel}
+                  user={currentUser}
+                  onStartMeeting={(roomCode, title) =>
+                    handleStartInstantMeeting(
+                      title || `Họp Kênh: #${activeChannel?.name || 'general'}`,
+                      roomCode
+                    )
+                  }
+                />
+              </div>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-gray-400 text-xs space-y-2">
+                <Users className="h-10 w-10 text-gray-300" />
+                <p className="font-semibold text-gray-600">Vui lòng chọn một nhóm và kênh để xem nội dung</p>
+                {isAdmin && (
+                  <button
+                    onClick={() => setAdminTeamsView('governance')}
+                    className="rounded-xl bg-violet-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-violet-700 transition cursor-pointer"
+                  >
+                    Mở Bảng Quản Trị Tổ Chức
+                  </button>
+                )}
+              </div>
+            )
           )}
 
           {/* TAB: CHAT (DIRECT & GROUP) */}

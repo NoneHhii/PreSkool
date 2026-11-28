@@ -51,7 +51,7 @@ export interface TeamData {
   avatarUrl?: string;
   classId?: string;
   homeroomClassId?: string;
-  role?: 'OWNER' | 'MEMBER';
+  role?: 'OWNER' | 'MEMBER' | 'AUDITOR';
   membersCount?: number;
   channelsCount?: number;
   channels?: TeamChannel[];

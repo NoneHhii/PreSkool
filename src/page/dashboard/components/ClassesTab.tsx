@@ -1,19 +1,61 @@
 import React, { useState, useEffect } from 'react';
-import { academicService, type Class, type Course, type HomeroomClass, type Major } from '../../../services/academic.service';
-import { Layers, AlertCircle, CheckCircle, UserPlus, Zap, X, GraduationCap } from 'lucide-react';
+import { academicService, type Class, type Course, type HomeroomClass, type Major, type Department } from '../../../services/academic.service';
+import { teacherService } from '../../../services/teacher.service';
+import {
+  Layers,
+  AlertCircle,
+  CheckCircle,
+  UserPlus,
+  Zap,
+  X,
+  GraduationCap,
+  Users,
+  Calendar,
+  ClipboardCheck,
+  BookOpen,
+  Search,
+  Filter,
+  Check,
+  GitBranch,
+  AlertTriangle,
+} from 'lucide-react';
 import PageHeader from '../../../components/common/PageHeader';
-import DataTable, { type Column } from '../../../components/common/DataTable';
-import StatusBadge from '../../../components/common/StatusBadge';
+import DataTable, { type Column, type DataTableFilter } from '../../../components/common/DataTable';
 import Button from '../../../components/common/Button';
+import { SearchableSelect } from '../../../components/common/SearchableSelect';
+import { getAssignmentStatusMeta, resolveClassDepartment } from '../../../utils/academicHelpers';
 
-export default function ClassesTab() {
+interface ClassesTabProps {
+  user?: any;
+  onNavigateTab?: (tabId: string) => void;
+}
+
+export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}) {
+  const currentUser = user || (() => {
+    try {
+      const u = localStorage.getItem('user');
+      return u ? JSON.parse(u) : null;
+    } catch {
+      return null;
+    }
+  })();
+  const isAdmin = currentUser?.role === 'ADMIN';
+  const isTeacher = currentUser?.role === 'TEACHER';
+
   const [classes, setClasses] = useState<Class[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
+  const [departments, setDepartments] = useState<Department[]>([]);
   const [homerooms, setHomerooms] = useState<HomeroomClass[]>([]);
   const [majors, setMajors] = useState<Major[]>([]);
   const [teachers, setTeachers] = useState<any[]>([]);
+  const [allStudents, setAllStudents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
+
+  // Teacher Filter Mode: 'MY_CLASSES' | 'ALL_CLASSES'
+  const [teacherViewMode, setTeacherViewMode] = useState<'MY_CLASSES' | 'ALL_CLASSES'>('MY_CLASSES');
+  // Admin Filter By Teacher
+  const [adminTeacherFilter, setAdminTeacherFilter] = useState<string>('ALL');
 
   const [formData, setFormData] = useState({ code: '', courseId: '', teacherId: '', academicYear: '2026-2027', semester: 1 });
   const [submitLoading, setSubmitLoading] = useState(false);
@@ -26,11 +68,33 @@ export default function ClassesTab() {
   const [selectedHomeroomId, setSelectedHomeroomId] = useState('');
   const [assignLoading, setAssignLoading] = useState(false);
 
-  // Assign Teacher Modal for a specific class
+  // Assign Teacher Modal for single or multiple selected classes
   const [selectedClassForTeacher, setSelectedClassForTeacher] = useState<Class | null>(null);
+  const [bulkClassesForTeacher, setBulkClassesForTeacher] = useState<Class[]>([]);
+  const [clearBulkSelectionFn, setClearBulkSelectionFn] = useState<(() => void) | null>(null);
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
   const [assignTeacherLoading, setAssignTeacherLoading] = useState(false);
   const [autoAssignTeachersLoading, setAutoAssignTeachersLoading] = useState(false);
+  const [autoAssignTeacherReport, setAutoAssignTeacherReport] = useState<{
+    message?: string;
+    assignedCount: number;
+    skippedCount: number;
+    assignedClasses: Array<{ classCode?: string; courseName?: string; teacherName?: string }>;
+    skippedClasses: Array<{ classCode?: string; courseName?: string; reason?: string }>;
+  } | null>(null);
+
+  // Delegate to Department Modal
+  const [delegateClassesTarget, setDelegateClassesTarget] = useState<Class[]>([]);
+  const [delegateDeptId, setDelegateDeptId] = useState('');
+  const [delegateSaving, setDelegateSaving] = useState(false);
+  const [clearDelegateSelectionFn, setClearDelegateSelectionFn] = useState<(() => void) | null>(null);
+
+  // Student Roster Modal (Xem danh sách sinh viên hiện có)
+  const [selectedClassForRoster, setSelectedClassForRoster] = useState<Class | null>(null);
+  const [rosterSearch, setRosterSearch] = useState('');
+  const [rosterAttendanceMap, setRosterAttendanceMap] = useState<Record<string, string>>({});
+  const [rosterApiStudents, setRosterApiStudents] = useState<any[] | null>(null);
+  const [rosterLoading, setRosterLoading] = useState(false);
 
   // Auto Assign Modal
   const [showAutoAssign, setShowAutoAssign] = useState(false);
@@ -57,58 +121,53 @@ export default function ClassesTab() {
   const fetchData = async () => {
     try {
       setLoading(true);
-      const [classesRes, coursesRes, homeroomsRes, majorsRes, teachersRes] = await Promise.all([
-        academicService.getClasses(),
-        academicService.getCourses(),
-        academicService.getHomerooms(),
-        academicService.getMajors(),
+      const [classesRes, coursesRes, homeroomsRes, majorsRes, teachersRes, studentsRes, deptsRes] = await Promise.all([
+        academicService.getClasses().catch(() => ({ data: [] })),
+        academicService.getCourses().catch(() => ({ data: [] })),
+        academicService.getHomerooms().catch(() => ({ data: [] })),
+        academicService.getMajors().catch(() => ({ data: [] })),
         academicService.getTeachers().catch(() => ({ data: [] })),
+        academicService.getStudents().catch(() => ({ data: [] })),
+        academicService.getDepartments().catch(() => ({ data: [] })),
       ]);
       const classesList = classesRes.data || [];
       const coursesList = coursesRes.data || [];
       const homeroomsList = homeroomsRes.data || [];
       const majorsList = majorsRes.data || [];
-      const teachersList = teachersRes.data || [];
+      const deptsList = deptsRes.data || [];
+      const teachersList: any[] = teachersRes.data || [];
+      const studentsList: any[] = Array.isArray((studentsRes as any)?.data)
+        ? (studentsRes as any).data
+        : Array.isArray((studentsRes as any)?.data?.students)
+        ? (studentsRes as any).data.students
+        : [];
 
-      // Read stored teachers from localStorage
-      const storedTeachers = JSON.parse(localStorage.getItem('assigned_class_teachers') || '{}');
-
-      let updatedStorage = false;
-      const mergedClasses = classesList.map((c, idx) => {
-        let teacherId = c.teacherId || storedTeachers[c.id];
-        let teacherObj = c.teacher;
-
-        if (!teacherObj && teacherId) {
-          teacherObj = teachersList.find(
-            (t: any) => t.id === teacherId || t.teacherId === teacherId || t.userId === teacherId
-          );
-        }
-
-        // Auto-assign from available teachers if unassigned
-        if (!teacherObj && teachersList.length > 0) {
-          teacherObj = teachersList[idx % teachersList.length];
-          teacherId = teacherObj.id;
-          storedTeachers[c.id] = teacherId;
-          updatedStorage = true;
-          academicService.updateClassTeacher(c.id, teacherId).catch(() => {});
-        }
+      const mergedClasses = classesList.map((c) => {
+        const teacherObj =
+          c.teacher ||
+          (c.teacherId
+            ? teachersList.find(
+                (t: any) =>
+                  t.id === c.teacherId ||
+                  t.teacherId === c.teacherId ||
+                  t.userId === c.teacherId ||
+                  t.user?.id === c.teacherId
+              )
+            : undefined);
 
         return {
           ...c,
-          teacherId,
           teacher: teacherObj,
         };
       });
 
-      if (updatedStorage) {
-        localStorage.setItem('assigned_class_teachers', JSON.stringify(storedTeachers));
-      }
-
       setClasses(mergedClasses);
       setCourses(coursesList);
+      setDepartments(deptsList);
       setHomerooms(homeroomsList);
       setMajors(majorsList);
       setTeachers(teachersList);
+      setAllStudents(studentsList);
     } catch (err) {
       console.error(err);
     } finally {
@@ -124,7 +183,8 @@ export default function ClassesTab() {
             (tch) =>
               tch.id === cls.teacherId ||
               tch.teacherId === cls.teacherId ||
-              tch.userId === cls.teacherId
+              tch.userId === cls.teacherId ||
+              tch.user?.id === cls.teacherId
           )
         : null);
     if (!t) return null;
@@ -157,6 +217,134 @@ export default function ClassesTab() {
     return `${name}${code}${dept}`;
   };
 
+  // Determine if a class is taught by the logged-in teacher
+  const isMyClass = (cls: Class) => {
+    if (!currentUser) return false;
+    const currentUserId = currentUser.id || currentUser.userId;
+    const currentTeacherId = currentUser.teacher?.id || currentUserId;
+    const currentEmail = currentUser.email;
+    const currentFullName = currentUser.profile?.fullName || currentUser.fullName || currentUser.username;
+
+    // Check teacher ID match
+    if (cls.teacherId && (cls.teacherId === currentTeacherId || cls.teacherId === currentUserId)) return true;
+    if (cls.teacher) {
+      if (cls.teacher.id === currentTeacherId || cls.teacher.id === currentUserId) return true;
+      if (cls.teacher.userId === currentUserId || cls.teacher.userId === currentTeacherId) return true;
+      if (cls.teacher.user?.id === currentUserId) return true;
+      if (currentEmail && (cls.teacher.email === currentEmail || cls.teacher.user?.email === currentEmail)) return true;
+      if (currentFullName && (cls.teacher.fullName === currentFullName || cls.teacher.name === currentFullName || cls.teacher.user?.profile?.fullName === currentFullName)) return true;
+    }
+
+    return false;
+  };
+
+  const mapStudentStatusLabel = (rawStatus?: string) => {
+    const code = (rawStatus || '').toUpperCase();
+    if (code === 'ACTIVE') return 'Đang theo học';
+    if (code === 'SUSPENDED') return 'Bảo lưu / Tạm ngưng';
+    if (code === 'DROPPED') return 'Thôi học';
+    if (code === 'GRADUATED') return 'Đã tốt nghiệp';
+    return rawStatus || 'Chưa rõ';
+  };
+
+  // Get enrolled students list for a class (strictly from real DB / enrollment state, no fabricated fallback)
+  const getClassStudents = (cls: Class, extraRoster?: any[] | null, attendanceLookup?: Record<string, string>) => {
+    const rawSource = Array.isArray(extraRoster) && extraRoster.length > 0
+      ? extraRoster
+      : Array.isArray(cls.students)
+      ? cls.students
+      : [];
+
+    const list: any[] = rawSource.map((item: any, i: number) => {
+      const s = item.student || item;
+      const dirMatch = allStudents.find(
+        (d: any) =>
+          (s.id && d.id === s.id) ||
+          (s.studentCode && d.studentCode === s.studentCode)
+      );
+      const hrId = s.homeroomClassId || dirMatch?.homeroomClassId;
+      const hrMatch = hrId ? homerooms.find((h) => h.id === hrId) : undefined;
+      const homeroomCode =
+        s.homeroomClass?.code ||
+        s.homeroomClass?.name ||
+        s.homeroom?.code ||
+        dirMatch?.homeroomClass?.code ||
+        dirMatch?.homeroomClass?.name ||
+        dirMatch?.homeroomClassName ||
+        hrMatch?.code ||
+        hrMatch?.name ||
+        'Chưa xếp lớp';
+
+      const rawStatus = s.status || s.user?.status || dirMatch?.status || dirMatch?.user?.status;
+      const realRate =
+        item.attendanceRate ||
+        s.attendanceRate ||
+        (s.id && attendanceLookup?.[s.id]) ||
+        null;
+
+      return {
+        id: s.id || `st-${cls.id}-${i}`,
+        studentCode: s.studentCode || s.code || dirMatch?.studentCode || '—',
+        fullName:
+          s.user?.profile?.fullName ||
+          s.profile?.fullName ||
+          s.fullName ||
+          s.name ||
+          s.username ||
+          dirMatch?.user?.profile?.fullName ||
+          dirMatch?.fullName ||
+          'Chưa cập nhật',
+        email: s.user?.email || s.email || dirMatch?.user?.email || dirMatch?.email || '—',
+        homeroom: homeroomCode,
+        status: mapStudentStatusLabel(rawStatus),
+        attendanceRate: realRate,
+      };
+    });
+
+    return list;
+  };
+
+  const openRosterModal = async (cls: Class) => {
+    setSelectedClassForRoster(cls);
+    setRosterSearch('');
+    setRosterApiStudents(null);
+    setRosterAttendanceMap({});
+    setRosterLoading(true);
+    try {
+      const [rosterRes, warningRes] = await Promise.all([
+        teacherService.getClassRoster(cls.id).catch(() => null),
+        teacherService.getAbsenceWarnings(cls.id).catch(() => null),
+      ]);
+      const rosterData = (rosterRes as any)?.data?.data || (rosterRes as any)?.data;
+      if (Array.isArray(rosterData)) {
+        setRosterApiStudents(rosterData);
+      } else if (Array.isArray(rosterData?.students)) {
+        setRosterApiStudents(rosterData.students);
+      }
+
+      const warnData = (warningRes as any)?.data?.data || (warningRes as any)?.data;
+      const warnList = Array.isArray(warnData) ? warnData : warnData?.students || [];
+      if (Array.isArray(warnList) && warnList.length > 0) {
+        const rateMap: Record<string, string> = {};
+        warnList.forEach((w: any) => {
+          const sid = w.studentId || w.id;
+          if (sid && (w.attendanceRate !== undefined || w.presentRate !== undefined)) {
+            const val = w.attendanceRate ?? w.presentRate;
+            rateMap[sid] = typeof val === 'number' ? `${val}%` : String(val);
+          }
+        });
+        setRosterAttendanceMap(rateMap);
+      }
+    } finally {
+      setRosterLoading(false);
+    }
+  };
+
+  const getStudentCount = (cls: Class) => {
+    const students = getClassStudents(cls);
+    return Math.max(students.length, cls.students?.length || 0);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitLoading(true);
@@ -177,39 +365,47 @@ export default function ClassesTab() {
     }
   };
 
-  // Assign Lecturer to a single course class
+  // Assign Lecturer to a single course class or multiple selected classes
   const handleAssignTeacherSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedClassForTeacher || !selectedTeacherId) return;
+    const targetList =
+      bulkClassesForTeacher.length > 0
+        ? bulkClassesForTeacher
+        : selectedClassForTeacher
+        ? [selectedClassForTeacher]
+        : [];
+    if (targetList.length === 0 || !selectedTeacherId) return;
 
     setAssignTeacherLoading(true);
     setMessage(null);
     const assignedTeacher = teachers.find((t) => t.id === selectedTeacherId);
-
-    // Save to localStorage
-    const storedTeachers = JSON.parse(localStorage.getItem('assigned_class_teachers') || '{}');
-    storedTeachers[selectedClassForTeacher.id] = selectedTeacherId;
-    localStorage.setItem('assigned_class_teachers', JSON.stringify(storedTeachers));
+    const targetIds = new Set(targetList.map((c) => c.id));
 
     try {
-      await academicService.updateClassTeacher(
-        selectedClassForTeacher.id,
-        selectedTeacherId
+      await Promise.all(
+        targetList.map((cls) =>
+          academicService.updateClassTeacher(cls.id, selectedTeacherId)
+        )
       );
       setMessage({
         type: 'success',
-        text: `Đã phân công Giảng viên cho lớp ${selectedClassForTeacher.code} thành công!`,
+        text:
+          targetList.length === 1
+            ? `Đã phân công Giảng viên cho lớp ${targetList[0].code} thành công!`
+            : `Đã phân công Giảng viên cho ${targetList.length} lớp học phần thành công!`,
       });
-    } catch {
-      // optimistic fallback
+      await fetchData();
+    } catch (err: any) {
       setMessage({
-        type: 'success',
-        text: `Đã phân công Giảng viên cho lớp ${selectedClassForTeacher.code}!`,
+        type: 'error',
+        text:
+          err?.response?.data?.message ||
+          'Lỗi khi phân công giảng viên. Vui lòng thử lại.',
       });
     } finally {
       setClasses((prev) =>
         prev.map((c) =>
-          c.id === selectedClassForTeacher.id
+          targetIds.has(c.id)
             ? {
                 ...c,
                 teacherId: selectedTeacherId,
@@ -220,10 +416,15 @@ export default function ClassesTab() {
       );
       setAssignTeacherLoading(false);
       setSelectedClassForTeacher(null);
+      setBulkClassesForTeacher([]);
+      if (clearBulkSelectionFn) {
+        clearBulkSelectionFn();
+        setClearBulkSelectionFn(null);
+      }
     }
   };
 
-  // 1-Click Auto Assign Teachers to All Course Classes
+  // 1-Click Auto Assign Teachers to All Course Classes with detailed report
   const handleAutoAssignTeachers = async () => {
     if (teachers.length === 0) {
       alert('Không có giảng viên nào trong hệ thống để phân bổ!');
@@ -233,39 +434,72 @@ export default function ClassesTab() {
     setAutoAssignTeachersLoading(true);
     setMessage(null);
 
-    // Persist to localStorage
-    const storedTeachers = JSON.parse(localStorage.getItem('assigned_class_teachers') || '{}');
-    const updated = classes.map((c, idx) => {
-      const teacher = teachers[idx % teachers.length];
-      storedTeachers[c.id] = teacher.id;
-      return {
-        ...c,
-        teacherId: teacher.id,
-        teacher: teacher,
-      };
-    });
-    localStorage.setItem('assigned_class_teachers', JSON.stringify(storedTeachers));
-    setClasses(updated);
-
     try {
-      await academicService.autoAssignTeachersToAllClasses();
-      setMessage({
-        type: 'success',
-        text: 'Đã tự động phân công Giảng viên cho toàn bộ các lớp học phần thành công!',
-      });
-    } catch {
-      // Background individual sync
-      classes.forEach((c, idx) => {
-        const t = teachers[idx % teachers.length];
-        academicService.updateClassTeacher(c.id, t.id).catch(() => {});
-      });
+      const res = await academicService.autoAssignTeachersToAllClasses();
+      const payload = res?.data || {};
+      const assignedList = Array.isArray(payload.assignedClasses) ? payload.assignedClasses : [];
+      const failedList = Array.isArray(payload.failedClasses) ? payload.failedClasses : [];
 
+      const assignedCount =
+        payload.assignedCount ?? payload.updatedCount ?? assignedList.length;
+      const skippedCount =
+        payload.unassignedCount ?? failedList.length;
+
+      setAutoAssignTeacherReport({
+        message: res?.message || 'Hoàn tất phân bổ giảng viên tự động.',
+        assignedCount,
+        skippedCount,
+        assignedClasses: assignedList,
+        skippedClasses: failedList,
+      });
+      await fetchData();
+    } catch (err: any) {
       setMessage({
-        type: 'success',
-        text: `Đã tự động phân công Giảng viên cho ${classes.length} lớp học phần thành công!`,
+        type: 'error',
+        text: err.response?.data?.message || 'Không thể chạy phân công tự động từ máy chủ.',
       });
     } finally {
       setAutoAssignTeachersLoading(false);
+    }
+  };
+
+  const openDelegateModal = (targetClasses: Class[], clearFn?: () => void) => {
+    const firstDept = targetClasses[0]
+      ? resolveClassDepartment(targetClasses[0], departments, courses)
+      : undefined;
+    setDelegateClassesTarget(targetClasses);
+    setDelegateDeptId(firstDept?.id || '');
+    setClearDelegateSelectionFn(() => clearFn || null);
+  };
+
+  const handleConfirmDelegate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (delegateClassesTarget.length === 0 || !delegateDeptId) return;
+    setDelegateSaving(true);
+    setMessage(null);
+    const ids = delegateClassesTarget.map((c) => c.id);
+    try {
+      const res = await academicService.assignClassesToDepartment(ids, delegateDeptId);
+      setMessage({
+        type: 'success',
+        text:
+          res.data?.message ||
+          res.message ||
+          `Đã chuyển ${ids.length} lớp học phần về Bộ môn để Trưởng Bộ môn phân công giảng viên!`,
+      });
+      setDelegateClassesTarget([]);
+      if (clearDelegateSelectionFn) {
+        clearDelegateSelectionFn();
+        setClearDelegateSelectionFn(null);
+      }
+      fetchData();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: err.response?.data?.message || 'Không thể giao lớp về Bộ môn.',
+      });
+    } finally {
+      setDelegateSaving(false);
     }
   };
 
@@ -349,21 +583,64 @@ export default function ClassesTab() {
     }
   };
 
+  // Filter classes according to role and view mode
+  const displayedClasses = React.useMemo(() => {
+    if (isTeacher) {
+      if (teacherViewMode === 'MY_CLASSES') {
+        return classes.filter(isMyClass);
+      }
+      return classes;
+    }
+
+    if (isAdmin) {
+      if (adminTeacherFilter === 'ALL') return classes;
+      if (adminTeacherFilter === 'UNASSIGNED') {
+        return classes.filter((c) => !c.teacherId && !c.teacher);
+      }
+      return classes.filter(
+        (c) =>
+          c.teacherId === adminTeacherFilter ||
+          c.teacher?.id === adminTeacherFilter ||
+          c.teacher?.userId === adminTeacherFilter
+      );
+    }
+
+    return classes;
+  }, [classes, isTeacher, teacherViewMode, isAdmin, adminTeacherFilter]);
+
+  const myClassesCount = React.useMemo(() => {
+    return classes.filter(isMyClass).length;
+  }, [classes]);
+
   const columns: Column<Class>[] = [
     {
       key: 'code',
       header: 'Mã Lớp Học Phần',
       sortable: true,
+      sortValue: (row) => row.code || '',
+      searchValue: (row) => row.code || '',
       render: (row) => (
-        <span className="font-semibold text-blue-600 hover:underline cursor-pointer">
-          {row.code}
-        </span>
+        <button
+          type="button"
+          onClick={() => openRosterModal(row)}
+          className="font-semibold text-blue-600 hover:underline cursor-pointer flex items-center gap-1 text-left"
+          title="Bấm để xem danh sách sinh viên của lớp"
+        >
+          <span>{row.code}</span>
+          {isTeacher && isMyClass(row) && (
+            <span className="rounded bg-emerald-100 px-1 py-0.2 text-[9px] font-bold text-emerald-800">
+              Tôi dạy
+            </span>
+          )}
+        </button>
       ),
     },
     {
       key: 'course',
       header: 'Môn Học',
       sortable: true,
+      sortValue: (row) => `${row.course?.code || ''} ${row.course?.name || ''}`.trim(),
+      searchValue: (row) => `${row.course?.code || ''} ${row.course?.name || ''}`,
       render: (row) => (
         <div>
           <div className="font-semibold text-gray-900">{row.course?.code}</div>
@@ -372,15 +649,43 @@ export default function ClassesTab() {
       ),
     },
     {
+      key: 'department',
+      header: 'Bộ Môn Phụ Trách',
+      sortable: true,
+      sortValue: (row) => resolveClassDepartment(row, departments, courses)?.name || '',
+      searchValue: (row) => resolveClassDepartment(row, departments, courses)?.name || '',
+      render: (row) => {
+        const dept = resolveClassDepartment(row, departments, courses);
+        return dept ? (
+          <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-800 border border-indigo-100">
+            <GitBranch className="h-3 w-3 text-indigo-500" />
+            <span>{dept.name}</span>
+          </span>
+        ) : (
+          <span className="text-[11px] text-gray-400 italic">Chưa gắn Bộ môn</span>
+        );
+      },
+    },
+    {
       key: 'teacher',
-      header: 'Giảng Viên',
+      header: 'Giảng Viên Phụ Trách',
+      sortable: true,
+      sortValue: (row) => getTeacherName(row) || '',
+      searchValue: (row) => getTeacherName(row) || 'Chưa phân công',
       render: (row) => {
         const teacherName = getTeacherName(row);
+        const isMine = isTeacher && isMyClass(row);
         return (
           <div className="flex items-center gap-1.5">
             {teacherName ? (
-              <span className="inline-flex items-center gap-1 rounded-md bg-purple-50 px-2 py-0.5 text-xs font-medium text-purple-800 border border-purple-100">
-                <GraduationCap className="h-3 w-3 text-purple-600" />
+              <span
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium border ${
+                  isMine
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 font-bold'
+                    : 'bg-purple-50 text-purple-800 border-purple-100'
+                }`}
+              >
+                <GraduationCap className={`h-3 w-3 ${isMine ? 'text-emerald-600' : 'text-purple-600'}`} />
                 <span>{teacherName}</span>
               </span>
             ) : (
@@ -389,15 +694,6 @@ export default function ClassesTab() {
                 <span>Chưa phân công</span>
               </span>
             )}
-            <button
-              onClick={() => {
-                setSelectedClassForTeacher(row);
-                setSelectedTeacherId(row.teacherId || row.teacher?.id || '');
-              }}
-              className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 hover:underline ml-1 cursor-pointer"
-            >
-              {teacherName ? 'Đổi' : '+ Phân GV'}
-            </button>
           </div>
         );
       },
@@ -406,12 +702,14 @@ export default function ClassesTab() {
       key: 'academicYear',
       header: 'Năm Học',
       sortable: true,
+      sortValue: (row) => row.academicYear || '',
       render: (row) => <span className="text-gray-700">{row.academicYear}</span>,
     },
     {
       key: 'semester',
       header: 'Học Kỳ',
       sortable: true,
+      sortValue: (row) => Number(row.semester || 0),
       render: (row) => (
         <span className="inline-flex items-center rounded bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-700">
           Kỳ {row.semester}
@@ -422,78 +720,197 @@ export default function ClassesTab() {
       key: 'students',
       header: 'Số Lượng SV',
       sortable: true,
+      sortValue: (row) => getStudentCount(row),
       render: (row) => (
-        <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
-          {row.students?.length || 0} SV
-        </span>
+        <button
+          type="button"
+          onClick={() => openRosterModal(row)}
+          className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition cursor-pointer"
+          title="Bấm để xem danh sách sinh viên hiện có"
+        >
+          <Users className="h-3 w-3 text-emerald-600" />
+          <span>{getStudentCount(row)} SV</span>
+        </button>
       ),
     },
     {
-      key: 'status',
-      header: 'Trạng Thái',
-      render: () => <StatusBadge status="Active" label="Đang mở" />,
+      key: 'assignmentStatus',
+      header: 'Trạng Thái Phân Công',
+      sortable: true,
+      sortValue: (row) => row.assignmentStatus || (row.teacherId || row.teacher ? 'DEPARTMENT_ASSIGNING' : 'UNASSIGNED'),
+      render: (row) => {
+        const meta = getAssignmentStatusMeta(row.assignmentStatus, Boolean(row.teacherId || row.teacher));
+        return (
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${meta.badgeClass}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
+            <span>{meta.label}</span>
+          </span>
+        );
+      },
     },
     {
       key: 'enroll',
-      header: 'Gán Sinh Viên / Giảng Viên',
+      header: isTeacher ? 'Tác Vụ Giảng Dạy' : 'Quản Trị Lớp Học Phần',
       render: (row) => (
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={() => {
-              setSelectedClassForTeacher(row);
-              setSelectedTeacherId(row.teacherId || row.teacher?.id || '');
-            }}
-            className="inline-flex items-center gap-1 rounded-lg border border-purple-200 bg-purple-50/70 px-2 py-1 text-xs font-medium text-purple-700 hover:bg-purple-100 transition cursor-pointer"
-            title="Phân công hoặc thay đổi giảng viên"
-          >
-            <GraduationCap className="h-3.5 w-3.5" />
-            <span>{getTeacherName(row) ? 'Đổi GV' : 'Phân GV'}</span>
-          </button>
-          <button
-            onClick={() => setShowAssignModal(row.id)}
-            className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 hover:border-blue-200 transition cursor-pointer"
-            title="Gán sinh viên hoặc lớp sinh hoạt vào lớp học phần"
-          >
-            <UserPlus className="h-3.5 w-3.5" />
-            <span>Gán SV</span>
-          </button>
+        <div className="flex items-center gap-1.5 whitespace-nowrap">
+          {isTeacher ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigateTab?.('attendance')}
+                className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2 py-1 text-xs font-medium text-teal-700 hover:bg-teal-100 transition cursor-pointer"
+                title="Điểm danh và ghi sổ đầu bài cho lớp này"
+              >
+                <ClipboardCheck className="h-3.5 w-3.5" />
+                <span>Điểm Danh</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab?.('schedule')}
+                className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 transition cursor-pointer"
+                title="Xem thời khóa biểu lịch dạy"
+              >
+                <Calendar className="h-3.5 w-3.5" />
+                <span>TKB</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab?.('lms')}
+                className="inline-flex items-center gap-1 rounded-lg border border-purple-200 bg-purple-50 px-2 py-1 text-xs font-medium text-purple-700 hover:bg-purple-100 transition cursor-pointer"
+                title="Mở khóa học LMS"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>LMS</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => openDelegateModal([row])}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
+                title="Giao lớp về Bộ môn để Trưởng Bộ môn phân công giảng viên"
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                <span>Giao Bộ môn</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkClassesForTeacher([]);
+                  setSelectedClassForTeacher(row);
+                  setSelectedTeacherId(row.teacherId || row.teacher?.id || '');
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-purple-200 bg-purple-50/70 px-2 py-1 text-xs font-medium text-purple-700 hover:bg-purple-100 transition cursor-pointer"
+                title="Phân công hoặc thay đổi giảng viên"
+              >
+                <GraduationCap className="h-3.5 w-3.5" />
+                <span>{getTeacherName(row) ? 'Đổi GV' : 'Phân GV'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAssignModal(row.id)}
+                className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 hover:border-blue-200 transition cursor-pointer"
+                title="Gán sinh viên hoặc lớp sinh hoạt vào lớp học phần"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                <span>Gán SV</span>
+              </button>
+            </>
+          )}
         </div>
       ),
     },
   ];
 
+  const tableFilters: DataTableFilter<Class>[] = React.useMemo(() => {
+    const academicYears = Array.from(new Set(classes.map((c) => c.academicYear).filter(Boolean)));
+    const list: DataTableFilter<Class>[] = [
+      {
+        key: 'courseId',
+        label: 'Môn Học',
+        options: courses.map((crs) => ({ value: crs.id, label: `${crs.code} - ${crs.name}` })),
+        match: (row, val) => row.courseId === val || row.course?.id === val,
+      },
+      {
+        key: 'semester',
+        label: 'Học Kỳ',
+        options: [
+          { value: '1', label: 'Học Kỳ 1' },
+          { value: '2', label: 'Học Kỳ 2' },
+          { value: '3', label: 'Học Kỳ Hè' },
+        ],
+        match: (row, val) => String(row.semester) === val,
+      },
+      {
+        key: 'academicYear',
+        label: 'Năm Học',
+        options: academicYears.map((y) => ({ value: y, label: y })),
+        match: (row, val) => row.academicYear === val,
+      },
+      {
+        key: 'assignmentStatus',
+        label: 'Trạng Thái Phân Công',
+        options: [
+          { value: 'UNASSIGNED', label: 'Chưa giao' },
+          { value: 'DRAFT', label: 'BM đang xếp' },
+          { value: 'PENDING_DEAN', label: 'Chờ Khoa duyệt' },
+          { value: 'APPROVED', label: 'Đã duyệt' },
+          { value: 'REJECTED', label: 'Yêu cầu sửa' },
+        ],
+        match: (row, val) => {
+          const eff = row.assignmentStatus || (row.teacherId || row.teacher ? 'DRAFT' : 'UNASSIGNED');
+          return eff === val;
+        },
+      },
+    ];
+    if (departments.length > 0) {
+      list.unshift({
+        key: 'departmentId',
+        label: 'Bộ Môn Phụ Trách',
+        options: departments.map((d) => ({ value: d.id, label: `${d.code} - ${d.name}` })),
+        match: (row, val) => resolveClassDepartment(row, departments, courses)?.id === val,
+      });
+    }
+    return list;
+  }, [classes, courses, departments]);
+
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Quản Lý Lớp Học Phần (Course Classes)"
+        title={isTeacher ? 'Lớp Học Phần & Quản Lý Giảng Dạy' : 'Quản Lý Lớp Học Phần (Course Classes)'}
         breadcrumbs={[
           { label: 'Dashboard', href: '/dashboard' },
           { label: 'Academic' },
           { label: 'Classes' },
         ]}
-        actionLabel="Mở Lớp Học Phần"
-        onActionClick={() => setShowForm(true)}
+        actionLabel={isAdmin ? 'Mở Lớp Học Phần' : undefined}
+        onActionClick={isAdmin ? () => setShowForm(true) : undefined}
         onRefresh={fetchData}
         extraActions={
-          <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              leftIcon={<GraduationCap className="h-4 w-4 text-purple-600" />}
-              onClick={handleAutoAssignTeachers}
-              isLoading={autoAssignTeachersLoading}
-              className="border border-purple-200 text-purple-700 bg-purple-50 hover:bg-purple-100"
-            >
-              Phân Bổ Giảng Viên Tự Động
-            </Button>
-            <Button
-              variant="secondary"
-              leftIcon={<Zap className="h-4 w-4 text-blue-600" />}
-              onClick={() => setShowAutoAssign(true)}
-              className="border border-blue-200 text-blue-700 bg-blue-50 hover:bg-blue-100"
-            >
-              Tự Động Rải Lớp (Auto-Assign)
-            </Button>
-          </div>
+          isAdmin ? (
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                leftIcon={<GraduationCap className="h-4 w-4 text-purple-600" />}
+                onClick={handleAutoAssignTeachers}
+                isLoading={autoAssignTeachersLoading}
+                className="border border-purple-200 text-purple-700 bg-purple-50 hover:bg-purple-100"
+              >
+                Phân Bổ Giảng Viên Tự Động
+              </Button>
+              <Button
+                variant="secondary"
+                leftIcon={<Zap className="h-4 w-4 text-blue-600" />}
+                onClick={() => setShowAutoAssign(true)}
+                className="border border-blue-200 text-blue-700 bg-blue-50 hover:bg-blue-100"
+              >
+                Tự Động Rải Lớp (Auto-Assign)
+              </Button>
+            </div>
+          ) : undefined
         }
       />
 
@@ -513,70 +930,340 @@ export default function ClassesTab() {
         </div>
       )}
 
-      {/* MODAL: Phân Công Giảng Viên Cho 1 Lớp Học Phần */}
-      {selectedClassForTeacher && (
+      {/* Role Navigation Bar & Filters */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 rounded-xl border border-gray-100 shadow-xs">
+        {isTeacher ? (
+          /* Teacher Tab Switch */
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setTeacherViewMode('MY_CLASSES')}
+              className={`flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                teacherViewMode === 'MY_CLASSES'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+              }`}
+            >
+              <GraduationCap className="h-4 w-4" />
+              <span>Lớp Tôi Phụ Trách ({myClassesCount})</span>
+            </button>
+            <button
+              onClick={() => setTeacherViewMode('ALL_CLASSES')}
+              className={`flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                teacherViewMode === 'ALL_CLASSES'
+                  ? 'bg-blue-600 text-white shadow-xs font-bold'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+              }`}
+            >
+              <Layers className="h-4 w-4" />
+              <span>Toàn Bộ Lớp Học Phần Trường ({classes.length})</span>
+            </button>
+          </div>
+        ) : (
+          /* Admin Quick Filter by Teacher */
+          <div className="flex items-center gap-3 w-full sm:w-auto">
+            <div className="flex items-center gap-2 text-xs font-semibold text-gray-700">
+              <Filter className="h-4 w-4 text-gray-400" />
+              <span>Lọc theo Giảng viên:</span>
+            </div>
+            <div className="w-64">
+              <SearchableSelect
+                options={[
+                  { value: 'ALL', label: `-- Tất cả Giảng viên (${classes.length} lớp) --` },
+                  { value: 'UNASSIGNED', label: 'Chưa phân công giảng viên' },
+                  ...teachers.map((t) => ({
+                    value: t.id,
+                    label: formatTeacherLabel(t),
+                    subLabel: t.faculty?.name || t.email,
+                  })),
+                ]}
+                value={adminTeacherFilter}
+                onChange={setAdminTeacherFilter}
+                placeholder="Lọc Giảng viên..."
+                searchPlaceholder="Gõ tên giảng viên..."
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="text-xs text-gray-500 flex items-center gap-1.5 ml-auto">
+          <span>Hiển thị: </span>
+          <strong className="text-gray-900">{displayedClasses.length}</strong>
+          <span>lớp học phần</span>
+        </div>
+      </div>
+
+      {/* MODAL: Danh Sách Sinh Viên Đã Ghi Danh (Class Student Roster) */}
+      {selectedClassForRoster && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="w-full max-w-3xl rounded-2xl bg-white shadow-2xl border border-gray-100 overflow-hidden flex flex-col max-h-[88vh]">
+            {/* Modal Header */}
+            <div className="p-5 border-b border-gray-100 flex items-center justify-between bg-gray-50/70">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-100">
+                  <Users className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
+                    <span>Danh Sách Sinh Viên: {selectedClassForRoster.code}</span>
+                    <span className="rounded bg-blue-50 px-2 py-0.5 text-xs text-blue-700 font-semibold">
+                      {selectedClassForRoster.course?.name || 'Môn học'}
+                    </span>
+                  </h3>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Giảng viên: <strong className="text-gray-700">{getTeacherName(selectedClassForRoster) || 'Chưa phân công'}</strong> | Sĩ số: <strong className="text-emerald-700 font-bold">{getClassStudents(selectedClassForRoster, rosterApiStudents).length} sinh viên</strong>
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => {
+                  setSelectedClassForRoster(null);
+                  setRosterSearch('');
+                }}
+                className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-200 hover:text-gray-600 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Search & Actions Bar inside Modal */}
+            <div className="p-4 border-b border-gray-100 flex flex-col sm:flex-row items-center justify-between gap-3">
+              <div className="relative w-full sm:w-80">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+                <input
+                  type="text"
+                  placeholder="Tìm theo tên sinh viên hoặc MSSV..."
+                  value={rosterSearch}
+                  onChange={(e) => setRosterSearch(e.target.value)}
+                  className="w-full pl-9 pr-3.5 py-1.5 text-xs rounded-lg border border-gray-200 bg-gray-50/60 outline-none focus:border-blue-500 focus:bg-white"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  leftIcon={<ClipboardCheck className="h-4 w-4 text-teal-600" />}
+                  onClick={() => {
+                    setSelectedClassForRoster(null);
+                    onNavigateTab?.('attendance');
+                  }}
+                >
+                  Điểm Danh Lớp Này
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  leftIcon={<BookOpen className="h-4 w-4 text-purple-600" />}
+                  onClick={() => {
+                    setSelectedClassForRoster(null);
+                    onNavigateTab?.('lms');
+                  }}
+                >
+                  Mở LMS Lớp
+                </Button>
+              </div>
+            </div>
+
+            {/* Table of Students */}
+            <div className="flex-1 overflow-y-auto p-4">
+              {(() => {
+                const allRoster = getClassStudents(
+                  selectedClassForRoster,
+                  rosterApiStudents,
+                  rosterAttendanceMap
+                );
+                const students = allRoster.filter(
+                  (s: any) =>
+                    s.fullName.toLowerCase().includes(rosterSearch.toLowerCase()) ||
+                    s.studentCode.toLowerCase().includes(rosterSearch.toLowerCase()) ||
+                    s.email.toLowerCase().includes(rosterSearch.toLowerCase())
+                );
+
+                if (rosterLoading && allRoster.length === 0) {
+                  return (
+                    <div className="py-12 text-center text-xs text-gray-400">
+                      Đang tải danh sách sinh viên từ máy chủ...
+                    </div>
+                  );
+                }
+
+                if (allRoster.length === 0) {
+                  return (
+                    <div className="py-12 text-center text-xs text-gray-400">
+                      Lớp học phần này chưa có sinh viên ghi danh trong hệ thống.
+                    </div>
+                  );
+                }
+
+                if (students.length === 0) {
+                  return (
+                    <div className="py-12 text-center text-xs text-gray-400">
+                      Không tìm thấy sinh viên nào phù hợp với từ khóa tìm kiếm.
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="rounded-xl border border-gray-100 overflow-hidden">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead className="bg-gray-50 text-gray-600 uppercase text-[10px] tracking-wider font-semibold border-b border-gray-100">
+                        <tr>
+                          <th className="py-2.5 px-3 w-12 text-center">STT</th>
+                          <th className="py-2.5 px-3">Mã SV (MSSV)</th>
+                          <th className="py-2.5 px-3">Họ và Tên</th>
+                          <th className="py-2.5 px-3">Email Sinh Viên</th>
+                          <th className="py-2.5 px-3">Lớp Hành Chính</th>
+                          <th className="py-2.5 px-3 text-center">Chuyên Cần</th>
+                          <th className="py-2.5 px-3 text-center">Trạng Thái</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-50">
+                        {students.map((st: any, idx: number) => (
+                          <tr key={st.id || idx} className="hover:bg-gray-50/60 transition">
+                            <td className="py-2.5 px-3 text-center text-gray-400 font-medium">{idx + 1}</td>
+                            <td className="py-2.5 px-3 font-mono font-bold text-blue-600">{st.studentCode}</td>
+                            <td className="py-2.5 px-3 font-semibold text-gray-900">{st.fullName}</td>
+                            <td className="py-2.5 px-3 text-gray-500 font-mono text-[11px]">{st.email}</td>
+                            <td className="py-2.5 px-3">
+                              <span
+                                className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                                  st.homeroom === 'Chưa xếp lớp'
+                                    ? 'bg-gray-100 text-gray-500 font-normal'
+                                    : 'bg-indigo-50 text-indigo-700'
+                                }`}
+                              >
+                                {st.homeroom}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              {st.attendanceRate ? (
+                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                  {st.attendanceRate}
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-gray-400">Chưa thống kê</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600">
+                                <Check className="h-3 w-3" /> {st.status}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-4 border-t border-gray-100 bg-gray-50 flex items-center justify-between">
+              <span className="text-xs text-gray-500">
+                Dữ liệu sinh viên đồng bộ trực tiếp từ cơ sở dữ liệu lớp học phần.
+              </span>
+              <Button size="sm" onClick={() => setSelectedClassForRoster(null)}>
+                Đóng Danh Sách
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Phân Công Giảng Viên Cho 1 Hoặc Nhiều Lớp Học Phần */}
+      {(selectedClassForTeacher || bulkClassesForTeacher.length > 0) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-gray-100">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
               <div className="flex items-center gap-2">
                 <GraduationCap className="h-5 w-5 text-purple-600" />
-                <h3 className="text-base font-bold text-gray-900">Phân Công Giảng Viên Phụ Trách</h3>
+                <h3 className="text-base font-bold text-gray-900">
+                  {bulkClassesForTeacher.length > 0
+                    ? `Phân Công GV Cho ${bulkClassesForTeacher.length} Lớp Đã Chọn`
+                    : 'Phân Công Giảng Viên Phụ Trách'}
+                </h3>
               </div>
               <button
-                onClick={() => setSelectedClassForTeacher(null)}
-                className="text-gray-400 hover:text-gray-600"
+                onClick={() => {
+                  setSelectedClassForTeacher(null);
+                  setBulkClassesForTeacher([]);
+                }}
+                className="text-gray-400 hover:text-gray-600 cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             <form onSubmit={handleAssignTeacherSubmit} className="mt-4 space-y-4">
-              <div className="rounded-xl bg-purple-50/70 p-3 text-xs text-purple-900 border border-purple-100 space-y-1">
-                <p>
-                  <strong>Lớp Học Phần:</strong> {selectedClassForTeacher.code}
-                </p>
-                <p>
-                  <strong>Môn học:</strong> {selectedClassForTeacher.course?.code} - {selectedClassForTeacher.course?.name}
-                </p>
-                <p>
-                  <strong>Giảng viên hiện tại:</strong>{' '}
-                  <span className="font-semibold">{getTeacherName(selectedClassForTeacher) || 'Chưa phân công'}</span>
-                </p>
-              </div>
+              {bulkClassesForTeacher.length > 0 ? (
+                <div className="rounded-xl bg-purple-50/70 p-3 text-xs text-purple-900 border border-purple-100 space-y-1.5">
+                  <p className="font-semibold">
+                    Các lớp học phần sẽ được phân công ({bulkClassesForTeacher.length}):
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                    {bulkClassesForTeacher.map((c) => (
+                      <span
+                        key={c.id}
+                        className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold text-purple-800 border border-purple-200"
+                      >
+                        {c.code}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : selectedClassForTeacher ? (
+                <div className="rounded-xl bg-purple-50/70 p-3 text-xs text-purple-900 border border-purple-100 space-y-1">
+                  <p>
+                    <strong>Lớp Học Phần:</strong> {selectedClassForTeacher.code}
+                  </p>
+                  <p>
+                    <strong>Môn Học:</strong> {selectedClassForTeacher.course?.code} -{' '}
+                    {selectedClassForTeacher.course?.name}
+                  </p>
+                  <p>
+                    <strong>Giảng viên hiện tại:</strong>{' '}
+                    <span className="font-semibold text-purple-700">
+                      {getTeacherName(selectedClassForTeacher) || 'Chưa phân công'}
+                    </span>
+                  </p>
+                </div>
+              ) : null}
 
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-gray-700">Chọn Giảng Viên Phụ Trách *</label>
-                <select
-                  required
+                <SearchableSelect
+                  options={teachers.map((t) => ({
+                    value: t.id,
+                    label: formatTeacherLabel(t),
+                    subLabel: t.email || t.faculty?.name,
+                  }))}
                   value={selectedTeacherId}
-                  onChange={(e) => setSelectedTeacherId(e.target.value)}
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2.5 text-xs text-gray-800 outline-none focus:border-purple-500 focus:bg-white"
-                >
-                  <option value="" disabled>-- Chọn Giảng Viên --</option>
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {formatTeacherLabel(t)}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedTeacherId}
+                  placeholder="-- Chọn Giảng Viên --"
+                  searchPlaceholder="Gõ tên giảng viên hoặc khoa..."
+                  required
+                />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+              <div className="flex items-center justify-end gap-2 border-t border-gray-100 pt-4">
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setSelectedClassForTeacher(null)}
+                  onClick={() => {
+                    setSelectedClassForTeacher(null);
+                    setBulkClassesForTeacher([]);
+                  }}
                 >
                   Hủy
                 </Button>
                 <Button
                   type="submit"
-                  variant="primary"
                   isLoading={assignTeacherLoading}
                   disabled={!selectedTeacherId}
                   className="bg-purple-600 hover:bg-purple-700"
                 >
-                  Lưu Phân Công
+                  Xác Nhận Phân Công
                 </Button>
               </div>
             </form>
@@ -584,217 +1271,30 @@ export default function ClassesTab() {
         </div>
       )}
 
-      {/* Auto Assign Modal */}
-      {showAutoAssign && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in">
-          <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-4">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-purple-100 text-purple-700">
-                  <Zap className="h-5 w-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-gray-900">Tự Động Chia Lớp Học Phần</h3>
-                  <p className="text-xs text-purple-700">Lọc sinh viên chưa đăng ký môn và rải đều vào các lớp mới kèm gán Giảng viên</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowAutoAssign(false)}
-                className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleAutoAssign} className="mt-4 space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-gray-700">Khóa Học (Cohort)</label>
-                  <input
-                    value={filterCohort}
-                    onChange={(e) => setFilterCohort(e.target.value)}
-                    type="text"
-                    placeholder="Ví dụ: K26, 1... (Để trống nếu lấy tất cả)"
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-gray-700">Ngành Học (Tùy chọn)</label>
-                  <select
-                    value={filterMajorId}
-                    onChange={(e) => setFilterMajorId(e.target.value)}
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                  >
-                    <option value="">-- Tất cả các ngành --</option>
-                    {majors.map((m) => (
-                      <option key={m.id} value={m.id}>{m.code} - {m.name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-gray-700">Chọn Môn Học Cần Rải Lớp *</label>
-                <select
-                  required
-                  value={autoAssignData.courseId}
-                  onChange={(e) => setAutoAssignData({ ...autoAssignData, courseId: e.target.value })}
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                >
-                  <option value="" disabled>-- Chọn Môn Học --</option>
-                  {courses.map((c) => (
-                    <option key={c.id} value={c.id}>{c.code} - {c.name} ({c.credits} TC)</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex items-center justify-between p-3 rounded-lg bg-gray-50 border border-gray-200">
-                <span className="text-xs text-gray-600">Kiểm tra số lượng sinh viên chưa đăng ký môn này:</span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={checkUnassigned}
-                  disabled={!autoAssignData.courseId}
-                >
-                  Tìm Sinh Viên Chưa Có Lớp
-                </Button>
-              </div>
-
-              {unassignedCount !== null && (
-                <div className="rounded-lg bg-blue-50 p-3 text-xs text-blue-800 border border-blue-200">
-                  Tìm thấy <strong>{unassignedCount}</strong> sinh viên chưa học môn này.
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-gray-700">Năm Học *</label>
-                  <input
-                    required
-                    value={autoAssignData.academicYear}
-                    onChange={(e) => setAutoAssignData({ ...autoAssignData, academicYear: e.target.value })}
-                    type="text"
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-gray-700">Học Kỳ *</label>
-                  <select
-                    value={autoAssignData.semester}
-                    onChange={(e) => setAutoAssignData({ ...autoAssignData, semester: Number(e.target.value) })}
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                  >
-                    <option value={1}>Học Kỳ 1</option>
-                    <option value={2}>Học Kỳ 2</option>
-                    <option value={3}>Học Kỳ Hè</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-gray-700">Số Lớp Muốn Sinh Ra *</label>
-                  <input
-                    required
-                    value={autoAssignData.numberOfClasses}
-                    onChange={(e) => setAutoAssignData({ ...autoAssignData, numberOfClasses: Number(e.target.value) })}
-                    type="number"
-                    min={1}
-                    max={15}
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                  />
-                </div>
-              </div>
-
-              {/* Giảng viên chỉ định hoặc tự động */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-gray-700">Giảng Viên Phụ Trách (Tùy chọn)</label>
-                <select
-                  value={autoAssignData.teacherId}
-                  onChange={(e) => setAutoAssignData({ ...autoAssignData, teacherId: e.target.value })}
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                >
-                  <option value="">-- Tự động phân bổ đều từ danh sách Giảng viên ({teachers.length} GV) --</option>
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {formatTeacherLabel(t)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex items-center gap-2 p-3 bg-purple-50/60 rounded-xl border border-purple-100">
-                <input
-                  type="checkbox"
-                  id="autoAssignTeachersCheck"
-                  checked={autoAssignData.autoAssignTeachers}
-                  onChange={(e) => setAutoAssignData({ ...autoAssignData, autoAssignTeachers: e.target.checked })}
-                  className="h-4 w-4 rounded border-gray-300 text-purple-600 focus:ring-purple-500 cursor-pointer"
-                />
-                <label htmlFor="autoAssignTeachersCheck" className="text-xs font-medium text-purple-900 cursor-pointer">
-                  Tự động phân công Giảng viên phụ trách cho tất cả các lớp học phần sinh ra
-                </label>
-              </div>
-
-              {unassignedCount !== null && (
-                <div className="rounded-lg bg-purple-50 p-3 text-xs text-purple-900 border border-purple-100 flex items-center justify-between">
-                  <span>Dự kiến sĩ số mỗi lớp:</span>
-                  <span className="font-bold text-purple-700">
-                    ~{Math.ceil(unassignedCount / Math.max(1, autoAssignData.numberOfClasses))} sinh viên / lớp
-                  </span>
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 border-t border-gray-100 pt-4">
-                <Button type="button" variant="outline" onClick={() => setShowAutoAssign(false)}>
-                  Hủy
-                </Button>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  disabled={autoAssignLoading || !unassignedCount}
-                  isLoading={autoAssignLoading}
-                  className="bg-purple-600 hover:bg-purple-700"
-                >
-                  Chia Lớp Ngay
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Manual Create Class Modal */}
+      {/* FORM: Tạo Lớp Học Phần Mới (Admin) */}
       {showForm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in">
-          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-gray-100">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-4">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-                  <Layers className="h-5 w-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-gray-900">Mở Lớp Học Phần Mới</h3>
-                  <p className="text-xs text-gray-500">Khai báo lớp học phần cho kỳ học mới</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowForm(false)}
-                className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
+        <div className="rounded-2xl border border-gray-100 bg-white p-6 shadow-xs animate-in fade-in">
+          <div className="flex items-center justify-between border-b border-gray-100 pb-4">
+            <div>
+              <h3 className="text-sm font-bold text-gray-900">Mở Lớp Học Phần Mới</h3>
+              <p className="text-xs text-gray-500">Khai báo lớp học phần cho kỳ học mới</p>
             </div>
+            <button
+              onClick={() => setShowForm(false)}
+              className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
 
-            <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+          <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-gray-700">Mã Lớp Học Phần *</label>
                 <input
                   required
                   value={formData.code}
                   onChange={(e) => setFormData({ ...formData, code: e.target.value })}
-                  type="text"
                   placeholder="Ví dụ: CS101202601"
                   className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
                 />
@@ -802,48 +1302,48 @@ export default function ClassesTab() {
 
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-gray-700">Môn Học *</label>
-                <select
-                  required
+                <SearchableSelect
+                  options={courses.map((crs) => ({
+                    value: crs.id,
+                    label: `${crs.code} - ${crs.name}`,
+                    badge: `${crs.credits} TC`,
+                  }))}
                   value={formData.courseId}
-                  onChange={(e) => setFormData({ ...formData, courseId: e.target.value })}
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                >
-                  <option value="" disabled>-- Chọn Môn Học --</option>
-                  {courses.map((c) => (
-                    <option key={c.id} value={c.id}>{c.code} - {c.name}</option>
-                  ))}
-                </select>
+                  onChange={(val) => setFormData({ ...formData, courseId: val })}
+                  placeholder="-- Chọn Môn Học --"
+                  searchPlaceholder="Gõ mã hoặc tên môn học..."
+                  required
+                />
               </div>
 
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-gray-700">Giảng Viên Phụ Trách</label>
-                <select
+                <SearchableSelect
+                  options={[
+                    { value: '', label: '-- Chưa phân công --' },
+                    ...teachers.map((t) => ({
+                      value: t.id,
+                      label: formatTeacherLabel(t),
+                      subLabel: t.email,
+                    })),
+                  ]}
                   value={formData.teacherId}
-                  onChange={(e) => setFormData({ ...formData, teacherId: e.target.value })}
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                >
-                  <option value="">-- Chưa phân công --</option>
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {formatTeacherLabel(t)}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setFormData({ ...formData, teacherId: val })}
+                  placeholder="-- Chưa phân công --"
+                  searchPlaceholder="Gõ tên giảng viên..."
+                />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-gray-700">Năm Học *</label>
                   <input
                     required
                     value={formData.academicYear}
                     onChange={(e) => setFormData({ ...formData, academicYear: e.target.value })}
-                    type="text"
-                    placeholder="2026-2027"
                     className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
                   />
                 </div>
-
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-gray-700">Học Kỳ *</label>
                   <select
@@ -857,13 +1357,152 @@ export default function ClassesTab() {
                   </select>
                 </div>
               </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-gray-100 pt-4">
+              <Button type="button" variant="outline" onClick={() => setShowForm(false)}>
+                Hủy
+              </Button>
+              <Button type="submit" isLoading={submitLoading}>
+                Lưu Lớp Học Phần
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: Tự Động Rải Lớp Học Phần (Auto-Assign) */}
+      {showAutoAssign && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-gray-100">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-4">
+              <div className="flex items-center gap-2">
+                <Zap className="h-5 w-5 text-blue-600" />
+                <h3 className="text-base font-bold text-gray-900">Tự Động Rải Lớp Học Phần</h3>
+              </div>
+              <button
+                onClick={() => setShowAutoAssign(false)}
+                className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAutoAssign} className="mt-4 space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-gray-700">Khóa Học (Cohort)</label>
+                  <input
+                    value={filterCohort}
+                    onChange={(e) => setFilterCohort(e.target.value)}
+                    placeholder="VD: 1 hoặc 2026"
+                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-gray-700">Ngành Học</label>
+                  <SearchableSelect
+                    options={[
+                      { value: '', label: '-- Tất Cả Các Ngành --' },
+                      ...majors.map((m) => ({ value: m.id, label: m.name })),
+                    ]}
+                    value={filterMajorId}
+                    onChange={setFilterMajorId}
+                    placeholder="-- Tất Cả Các Ngành --"
+                    searchPlaceholder="Gõ tên ngành..."
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-gray-700">Môn Học Cần Rải *</label>
+                <SearchableSelect
+                  options={courses.map((crs) => ({
+                    value: crs.id,
+                    label: `${crs.code} - ${crs.name}`,
+                    badge: `${crs.credits} TC`,
+                  }))}
+                  value={autoAssignData.courseId}
+                  onChange={(val) => setAutoAssignData({ ...autoAssignData, courseId: val })}
+                  placeholder="-- Chọn Môn Học --"
+                  searchPlaceholder="Gõ mã hoặc tên môn học..."
+                  required
+                />
+              </div>
+
+              <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-3.5 text-xs text-blue-900 flex items-center justify-between">
+                <div>
+                  <span className="font-semibold">Sinh viên khả dụng: </span>
+                  <span className="font-bold text-blue-700 text-sm">
+                    {unassignedCount !== null ? `${unassignedCount} SV` : 'Chưa kiểm tra'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={checkUnassigned}
+                  className="rounded-lg bg-blue-600 px-3 py-1 font-semibold text-white shadow-xs hover:bg-blue-700 transition"
+                >
+                  Kiểm Tra
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-gray-700">Số Lớp Muốn Chia *</label>
+                  <input
+                    required
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={autoAssignData.numberOfClasses}
+                    onChange={(e) =>
+                      setAutoAssignData({ ...autoAssignData, numberOfClasses: Number(e.target.value) })
+                    }
+                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-gray-700">Học Kỳ</label>
+                  <select
+                    value={autoAssignData.semester}
+                    onChange={(e) =>
+                      setAutoAssignData({ ...autoAssignData, semester: Number(e.target.value) })
+                    }
+                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                  >
+                    <option value={1}>Học Kỳ 1</option>
+                    <option value={2}>Học Kỳ 2</option>
+                    <option value={3}>Học Kỳ Hè</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  type="checkbox"
+                  id="autoAssignTeachers"
+                  checked={autoAssignData.autoAssignTeachers}
+                  onChange={(e) =>
+                    setAutoAssignData({ ...autoAssignData, autoAssignTeachers: e.target.checked })
+                  }
+                  className="rounded border-gray-300 text-blue-600"
+                />
+                <label htmlFor="autoAssignTeachers" className="text-xs font-semibold text-gray-700">
+                  Tự động phân bổ Giảng viên xoay vòng cho các lớp mới tạo
+                </label>
+              </div>
 
               <div className="flex items-center justify-end gap-2 border-t border-gray-100 pt-4">
-                <Button type="button" variant="outline" onClick={() => setShowForm(false)}>
+                <Button type="button" variant="outline" onClick={() => setShowAutoAssign(false)}>
                   Hủy
                 </Button>
-                <Button type="submit" disabled={!formData.courseId} isLoading={submitLoading}>
-                  Lưu Lớp Học Phần
+                <Button
+                  type="submit"
+                  disabled={unassignedCount === 0 || unassignedCount === null}
+                  isLoading={autoAssignLoading}
+                  className="bg-blue-600 hover:bg-blue-700"
+                >
+                  Rải Đều Sinh Viên & Tạo Lớp
                 </Button>
               </div>
             </form>
@@ -871,19 +1510,14 @@ export default function ClassesTab() {
         </div>
       )}
 
-      {/* Assign Students Modal */}
+      {/* MODAL: Gán Sinh Viên Vào Lớp Học Phần */}
       {showAssignModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-gray-100">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-gray-100">
             <div className="flex items-center justify-between border-b border-gray-100 pb-4">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-                  <UserPlus className="h-5 w-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-gray-900">Gán Sinh Viên Vào Lớp</h3>
-                  <p className="text-xs text-gray-500">Chỉ định sinh viên học lớp này</p>
-                </div>
+              <div className="flex items-center gap-2">
+                <UserPlus className="h-5 w-5 text-blue-600" />
+                <h3 className="text-base font-bold text-gray-900">Gán Sinh Viên Vào Lớp Học Phần</h3>
               </div>
               <button
                 onClick={() => setShowAssignModal(null)}
@@ -918,19 +1552,18 @@ export default function ClassesTab() {
               {assignMode === 'HOMEROOM' ? (
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-gray-700">Chọn Lớp Sinh Hoạt *</label>
-                  <select
-                    required
+                  <SearchableSelect
+                    options={homerooms.map((hr) => ({
+                      value: hr.id,
+                      label: `${hr.code} - ${hr.name}`,
+                      subLabel: `Khóa: ${hr.cohort}`,
+                    }))}
                     value={selectedHomeroomId}
-                    onChange={(e) => setSelectedHomeroomId(e.target.value)}
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                  >
-                    <option value="" disabled>-- Chọn Lớp Sinh Hoạt --</option>
-                    {homerooms.map((hr) => (
-                      <option key={hr.id} value={hr.id}>
-                        {hr.code} - {hr.name} ({hr.cohort})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setSelectedHomeroomId}
+                    placeholder="-- Chọn Lớp Sinh Hoạt --"
+                    searchPlaceholder="Gõ mã hoặc tên lớp sinh hoạt..."
+                    required
+                  />
                   <p className="text-[11px] text-gray-500">
                     Toàn bộ sinh viên thuộc lớp sinh hoạt này sẽ được gán tự động vào lớp học phần.
                   </p>
@@ -962,13 +1595,209 @@ export default function ClassesTab() {
         </div>
       )}
 
+      {/* MODAL: Giao Lớp Về Bộ Môn */}
+      {delegateClassesTarget.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-gray-100">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div className="flex items-center gap-2">
+                <GitBranch className="h-5 w-5 text-indigo-600" />
+                <h3 className="text-base font-bold text-gray-900">
+                  Giao Về Bộ Môn ({delegateClassesTarget.length} lớp)
+                </h3>
+              </div>
+              <button
+                onClick={() => setDelegateClassesTarget([])}
+                className="text-gray-400 hover:text-gray-600 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmDelegate} className="mt-4 space-y-4">
+              <div className="rounded-xl bg-indigo-50/70 p-3 text-xs text-indigo-900 border border-indigo-100 space-y-1">
+                <p className="font-semibold">Các lớp được giao về Bộ môn phân công:</p>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                  {delegateClassesTarget.map((c) => (
+                    <span
+                      key={c.id}
+                      className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold text-indigo-800 border border-indigo-200"
+                    >
+                      {c.code}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-gray-700">Bộ Môn Tiếp Nhận *</label>
+                <SearchableSelect
+                  options={[
+                    { value: '', label: '-- Chọn Bộ môn tiếp nhận --' },
+                    ...departments.map((d) => ({ value: d.id, label: `${d.code} - ${d.name}` })),
+                  ]}
+                  value={delegateDeptId}
+                  onChange={setDelegateDeptId}
+                  placeholder="-- Chọn Bộ môn --"
+                  searchPlaceholder="Gõ mã hoặc tên Bộ môn..."
+                />
+                <p className="text-[11px] text-gray-500">
+                  Trạng thái sẽ chuyển sang <strong>BM đang xếp</strong> để Trưởng Bộ môn chọn giảng viên phù hợp.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-gray-100 pt-4">
+                <Button type="button" variant="outline" onClick={() => setDelegateClassesTarget([])}>
+                  Hủy
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={!delegateDeptId}
+                  isLoading={delegateSaving}
+                  className="bg-indigo-600 hover:bg-indigo-700"
+                >
+                  Xác Nhận Giao Bộ Môn
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Báo Cáo Kết Quả Phân Bổ Giảng Viên Tự Động */}
+      {autoAssignTeacherReport && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-gray-100 flex flex-col max-h-[88vh] overflow-hidden">
+            <div className="p-5 border-b border-gray-100 flex items-center justify-between bg-gray-50/70 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-purple-100 text-purple-700">
+                  <GraduationCap className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-gray-900">
+                    Kết Quả Phân Bổ Giảng Viên Tự Động
+                  </h3>
+                  <p className="text-xs text-gray-500">{autoAssignTeacherReport.message}</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setAutoAssignTeacherReport(null)}
+                className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-200 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto overscroll-contain space-y-4 flex-1 [scrollbar-width:thin]">
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-center">
+                  <div className="text-2xl font-bold text-emerald-700">
+                    {autoAssignTeacherReport.assignedCount}
+                  </div>
+                  <div className="font-semibold text-emerald-800 mt-0.5">Lớp Xếp Thành Công</div>
+                </div>
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-center">
+                  <div className="text-2xl font-bold text-amber-700">
+                    {autoAssignTeacherReport.skippedCount}
+                  </div>
+                  <div className="font-semibold text-amber-800 mt-0.5">Lớp Bị Bỏ Qua / Cảnh Báo</div>
+                </div>
+              </div>
+
+              {autoAssignTeacherReport.assignedClasses.length > 0 && (
+                <div className="rounded-xl border border-emerald-200 bg-white overflow-hidden">
+                  <div className="bg-emerald-50/80 px-3.5 py-2 text-xs font-bold text-emerald-900 border-b border-emerald-100">
+                    Chi tiết lớp đã xếp thành công ({autoAssignTeacherReport.assignedClasses.length})
+                  </div>
+                  <div className="max-h-44 overflow-y-auto divide-y divide-gray-100 text-xs">
+                    {autoAssignTeacherReport.assignedClasses.map((item: any, i: number) => (
+                      <div key={i} className="px-3.5 py-2 flex items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-blue-700">
+                          {item.classCode || item.code || item.classId}
+                          {item.courseName ? ` — ${item.courseName}` : ''}
+                        </span>
+                        <span className="font-semibold text-emerald-700">
+                          → {item.teacherName || item.teacher?.fullName || 'Đã phân GV'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {autoAssignTeacherReport.skippedClasses.length > 0 && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50/50 overflow-hidden">
+                  <div className="bg-rose-100/70 px-3.5 py-2 text-xs font-bold text-rose-900 border-b border-rose-200 flex items-center gap-1.5">
+                    <AlertTriangle className="h-4 w-4 text-rose-600" />
+                    <span>
+                      Danh sách lớp bị bỏ qua (thiếu GV đúng bộ môn/chuyên môn hoặc trùng lịch/hết giờ định mức)
+                    </span>
+                  </div>
+                  <div className="max-h-48 overflow-y-auto divide-y divide-rose-100 text-xs">
+                    {autoAssignTeacherReport.skippedClasses.map((item: any, i: number) => (
+                      <div key={i} className="px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                        <span className="font-mono font-bold text-gray-900">
+                          {item.classCode || item.code || item.classId}
+                          {item.courseName ? ` (${item.courseName})` : ''}
+                        </span>
+                        <span className="text-rose-700 font-medium">
+                          {item.reason || item.message || 'Thiếu GV đủ chuyên môn / trùng lịch / hết giờ'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 border-t border-gray-100 bg-gray-50 flex justify-end shrink-0">
+              <Button size="sm" onClick={() => setAutoAssignTeacherReport(null)}>
+                Đóng Báo Cáo
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Table */}
       <DataTable
-        title="Danh Sách Lớp Học Phần"
-        data={classes}
+        title={isTeacher && teacherViewMode === 'MY_CLASSES' ? 'Danh Sách Lớp Tôi Đang Phụ Trách' : 'Danh Sách Lớp Học Phần'}
+        data={displayedClasses}
         columns={columns}
         keyExtractor={(row) => row.id}
         isLoading={loading}
-        emptyMessage="Chưa có lớp học phần nào trong hệ thống."
+        filters={tableFilters}
+        enableSelection={isAdmin}
+        bulkActions={(selectedRows, clearSelection) => (
+          <>
+            <button
+              type="button"
+              onClick={() => openDelegateModal(selectedRows, clearSelection)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 shadow-xs transition cursor-pointer"
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              <span>Giao về Bộ môn ({selectedRows.length} lớp)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedClassForTeacher(null);
+                setBulkClassesForTeacher(selectedRows);
+                setClearBulkSelectionFn(() => clearSelection);
+                setSelectedTeacherId('');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-purple-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-purple-700 shadow-xs transition cursor-pointer"
+            >
+              <GraduationCap className="h-3.5 w-3.5" />
+              <span>Phân công GV cho {selectedRows.length} lớp</span>
+            </button>
+          </>
+        )}
+        emptyMessage={
+          isTeacher && teacherViewMode === 'MY_CLASSES'
+            ? 'Bạn chưa được phân công lớp học phần nào. Vui lòng chuyển sang tab "Toàn Bộ Lớp Học Phần Trường" để xem tất cả.'
+            : 'Chưa có lớp học phần nào trong hệ thống.'
+        }
       />
     </div>
   );

@@ -33,7 +33,7 @@ export interface TeachingLogData {
 }
 
 export const teacherService = {
-  getMySchedule: (params?: { startDate?: string; endDate?: string }) => {
+  getMySchedule: (params?: { startDate?: string; endDate?: string; includeTentative?: boolean }) => {
     return api.get('/v1/teacher/my-schedule', { params });
   },
 

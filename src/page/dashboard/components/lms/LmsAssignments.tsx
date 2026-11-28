@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   lmsService,
   type AssignmentData,
@@ -17,69 +17,35 @@ import {
   Sparkles,
   Calendar,
   Award,
+  Shield,
 } from 'lucide-react';
 
 interface LmsAssignmentsProps {
   classId: string;
   user: any;
   assignments: AssignmentData[];
+  onUpdateAssignments?: (assignments: AssignmentData[]) => void;
   onRefresh?: () => void;
+  isAdminAuditor?: boolean;
 }
 
 export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   classId,
   user,
   assignments: initialAssignments,
+  onUpdateAssignments,
   onRefresh,
+  isAdminAuditor = false,
 }) => {
-  const isAdmin = user?.role === 'ADMIN';
-  const isTeacher = user?.role === 'TEACHER';
-  const isStudent = user?.role === 'STUDENT';
+  const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
+  const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
 
   const [activeTab, setActiveTab] = useState<'assignments' | 'groups'>('assignments');
-  const [assignments, setAssignments] = useState<AssignmentData[]>(
-    initialAssignments.length > 0
-      ? initialAssignments
-      : [
-        {
-          id: 'ass-1',
-          classId,
-          title: 'Bài tập lớn: Xây dựng RESTful API Backend với NestJS',
-          description:
-            'Sinh viên thiết kế API theo kiến trúc phân tầng Clean Architecture, có xác thực JWT, kết nối PostgreSQL qua Prisma ORM và viết tài liệu Swagger.',
-          openDate: '2026-11-01T00:00:00Z',
-          deadline: '2026-11-15T23:59:59Z',
-          cutOffDate: '2026-11-18T23:59:59Z',
-          allowLate: true,
-          isGroup: true,
-          maxScore: 10,
-          rubric: [
-            { criteria: 'Thiết kế CSDL chuẩn hóa (3NF & Indexing)', maxPoints: 3 },
-            { criteria: 'Xử lý logic nghiệp vụ, bảo mật JWT & Phân quyền', maxPoints: 5 },
-            { criteria: 'Tài liệu Swagger OpenAPI & Unit Tests', maxPoints: 2 },
-          ],
-          isSubmitted: true,
-        },
-        {
-          id: 'ass-2',
-          classId,
-          title: 'Bài tập cá nhân Tuần 2: Query Optimization & Caching Redis',
-          description:
-            'Tối ưu hóa câu truy vấn SQL phức tạp, cấu hình Redis Cache cho các endpoint đọc nhiều và đo lường sự cải thiện bằng Apache Benchmark.',
-          openDate: '2026-10-25T00:00:00Z',
-          deadline: '2026-11-05T23:59:59Z',
-          cutOffDate: '2026-11-07T23:59:59Z',
-          allowLate: false,
-          isGroup: false,
-          maxScore: 10,
-          rubric: [
-            { criteria: 'Giải pháp Cache Invalidation hợp lý', maxPoints: 4 },
-            { criteria: 'Báo cáo benchmark so sánh trước và sau khi tối ưu', maxPoints: 6 },
-          ],
-          isSubmitted: false,
-        },
-      ]
-  );
+  const [assignments, setAssignments] = useState<AssignmentData[]>(initialAssignments);
+
+  useEffect(() => {
+    setAssignments(initialAssignments);
+  }, [initialAssignments, classId]);
 
   // Groups state
   const [groups, setGroups] = useState<AssignmentGroup[]>([
@@ -197,7 +163,9 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     } catch {
       // fallback
     }
-    setAssignments((prev) => [newAss, ...prev]);
+    const updated = [newAss, ...assignments];
+    setAssignments(updated);
+    onUpdateAssignments?.(updated);
     setShowCreateModal(false);
     onRefresh?.();
   };
@@ -289,7 +257,12 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
         </div>
 
         {/* Action button for Teacher/Admin */}
-        {(isAdmin || isTeacher) && (
+        {isAdminAuditor ? (
+          <span className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-1.5 text-xs font-semibold text-indigo-700 shadow-2xs">
+            <Shield className="h-4 w-4 text-indigo-600" />
+            <span>Thanh Tra Bài Tập & Đồ Án (Auditor Mode)</span>
+          </span>
+        ) : isTeacher ? (
           <div className="flex items-center gap-2">
             {activeTab === 'assignments' ? (
               <button
@@ -309,7 +282,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
               </button>
             )}
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* 1. ASSIGNMENTS TAB */}
@@ -393,7 +366,18 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                     </button>
                   )}
 
-                  {(isAdmin || isTeacher) && (
+                  {isAdminAuditor ? (
+                    <button
+                      onClick={() => {
+                        setSelectedAssignment(ass);
+                        setShowGradingModal(true);
+                      }}
+                      className="flex items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
+                    >
+                      <Award className="h-4 w-4 text-indigo-600" />
+                      <span>Thanh Tra Bài Nộp</span>
+                    </button>
+                  ) : isTeacher ? (
                     <button
                       onClick={() => {
                         setSelectedAssignment(ass);
@@ -404,7 +388,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                       <Award className="h-4 w-4 text-blue-600" />
                       <span>Chấm Điểm & Phản Hồi</span>
                     </button>
-                  )}
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -565,6 +549,15 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
               </button>
             </div>
 
+            {isAdminAuditor && (
+              <div className="mt-3 rounded-xl bg-indigo-50 border border-indigo-200 p-3 text-indigo-900 text-xs flex items-center gap-2">
+                <Shield className="h-4 w-4 text-indigo-600 shrink-0" />
+                <span>
+                  <strong>Chế độ Thanh tra Đào tạo (Auditor Mode):</strong> Quản trị viên chỉ xem xét bài nộp và barem điểm, không được can thiệp vào kết quả đánh giá của giảng viên.
+                </span>
+              </div>
+            )}
+
             <form onSubmit={handleGradeSubmit} className="mt-4 space-y-4 text-xs">
               <div className="rounded-xl bg-blue-50 p-3.5 border border-blue-100 flex items-center justify-between">
                 <span className="font-bold text-blue-900">Tổng điểm tổng kết (Thang 10):</span>
@@ -615,14 +608,16 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                   onClick={() => setShowGradingModal(false)}
                   className="rounded-lg border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
                 >
-                  Hủy
+                  {isAdminAuditor ? 'Đóng (Chỉ Xem)' : 'Hủy'}
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
-                >
-                  Lưu & Công Bố Điểm
-                </button>
+                {!isAdminAuditor && (
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                  >
+                    Lưu & Công Bố Điểm
+                  </button>
+                )}
               </div>
             </form>
           </div>
