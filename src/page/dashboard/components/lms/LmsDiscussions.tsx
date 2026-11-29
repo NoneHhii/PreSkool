@@ -22,11 +22,12 @@ import {
 interface LmsDiscussionsProps {
   classId: string;
   user: any;
+  isAdminAuditor?: boolean;
 }
 
-export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user }) => {
-  const isAdmin = user?.role === 'ADMIN';
-  const isTeacher = user?.role === 'TEACHER';
+export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, isAdminAuditor = false }) => {
+  const isAdmin = user?.role === 'ADMIN' || isAdminAuditor;
+  const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
 
   const [activeTab, setActiveTab] = useState<'forum' | 'virtual'>('forum');
 
@@ -280,7 +281,11 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user })
         </div>
 
         <div>
-          {activeTab === 'forum' ? (
+          {isAdminAuditor ? (
+            <span className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-1.5 text-xs font-semibold text-indigo-700 shadow-2xs">
+              <span>Thanh Tra Diễn Đàn & Phòng Học (Auditor Mode)</span>
+            </span>
+          ) : activeTab === 'forum' ? (
             <button
               onClick={() => setShowNewThreadModal(true)}
               className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition shadow-xs cursor-pointer"
@@ -289,7 +294,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user })
               <span>Đặt Câu Hỏi Mới</span>
             </button>
           ) : (
-            (isAdmin || isTeacher) && (
+            isTeacher && (
               <button
                 onClick={() => setShowCreateRoomModal(true)}
                 className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition shadow-xs cursor-pointer"

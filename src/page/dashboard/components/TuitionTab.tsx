@@ -13,7 +13,12 @@ import {
   CreditCard,
 } from 'lucide-react';
 
-export default function TuitionTab({ user }: { user: any }) {
+interface TuitionTabProps {
+  user: any;
+  onNavigateTab?: (tabId: string) => void;
+}
+
+export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: TuitionTabProps) {
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER';
   const isStudent = user?.role === 'STUDENT';
@@ -34,21 +39,32 @@ export default function TuitionTab({ user }: { user: any }) {
 
   const [activeSubTab, setActiveSubTab] = useState<'invoices' | 'configs' | 'generate'>('invoices');
 
-  // Demo Invoices
-  const [invoices, setInvoices] = useState<any[]>([
+  const enrolledClassIds: string[] = React.useMemo(() => {
+    try {
+      return JSON.parse(localStorage.getItem(`student_enrolled_classes_${user?.id}`) || '[]');
+    } catch {
+      return [];
+    }
+  }, [user]);
+
+  const studentCredits = enrolledClassIds.length > 0 ? enrolledClassIds.length * 3 : 15;
+  const studentTotalAmount = studentCredits * 850000 + 1200000;
+
+  // Invoices
+  const [invoices, setInvoices] = useState<any[]>(() => [
     {
       id: 'inv-001',
       invoiceNumber: 'HD-2026-001',
-      studentName: 'Nguyễn Văn An',
-      studentCode: '202600123',
+      studentName: user?.profile?.fullName || user?.fullName || user?.username || 'Nguyễn Văn An',
+      studentCode: user?.studentCode || user?.code || '202600123',
       cohort: 'K18',
-      totalCredits: 18,
+      totalCredits: studentCredits,
       pricePerCredit: 850000,
       extraFees: 1200000, // BHYT + Cơ sở vật chất
-      totalAmount: 18 * 850000 + 1200000, // 16,500,000 VND
-      paidAmount: 16500000,
-      status: 'PAID',
-      dueDate: '2026-10-30',
+      totalAmount: studentTotalAmount,
+      paidAmount: 0,
+      status: 'UNPAID',
+      dueDate: '2026-11-30',
       academicYear: '2026-2027',
       semester: 1,
     },
@@ -62,8 +78,8 @@ export default function TuitionTab({ user }: { user: any }) {
       pricePerCredit: 850000,
       extraFees: 1200000,
       totalAmount: 15 * 850000 + 1200000, // 13,950,000 VND
-      paidAmount: 0,
-      status: 'UNPAID',
+      paidAmount: 13950000,
+      status: 'PAID',
       dueDate: '2026-10-30',
       academicYear: '2026-2027',
       semester: 1,

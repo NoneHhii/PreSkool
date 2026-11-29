@@ -23,7 +23,7 @@ export const getSocketUrl = (): string => {
 
   if (import.meta.env.VITE_SOCKET_URL) return import.meta.env.VITE_SOCKET_URL;
 
-  const apiBase = api.defaults.baseURL || import.meta.env.VITE_API_URL || '';
+  const apiBase = import.meta.env.VITE_API_URL || '';
   if (apiBase.startsWith('http')) {
     try {
       const url = new URL(apiBase);
@@ -33,14 +33,7 @@ export const getSocketUrl = (): string => {
     }
   }
 
-  if (
-    typeof window !== 'undefined' &&
-    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-  ) {
-    return 'http://localhost:8000';
-  }
-
-  return 'https://preskool-socket.onrender.com';
+  return 'https://preskool-be.onrender.com';
 };
 
 class SocketService {
@@ -67,6 +60,16 @@ class SocketService {
 
   public get rawSocket(): Socket | null {
     return getSocket();
+  }
+
+  public setCurrentUserId(id: string) {
+    this.currentUserId = id;
+  }
+
+  public setCurrentUser(user: any) {
+    if (user?.id) {
+      this.currentUserId = user.id;
+    }
   }
 
   constructor() {

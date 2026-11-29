@@ -21,6 +21,8 @@ import {
   FileText,
   UserCheck,
   Video,
+  GitBranch,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -50,6 +52,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isAdmin = role === 'ADMIN';
   const isTeacher = role === 'TEACHER';
   const isStudent = role === 'STUDENT';
+  const teacherPosition = user?.teacher?.position || '';
+  const isHeadOfDepartment = isTeacher && teacherPosition === 'HEAD_OF_DEPARTMENT';
+  const isDeanOrViceDean = isTeacher && (teacherPosition === 'DEAN' || teacherPosition === 'VICE_DEAN');
+
+  const positionSubtitle = isAdmin
+    ? 'Quản Trị Viên'
+    : isDeanOrViceDean
+    ? teacherPosition === 'DEAN'
+      ? 'Trưởng Khoa'
+      : 'Phó Khoa'
+    : isHeadOfDepartment
+    ? 'Trưởng Bộ Môn'
+    : isTeacher
+    ? 'Giảng Viên'
+    : 'Cổng Sinh Viên';
 
   const handleLogout = () => {
     authService.logout();
@@ -99,13 +116,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
               <div className="truncate">
                 <p className="truncate text-xs font-semibold text-gray-900">Đại Học Công Nghệ</p>
-                <p className="text-[10px] text-gray-400">
-                  {isAdmin ? 'Quản Trị Viên' : isTeacher ? 'Giảng Viên' : 'Cổng Sinh Viên'}
-                </p>
+                <p className="text-[10px] text-gray-400">{positionSubtitle}</p>
               </div>
             </div>
             <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[9px] font-bold text-blue-700 uppercase">
-              {role}
+              {isDeanOrViceDean ? teacherPosition : isHeadOfDepartment ? 'HEAD' : role}
             </span>
           </div>
         </div>
@@ -184,10 +199,58 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 >
                   <div className="flex items-center gap-2.5">
                     <UploadCloud className="h-4 w-4 text-sky-500" />
-                    <span>Import Tuyển Sinh</span>
+                    <span>Import SV & Giảng Viên</span>
                   </div>
                   <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-700">Excel</span>
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* Leadership Workspace Section (Trưởng Bộ môn / Trưởng Khoa / Phó Khoa) */}
+          {(isHeadOfDepartment || isDeanOrViceDean) && (
+            <div>
+              <p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-wider text-gray-400">
+                Điều Hành Chuyên Môn
+              </p>
+              <div className="space-y-1">
+                {isHeadOfDepartment && (
+                  <button
+                    onClick={() => handleTabClick('department-assignment')}
+                    className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                      activeTab === 'department-assignment'
+                        ? 'bg-purple-50 text-purple-700 font-semibold shadow-2xs'
+                        : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <GitBranch className="h-4 w-4 text-purple-600" />
+                      <span>Phân công Bộ môn</span>
+                    </div>
+                    <span className="rounded bg-purple-100 px-1.5 py-0.2 text-[9px] font-bold text-purple-700">
+                      Trưởng BM
+                    </span>
+                  </button>
+                )}
+
+                {isDeanOrViceDean && (
+                  <button
+                    onClick={() => handleTabClick('faculty-approval')}
+                    className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                      activeTab === 'faculty-approval'
+                        ? 'bg-amber-50 text-amber-800 font-semibold shadow-2xs'
+                        : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <ShieldCheck className="h-4 w-4 text-amber-600" />
+                      <span>Duyệt kế hoạch Khoa</span>
+                    </div>
+                    <span className="rounded bg-amber-100 px-1.5 py-0.2 text-[9px] font-bold text-amber-800">
+                      {teacherPosition === 'DEAN' ? 'Trưởng Khoa' : 'Phó Khoa'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -317,7 +380,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     <div className="flex items-center gap-2.5">
                       <Building2 className="h-4 w-4 text-amber-500" />
-                      <span>Khoa / Viện</span>
+                      <span>Khoa & Bộ Môn</span>
+                    </div>
+                  </button>
+
+                  <button
+                    onClick={() => handleTabClick('teachers')}
+                    className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                      activeTab === 'teachers'
+                        ? 'bg-blue-50 text-blue-700 font-semibold shadow-2xs'
+                        : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <GraduationCap className="h-4 w-4 text-indigo-600" />
+                      <span>Quản Lý Giảng Viên</span>
                     </div>
                   </button>
                 </>

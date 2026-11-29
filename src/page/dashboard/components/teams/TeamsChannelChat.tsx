@@ -28,6 +28,7 @@ import {
   Reply,
   AlertCircle,
   ExternalLink,
+  Shield,
 } from 'lucide-react';
 
 interface TeamsChannelChatProps {
@@ -44,7 +45,9 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
   onStartMeeting,
 }) => {
   const currentUserId = user?.id || '';
-  const isTeacherOrAdmin = user?.role === 'TEACHER' || user?.role === 'ADMIN';
+  const isAdmin = user?.role === 'ADMIN' || team?.role === 'AUDITOR';
+  const isTeacher = user?.role === 'TEACHER' || team?.role === 'OWNER';
+  const isTeacherOrAdmin = isTeacher && !isAdmin;
 
   // Tabs
   const [activeTab, setActiveTab] = useState<'posts' | 'files' | 'tasks'>('posts');
@@ -664,8 +667,20 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
             </div>
           )}
 
-          {/* Announcement Lock Banner for Students */}
-          {isAnnouncementOnly && !isTeacherOrAdmin && !replyingTo ? (
+          {/* If user is Admin Auditor, show read-only banner */}
+          {isAdmin ? (
+            <div className="p-4 bg-slate-50 border-t border-slate-200 text-slate-800 text-xs flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Shield className="h-4 w-4 text-indigo-600 shrink-0" />
+                <span>
+                  <strong>Chế Độ Thanh Tra / Giám Sát (Chỉ Đọc):</strong> Bạn đang thanh tra nội dung trao đổi của lớp học. Quản trị viên chỉ có quyền giám sát, không can thiệp hoặc đăng bài trực tiếp vào kênh của giảng viên và sinh viên.
+                </span>
+              </div>
+              <span className="rounded-lg bg-indigo-100 text-indigo-800 text-[10px] font-bold px-2.5 py-1 uppercase whitespace-nowrap">
+                Auditor Mode
+              </span>
+            </div>
+          ) : isAnnouncementOnly && !isTeacherOrAdmin && !replyingTo ? (
             <div className="p-4 bg-amber-50 border-t border-amber-200 text-amber-900 text-xs flex items-center gap-2">
               <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
               <span>
@@ -754,13 +769,15 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
             <h4 className="text-xs font-bold text-gray-800 uppercase tracking-wider">
               Tài Liệu Đã Chia Sẻ Trong Kênh
             </h4>
-            <button
-              onClick={() => setShowAddFileModal(true)}
-              className="flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-violet-700 transition cursor-pointer"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Tải Lên Tệp Mới</span>
-            </button>
+            {!isAdmin && (
+              <button
+                onClick={() => setShowAddFileModal(true)}
+                className="flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-violet-700 transition cursor-pointer"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Tải Lên Tệp Mới</span>
+              </button>
+            )}
           </div>
 
           {files.length === 0 ? (
@@ -810,13 +827,15 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
             <h4 className="text-xs font-bold text-gray-800 uppercase tracking-wider">
               Bảng Tiến Độ & Phân Công Nhiệm Vụ (Kanban)
             </h4>
-            <button
-              onClick={() => setShowAddTaskModal(true)}
-              className="flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-violet-700 transition cursor-pointer"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Thêm Công Việc Mới</span>
-            </button>
+            {!isAdmin && (
+              <button
+                onClick={() => setShowAddTaskModal(true)}
+                className="flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-violet-700 transition cursor-pointer"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Thêm Công Việc Mới</span>
+              </button>
+            )}
           </div>
 
           <div className="flex-1 grid grid-cols-1 md:grid-cols-4 gap-4 min-h-0">

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   lmsService,
   type SyllabusData,
@@ -21,6 +21,7 @@ import {
   X,
   FileSpreadsheet,
   FileCode,
+  Shield,
 } from 'lucide-react';
 
 interface LmsCourseSpaceProps {
@@ -28,7 +29,11 @@ interface LmsCourseSpaceProps {
   classNameTitle: string;
   user: any;
   modules: LmsModuleData[];
+  syllabus?: SyllabusData;
+  onUpdateModules?: (modules: LmsModuleData[]) => void;
+  onUpdateSyllabus?: (syllabus: SyllabusData) => void;
   onRefresh?: () => void;
+  isAdminAuditor?: boolean;
 }
 
 export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
@@ -36,40 +41,57 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
   classNameTitle,
   user,
   modules: initialModules,
+  syllabus: initialSyllabus,
+  onUpdateModules,
+  onUpdateSyllabus,
   onRefresh,
+  isAdminAuditor = false,
 }) => {
-  const isAdmin = user?.role === 'ADMIN';
-  const isTeacher = user?.role === 'TEACHER';
+  const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const isStudent = user?.role === 'STUDENT';
 
-  // Demo fallback syllabus
-  const [syllabus, setSyllabus] = useState<SyllabusData>({
-    objectives:
-      'Trang bị kiến thức phát triển hệ thống phần mềm phân tán, RESTful API chuẩn hóa, kiến trúc Clean Architecture và tối ưu hóa truy vấn CSDL quan hệ.',
-    clos: [
-      'CLO1: Phân tích và thiết kế RESTful API theo chuẩn OpenAPI 3.0',
-      'CLO2: Xây dựng cơ sở dữ liệu quan hệ tối ưu, áp dụng Indexing và Transaction',
-      'CLO3: Đóng gói và triển khai ứng dụng bằng Docker & CI/CD pipeline',
-    ],
-    gradeWeights: {
-      quiz: 0.2,
-      assignment: 0.3,
-      midterm: 0.2,
-      final: 0.3,
-    },
-    textbooks: [
-      'Giáo trình Lập trình Hướng dịch vụ - NXB ĐHQG (2024)',
-      'Clean Architecture: A Craftsman\'s Guide to Software Structure - Robert C. Martin',
-      'Designing Data-Intensive Applications - Martin Kleppmann',
-    ],
-    description: 'Học phần chuyên ngành cốt lõi dành cho sinh viên năm 3 ngành Công nghệ Thông tin & Kỹ thuật Phần mềm.',
-  });
+  // Fallback syllabus if none provided
+  const [syllabus, setSyllabus] = useState<SyllabusData>(
+    initialSyllabus || {
+      objectives:
+        'Trang bị kiến thức phát triển hệ thống phần mềm phân tán, RESTful API chuẩn hóa, kiến trúc Clean Architecture và tối ưu hóa truy vấn CSDL quan hệ.',
+      clos: [
+        'CLO1: Phân tích và thiết kế RESTful API theo chuẩn OpenAPI 3.0',
+        'CLO2: Xây dựng cơ sở dữ liệu quan hệ tối ưu, áp dụng Indexing và Transaction',
+        'CLO3: Đóng gói và triển khai ứng dụng bằng Docker & CI/CD pipeline',
+      ],
+      gradeWeights: {
+        quiz: 0.2,
+        assignment: 0.3,
+        midterm: 0.2,
+        final: 0.3,
+      },
+      textbooks: [
+        'Giáo trình Lập trình Hướng dịch vụ - NXB ĐHQG (2024)',
+        'Clean Architecture: A Craftsman\'s Guide to Software Structure - Robert C. Martin',
+        'Designing Data-Intensive Applications - Martin Kleppmann',
+      ],
+      description: 'Học phần chuyên ngành cốt lõi dành cho sinh viên năm 3 ngành Công nghệ Thông tin & Kỹ thuật Phần mềm.',
+    }
+  );
 
   const [modules, setModules] = useState<LmsModuleData[]>(initialModules);
   const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({
     'mod-1': true,
     'mod-2': true,
   });
+
+  // Sync state when props change
+  useEffect(() => {
+    setModules(initialModules);
+  }, [initialModules, classId]);
+
+  useEffect(() => {
+    if (initialSyllabus) {
+      setSyllabus(initialSyllabus);
+      setSyllabusForm(initialSyllabus);
+    }
+  }, [initialSyllabus, classId]);
 
   // Syllabus Modal
   const [showSyllabusModal, setShowSyllabusModal] = useState(false);
@@ -113,19 +135,19 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       // Demo fallback
     }
 
-    setModules((prev) =>
-      prev.map((mod) => {
-        if (mod.id === moduleId && mod.materials) {
-          return {
-            ...mod,
-            materials: mod.materials.map((mat) =>
-              mat.id === materialId ? { ...mat, isCompleted: true, progressPercent: 100 } : mat
-            ),
-          };
-        }
-        return mod;
-      })
-    );
+    const updated = modules.map((mod) => {
+      if (mod.id === moduleId && mod.materials) {
+        return {
+          ...mod,
+          materials: mod.materials.map((mat) =>
+            mat.id === materialId ? { ...mat, isCompleted: true, progressPercent: 100 } : mat
+          ),
+        };
+      }
+      return mod;
+    });
+    setModules(updated);
+    onUpdateModules?.(updated);
   };
 
   const handleSaveSyllabus = async (e: React.FormEvent) => {
@@ -136,6 +158,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       // Demo fallback
     }
     setSyllabus(syllabusForm);
+    onUpdateSyllabus?.(syllabusForm);
     setShowSyllabusModal(false);
   };
 
@@ -158,7 +181,9 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       // Demo fallback
     }
 
-    setModules((prev) => [...prev, newMod]);
+    const updated = [...modules, newMod];
+    setModules(updated);
+    onUpdateModules?.(updated);
     setExpandedModules((prev) => ({ ...prev, [newMod.id!]: true }));
     setModuleTitle('');
     setModuleDesc('');
@@ -184,17 +209,17 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       // Demo fallback
     }
 
-    setModules((prev) =>
-      prev.map((m) => {
-        if (m.id === selectedModuleId) {
-          return {
-            ...m,
-            materials: [...(m.materials || []), newMat],
-          };
-        }
-        return m;
-      })
-    );
+    const updated = modules.map((m) => {
+      if (m.id === selectedModuleId) {
+        return {
+          ...m,
+          materials: [...(m.materials || []), newMat],
+        };
+      }
+      return m;
+    });
+    setModules(updated);
+    onUpdateModules?.(updated);
 
     setMaterialForm({ title: '', type: 'PDF', url: '', description: '', unlockAt: '' });
     setShowMaterialModal(false);
@@ -207,7 +232,9 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     } catch {
       // fallback
     }
-    setModules((prev) => prev.filter((m) => m.id !== moduleId));
+    const updated = modules.filter((m) => m.id !== moduleId);
+    setModules(updated);
+    onUpdateModules?.(updated);
   };
 
   const getMaterialIcon = (type: string) => {
@@ -242,7 +269,12 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
 
           {/* Action buttons */}
           <div className="flex flex-wrap items-center gap-2.5">
-            {(isAdmin || isTeacher) && (
+            {isAdminAuditor ? (
+              <span className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-2xs">
+                <Shield className="h-4 w-4 text-indigo-600" />
+                <span>Đề cương đã thẩm định (Auditor Mode)</span>
+              </span>
+            ) : isTeacher ? (
               <>
                 <button
                   onClick={() => setShowSyllabusModal(true)}
@@ -259,7 +291,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                   <span>Thêm Tuần Học</span>
                 </button>
               </>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -358,7 +390,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                  {(isAdmin || isTeacher) && (
+                  {isTeacher && !isAdminAuditor && (
                     <>
                       <button
                         onClick={() => {
@@ -377,6 +409,11 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </>
+                  )}
+                  {isAdminAuditor && (
+                    <span className="rounded bg-slate-100 text-slate-600 text-[10px] font-bold px-2 py-0.5">
+                      Auditor View
+                    </span>
                   )}
                   <span className="text-xs text-gray-400 ml-2">{isExpanded ? '▲' : '▼'}</span>
                 </div>

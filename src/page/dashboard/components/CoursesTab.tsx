@@ -1,29 +1,59 @@
-import React, { useState, useEffect } from 'react';
-import { academicService, type Course } from '../../../services/academic.service';
-import { BookOpen, AlertCircle, CheckCircle, X } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  academicService,
+  type Course,
+  type Department,
+  type Faculty,
+} from '../../../services/academic.service';
+import { BookOpen, AlertCircle, CheckCircle, X, Edit2, GitBranch } from 'lucide-react';
 import PageHeader from '../../../components/common/PageHeader';
-import DataTable, { type Column } from '../../../components/common/DataTable';
+import DataTable, { type Column, type DataTableFilter } from '../../../components/common/DataTable';
 import StatusBadge from '../../../components/common/StatusBadge';
 import Button from '../../../components/common/Button';
+import { SearchableSelect } from '../../../components/common/SearchableSelect';
 
 export default function CoursesTab() {
   const [courses, setCourses] = useState<Course[]>([]);
+  const [departments, setDepartments] = useState<Department[]>([]);
+  const [faculties, setFaculties] = useState<Faculty[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
+  const [editingCourse, setEditingCourse] = useState<Course | null>(null);
 
-  const [formData, setFormData] = useState({ code: '', name: '', credits: 3, description: '' });
+  const [selectedFormFacultyId, setSelectedFormFacultyId] = useState('');
+  const [formData, setFormData] = useState({
+    code: '',
+    name: '',
+    credits: 3,
+    departmentId: '',
+    description: '',
+  });
   const [submitLoading, setSubmitLoading] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
-    fetchCourses();
+    fetchData();
   }, []);
 
-  const fetchCourses = async () => {
+  const fetchData = async () => {
     try {
       setLoading(true);
-      const res = await academicService.getCourses();
-      setCourses(res.data || []);
+      const [coursesRes, deptRes, facRes] = await Promise.all([
+        academicService.getCourses().catch(() => ({ data: [] })),
+        academicService.getDepartments().catch(() => ({ data: [] })),
+        academicService.getFaculties().catch(() => ({ data: [] })),
+      ]);
+      const facList = facRes.data || [];
+      let deptList = deptRes.data || [];
+      if (deptList.length === 0 && facList.some((f) => Array.isArray(f.departments) && f.departments.length > 0)) {
+        deptList = facList.flatMap((f) =>
+          (f.departments || []).map((d) => ({ ...d, facultyId: d.facultyId || f.id, faculty: d.faculty || f }))
+        );
+      }
+
+      setCourses(coursesRes.data || []);
+      setDepartments(deptList);
+      setFaculties(facList);
     } catch (err) {
       console.error(err);
     } finally {
@@ -31,44 +61,121 @@ export default function CoursesTab() {
     }
   };
 
+  const resolveDepartment = (course: Course) => {
+    if (course.department) return course.department;
+    if (course.departmentId) return departments.find((d) => d.id === course.departmentId);
+    return undefined;
+  };
+
+  const openCreateModal = () => {
+    setEditingCourse(null);
+    setSelectedFormFacultyId('');
+    setFormData({ code: '', name: '', credits: 3, departmentId: '', description: '' });
+    setShowModal(true);
+  };
+
+  const openEditModal = (course: Course) => {
+    const dept = resolveDepartment(course);
+    setEditingCourse(course);
+    setSelectedFormFacultyId(dept?.facultyId || '');
+    setFormData({
+      code: course.code,
+      name: course.name,
+      credits: course.credits,
+      departmentId: course.departmentId || dept?.id || '',
+      description: course.description || '',
+    });
+    setShowModal(true);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitLoading(true);
     setMessage(null);
     try {
-      await academicService.createCourse(formData);
-      setMessage({ type: 'success', text: 'Tạo Môn học mới thành công!' });
-      setFormData({ code: '', name: '', credits: 3, description: '' });
+      const payload = {
+        ...formData,
+        departmentId: formData.departmentId || undefined,
+      };
+      if (editingCourse) {
+        await academicService.updateCourse(editingCourse.id, payload);
+        setMessage({ type: 'success', text: `Cập nhật Môn học ${formData.code} thành công!` });
+      } else {
+        await academicService.createCourse(payload);
+        setMessage({ type: 'success', text: 'Tạo Môn học mới thành công!' });
+      }
       setShowModal(false);
-      fetchCourses();
+      fetchData();
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.response?.data?.message || 'Không thể tạo Môn học' });
+      setMessage({ type: 'error', text: err.response?.data?.message || 'Không thể lưu Môn học' });
     } finally {
       setSubmitLoading(false);
     }
   };
+
+  const departmentOptionsForForm = useMemo(() => {
+    const filtered = selectedFormFacultyId
+      ? departments.filter((d) => d.facultyId === selectedFormFacultyId)
+      : departments;
+    return filtered.map((d) => {
+      const fac = d.faculty || faculties.find((f) => f.id === d.facultyId);
+      return {
+        value: d.id,
+        label: `${d.code} - ${d.name}`,
+        subLabel: fac ? `Khoa: ${fac.name}` : undefined,
+      };
+    });
+  }, [departments, faculties, selectedFormFacultyId]);
 
   const columns: Column<Course>[] = [
     {
       key: 'code',
       header: 'Mã Môn Học',
       sortable: true,
+      sortValue: (row) => row.code,
       render: (row) => (
-        <span className="font-semibold text-blue-600 hover:underline cursor-pointer">
-          {row.code}
-        </span>
+        <span className="font-semibold text-blue-600">{row.code}</span>
       ),
     },
     {
       key: 'name',
       header: 'Tên Môn Học',
       sortable: true,
+      sortValue: (row) => row.name,
       render: (row) => <span className="font-medium text-gray-900">{row.name}</span>,
+    },
+    {
+      key: 'department',
+      header: 'Bộ Môn Phụ Trách',
+      sortable: true,
+      sortValue: (row) => resolveDepartment(row)?.name || '',
+      searchValue: (row) => {
+        const d = resolveDepartment(row);
+        const f = d ? d.faculty || faculties.find((fac) => fac.id === d.facultyId) : undefined;
+        return `${d?.code || ''} ${d?.name || ''} ${f?.name || ''}`;
+      },
+      render: (row) => {
+        const dept = resolveDepartment(row);
+        if (!dept) {
+          return <span className="text-[11px] text-gray-400 italic">Chưa gán Bộ môn</span>;
+        }
+        const fac = dept.faculty || faculties.find((f) => f.id === dept.facultyId);
+        return (
+          <div>
+            <span className="inline-flex items-center gap-1 rounded bg-purple-50 px-2 py-0.5 text-xs font-semibold text-purple-800 border border-purple-100">
+              <GitBranch className="h-3 w-3 text-purple-600" />
+              <span>{dept.name}</span>
+            </span>
+            {fac && <div className="text-[10px] text-gray-400 mt-0.5">{fac.name}</div>}
+          </div>
+        );
+      },
     },
     {
       key: 'credits',
       header: 'Số Tín Chỉ',
       sortable: true,
+      sortValue: (row) => row.credits,
       render: (row) => (
         <span className="inline-flex items-center rounded-md bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
           {row.credits} Tín chỉ
@@ -85,7 +192,45 @@ export default function CoursesTab() {
       header: 'Trạng Thái',
       render: () => <StatusBadge status="Active" label="Đang giảng dạy" />,
     },
+    {
+      key: 'actions',
+      header: 'Thao Tác',
+      render: (row) => (
+        <button
+          type="button"
+          onClick={() => openEditModal(row)}
+          className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 transition cursor-pointer"
+        >
+          <Edit2 className="h-3.5 w-3.5" />
+          <span>Sửa</span>
+        </button>
+      ),
+    },
   ];
+
+  const filters: DataTableFilter<Course>[] = useMemo(() => {
+    const list: DataTableFilter<Course>[] = [];
+    if (faculties.length > 0) {
+      list.push({
+        key: 'facultyId',
+        label: 'Khoa / Viện',
+        options: faculties.map((f) => ({ value: f.id, label: `${f.code} - ${f.name}` })),
+        match: (row, val) => {
+          const dept = resolveDepartment(row);
+          return dept?.facultyId === val;
+        },
+      });
+    }
+    if (departments.length > 0) {
+      list.push({
+        key: 'departmentId',
+        label: 'Bộ Môn Phụ Trách',
+        options: departments.map((d) => ({ value: d.id, label: `${d.code} - ${d.name}` })),
+        match: (row, val) => (row.departmentId || row.department?.id) === val,
+      });
+    }
+    return list;
+  }, [faculties, departments]);
 
   return (
     <div className="space-y-6">
@@ -97,8 +242,8 @@ export default function CoursesTab() {
           { label: 'Courses' },
         ]}
         actionLabel="Thêm Môn Học Mới"
-        onActionClick={() => setShowModal(true)}
-        onRefresh={fetchCourses}
+        onActionClick={openCreateModal}
+        onRefresh={fetchData}
       />
 
       {message && (
@@ -117,7 +262,7 @@ export default function CoursesTab() {
         </div>
       )}
 
-      {/* Modal tạo mới */}
+      {/* Modal tạo mới / chỉnh sửa */}
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in">
           <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-gray-100">
@@ -127,8 +272,10 @@ export default function CoursesTab() {
                   <BookOpen className="h-5 w-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-gray-900">Thêm Môn Học Mới</h3>
-                  <p className="text-xs text-gray-500">Cấu hình môn học vào chương trình đào tạo</p>
+                  <h3 className="text-base font-bold text-gray-900">
+                    {editingCourse ? 'Cập Nhật Môn Học' : 'Thêm Môn Học Mới'}
+                  </h3>
+                  <p className="text-xs text-gray-500">Cấu hình môn học và gán Bộ môn quản lý</p>
                 </div>
               </div>
               <button
@@ -149,7 +296,7 @@ export default function CoursesTab() {
                     onChange={(e) => setFormData({ ...formData, code: e.target.value })}
                     type="text"
                     placeholder="Ví dụ: CS101, SE202..."
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"
+                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
                   />
                 </div>
 
@@ -162,7 +309,7 @@ export default function CoursesTab() {
                     type="number"
                     min={1}
                     max={10}
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"
+                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
                   />
                 </div>
               </div>
@@ -175,8 +322,44 @@ export default function CoursesTab() {
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                   type="text"
                   placeholder="Nhập môn Lập trình, Cấu trúc dữ liệu..."
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
                 />
+              </div>
+
+              {/* Chọn Khoa -> Lọc Bộ Môn quản lý */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-gray-700">Lọc Theo Khoa (Tùy chọn)</label>
+                  <select
+                    value={selectedFormFacultyId}
+                    onChange={(e) => {
+                      setSelectedFormFacultyId(e.target.value);
+                      setFormData((prev) => ({ ...prev, departmentId: '' }));
+                    }}
+                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                  >
+                    <option value="">-- Tất cả Khoa --</option>
+                    {faculties.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.code} - {f.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-gray-700">Bộ Môn Quản Lý</label>
+                  <SearchableSelect
+                    options={[
+                      { value: '', label: '-- Chưa gán Bộ môn --' },
+                      ...departmentOptionsForForm,
+                    ]}
+                    value={formData.departmentId}
+                    onChange={(val) => setFormData({ ...formData, departmentId: val })}
+                    placeholder="-- Chọn Bộ Môn --"
+                    searchPlaceholder="Gõ tên hoặc mã bộ môn..."
+                  />
+                </div>
               </div>
 
               <div className="space-y-1.5">
@@ -186,23 +369,16 @@ export default function CoursesTab() {
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                   rows={3}
                   placeholder="Mô tả nội dung môn học, chuẩn đầu ra..."
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none resize-none focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none resize-none focus:border-blue-500 focus:bg-white"
                 />
               </div>
 
               <div className="flex items-center justify-end gap-2 border-t border-gray-100 pt-4">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setShowModal(false)}
-                >
+                <Button type="button" variant="outline" onClick={() => setShowModal(false)}>
                   Hủy
                 </Button>
-                <Button
-                  type="submit"
-                  isLoading={submitLoading}
-                >
-                  Lưu Môn Học
+                <Button type="submit" isLoading={submitLoading}>
+                  {editingCourse ? 'Cập Nhật Môn Học' : 'Lưu Môn Học'}
                 </Button>
               </div>
             </form>
@@ -216,6 +392,7 @@ export default function CoursesTab() {
         columns={columns}
         keyExtractor={(row) => row.id}
         isLoading={loading}
+        filters={filters}
         emptyMessage="Chưa có môn học nào trong hệ thống."
       />
     </div>
