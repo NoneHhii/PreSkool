@@ -23,7 +23,13 @@ import {
   ShieldAlert,
   CheckCircle,
   AlertTriangle,
+  MessageSquare,
+  Lock,
+  Send,
+  X,
 } from 'lucide-react';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface RemotePeer {
   userId: string;
@@ -33,7 +39,10 @@ interface RemotePeer {
   isSpeaking?: boolean;
 }
 
-const RemoteVideoTile: React.FC<{ peer: RemotePeer }> = ({ peer }) => {
+const RemoteVideoTile: React.FC<{ peer: RemotePeer; isPresenter?: boolean }> = ({
+  peer,
+  isPresenter,
+}) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
@@ -45,13 +54,19 @@ const RemoteVideoTile: React.FC<{ peer: RemotePeer }> = ({ peer }) => {
   const hasVideoTrack = peer.stream?.getVideoTracks().some((t) => t.enabled);
 
   return (
-    <div className="relative rounded-2xl overflow-hidden bg-gray-900 border-2 border-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.3)] flex items-center justify-center min-h-[220px]">
+    <div
+      className={`relative rounded-2xl overflow-hidden bg-gray-900 border-2 shadow-lg flex items-center justify-center transition-all ${
+        isPresenter
+          ? 'col-span-full min-h-[360px] md:min-h-[480px] border-violet-500 shadow-[0_0_25px_rgba(139,92,246,0.35)]'
+          : 'border-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.3)] min-h-[220px]'
+      }`}
+    >
       {hasVideoTrack && peer.stream ? (
         <video
           ref={videoRef}
           autoPlay
           playsInline
-          className="w-full h-full object-cover"
+          className={`w-full h-full ${isPresenter ? 'object-contain bg-black' : 'object-cover'}`}
         />
       ) : (
         <div className="flex flex-col items-center justify-center p-4">
@@ -69,9 +84,15 @@ const RemoteVideoTile: React.FC<{ peer: RemotePeer }> = ({ peer }) => {
 
       {/* Badges */}
       <div className="absolute top-3 left-3 flex items-center gap-1.5">
-        <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white uppercase backdrop-blur-xs">
-          WebRTC Live
-        </span>
+        {isPresenter ? (
+          <span className="rounded-md bg-violet-600 px-2.5 py-1 text-[10px] font-bold text-white uppercase backdrop-blur-xs flex items-center gap-1 shadow-md">
+            <Share2 className="h-3 w-3" /> Đang trình chiếu màn hình
+          </span>
+        ) : (
+          <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white uppercase backdrop-blur-xs">
+            WebRTC Live
+          </span>
+        )}
       </div>
 
       <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between bg-black/60 backdrop-blur-md px-3 py-1.5 rounded-xl text-xs">
@@ -121,9 +142,15 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
 }) => {
   const isHost = user?.role === 'TEACHER' || user?.role === 'ADMIN';
   const meetingKey = meeting.roomCode || meeting.id;
+  const realMeetingUuid = UUID_REGEX.test(meeting.id)
+    ? meeting.id
+    : UUID_REGEX.test(meeting.roomCode || '')
+    ? meeting.roomCode!
+    : null;
 
   // Pre-join state
   const [isJoined, setIsJoined] = useState(false);
+  const [joiningMeeting, setJoiningMeeting] = useState(false);
 
   // 1. Hardware media state
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
@@ -132,6 +159,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   const [isMicOn, setIsMicOn] = useState(true);
   const [isCameraOn, setIsCameraOn] = useState(true);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [remotePresenterId, setRemotePresenterId] = useState<string | null>(null);
   const [audioVolume, setAudioVolume] = useState(0);
 
   // References
@@ -139,6 +167,80 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   const prejoinVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const animFrameRef = useRef<number | null>(null);
+
+  // 1. Hàm giải phóng phần cứng tập trung (Camera, Mic, Màn hình, WebRTC, AudioContext)
+  const cleanupMediaAndConnections = () => {
+    // Dừng toàn bộ tracks của localStreamRef và state localStream
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {}
+      });
+      localStreamRef.current = null;
+    }
+    if (localStream) {
+      localStream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {}
+      });
+      setLocalStream(null);
+    }
+
+    // Dừng toàn bộ tracks của screenStreamRef và state screenStream
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {}
+      });
+      screenStreamRef.current = null;
+    }
+    if (screenStream) {
+      screenStream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {}
+      });
+      setScreenStream(null);
+    }
+
+    // Gán srcObject = null cho các thẻ video element
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = null;
+    }
+    if (prejoinVideoRef.current) {
+      prejoinVideoRef.current.srcObject = null;
+    }
+    if (screenVideoRef.current) {
+      screenVideoRef.current.srcObject = null;
+    }
+
+    // Đóng toàn bộ WebRTC PeerConnections
+    peerConnectionsRef.current.forEach((pc) => {
+      try {
+        pc.close();
+      } catch {}
+    });
+    peerConnectionsRef.current.clear();
+    pendingCandidatesRef.current.clear();
+
+    // Dừng animation frame đo volume
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+
+    // Đóng AudioContext
+    if (audioContextRef.current) {
+      audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
+    }
+  };
 
   // 2. WebRTC P2P Peers & Candidates Queue
   const [remotePeers, setRemotePeers] = useState<Map<string, RemotePeer>>(new Map());
@@ -157,6 +259,15 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   const [hasRaisedHand, setHasRaisedHand] = useState(false);
   const [handsQueue, setHandsQueue] = useState<RaisedHand[]>([]);
   const [showHandsModal, setShowHandsModal] = useState(false);
+
+  // In-Meeting Chat State
+  const [showMeetingChat, setShowMeetingChat] = useState(false);
+  const [isMeetingChatLocked, setIsMeetingChatLocked] = useState(false);
+  const [meetingMessages, setMeetingMessages] = useState<
+    { id: string; senderId: string; senderName: string; senderRole: string; content: string; createdAt: string }[]
+  >([]);
+  const [meetingChatInput, setMeetingChatInput] = useState('');
+  const meetingChatEndRef = useRef<HTMLDivElement | null>(null);
 
   // Live Poll State
   const [activePoll, setActivePoll] = useState<LivePoll | null>(null);
@@ -180,6 +291,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
 
   // End Meeting & Attendance Modal
   const [showEndMeetingModal, setShowEndMeetingModal] = useState(false);
+  const [endingMeeting, setEndingMeeting] = useState(false);
   const [recordingUrl, setRecordingUrl] = useState(`https://storage.preskool.edu.vn/recordings/${meetingKey}.mp4`);
   const [savingRecording, setSavingRecording] = useState(false);
   const [savedRecordingSuccess, setSavedRecordingSuccess] = useState(false);
@@ -200,17 +312,24 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   // 1. INITIALIZE HARDWARE (WEBCAM, MIC & AUDIO ANALYSER)
   // ============================================================
   useEffect(() => {
-    let stream: MediaStream | null = null;
-    let audioCtx: AudioContext | null = null;
-    let analyser: AnalyserNode | null = null;
-    let animFrame: number | null = null;
+    let isUnmounted = false;
 
     const startLocalMedia = async () => {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
+        const stream = await navigator.mediaDevices.getUserMedia({
           video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
+
+        // Chống rò rỉ khi getUserMedia trả về trễ (Async Race Condition)
+        if (isUnmounted) {
+          stream.getTracks().forEach((t) => {
+            try {
+              t.stop();
+            } catch {}
+          });
+          return;
+        }
 
         setLocalStream(stream);
         localStreamRef.current = stream;
@@ -227,15 +346,16 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         try {
           const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
           if (AudioContextClass) {
-            audioCtx = new AudioContextClass();
+            const audioCtx = new AudioContextClass();
+            audioContextRef.current = audioCtx;
             const source = audioCtx.createMediaStreamSource(stream);
-            analyser = audioCtx.createAnalyser();
+            const analyser = audioCtx.createAnalyser();
             analyser.fftSize = 256;
             source.connect(analyser);
 
             const dataArray = new Uint8Array(analyser.frequencyBinCount);
             const checkVolume = () => {
-              if (!analyser) return;
+              if (isUnmounted || !analyser) return;
               analyser.getByteFrequencyData(dataArray);
               let sum = 0;
               for (let i = 0; i < dataArray.length; i++) {
@@ -243,7 +363,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
               }
               const avg = sum / dataArray.length;
               setAudioVolume(Math.round(avg));
-              animFrame = requestAnimationFrame(checkVolume);
+              animFrameRef.current = requestAnimationFrame(checkVolume);
             };
             checkVolume();
           }
@@ -251,6 +371,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
           console.warn('AudioContext volume meter warning:', e);
         }
       } catch (err: any) {
+        if (isUnmounted) return;
         console.warn('Cannot open webcam/microphone:', err);
         setMediaError(
           err.name === 'NotAllowedError'
@@ -263,17 +384,121 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     startLocalMedia();
 
     return () => {
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
-      }
-      if (audioCtx) {
-        audioCtx.close().catch(() => {});
-      }
-      if (animFrame) {
-        cancelAnimationFrame(animFrame);
-      }
+      isUnmounted = true;
+      cleanupMediaAndConnections();
     };
   }, []);
+
+  // Kiểm tra trạng thái phòng ngay khi mở TeamsMeetingRoom (mount)
+  useEffect(() => {
+    let isCancelled = false;
+
+    const checkEndedInitial = async () => {
+      try {
+        const endedList: string[] = JSON.parse(
+          localStorage.getItem('preskool_ended_meetings') || '[]'
+        );
+        if (
+          endedList.includes(meeting.id) ||
+          endedList.includes(meetingKey) ||
+          (realMeetingUuid && endedList.includes(realMeetingUuid))
+        ) {
+          alert('Buổi họp này đã kết thúc và không thể tham gia lại.');
+          onLeave();
+          return;
+        }
+      } catch {}
+
+      if (realMeetingUuid) {
+        try {
+          const res = await teamsService.getMeetingDetail(realMeetingUuid);
+          if (isCancelled) return;
+          const detail = res.data?.data;
+          if (detail?.status === 'ENDED') {
+            try {
+              const endedList: string[] = JSON.parse(
+                localStorage.getItem('preskool_ended_meetings') || '[]'
+              );
+              localStorage.setItem(
+                'preskool_ended_meetings',
+                JSON.stringify(
+                  Array.from(
+                    new Set([
+                      ...endedList,
+                      meetingKey,
+                      meeting.id,
+                      ...(realMeetingUuid ? [realMeetingUuid] : []),
+                    ])
+                  )
+                )
+              );
+            } catch {}
+            alert('Buổi họp này đã kết thúc và không thể tham gia lại.');
+            onLeave();
+            return;
+          }
+          if (detail) {
+            setIsMuteForced(Boolean(detail.isMuteForced));
+            if (detail.whiteboardData?.isChatLocked !== undefined) {
+              setIsMeetingChatLocked(Boolean(detail.whiteboardData.isChatLocked));
+            }
+          }
+        } catch (err) {
+          console.warn('Lỗi kiểm tra chi tiết cuộc họp khi mở:', err);
+        }
+      }
+    };
+
+    checkEndedInitial();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [meeting.id, meetingKey, realMeetingUuid, onLeave]);
+
+  // Polling DB mỗi 6 giây kiểm tra trạng thái phòng đã ENDED chưa (dự phòng an toàn)
+  useEffect(() => {
+    if (!isJoined || !realMeetingUuid) return;
+
+    const interval = setInterval(async () => {
+      try {
+        const res = await teamsService.getMeetingDetail(realMeetingUuid);
+        if (res.data?.data?.status === 'ENDED') {
+          try {
+            const endedList: string[] = JSON.parse(
+              localStorage.getItem('preskool_ended_meetings') || '[]'
+            );
+            localStorage.setItem(
+              'preskool_ended_meetings',
+              JSON.stringify(
+                Array.from(
+                  new Set([
+                    ...endedList,
+                    meetingKey,
+                    meeting.id,
+                    ...(realMeetingUuid ? [realMeetingUuid] : []),
+                  ])
+                )
+              )
+            );
+          } catch {}
+          alert('Chủ phòng đã kết thúc buổi họp.');
+          handleLeaveRoom();
+        }
+      } catch {
+        // ignore polling error
+      }
+    }, 6000);
+
+    return () => clearInterval(interval);
+  }, [isJoined, realMeetingUuid, meetingKey, meeting.id]);
+
+  // Tự cuộn xuống đáy khi có tin nhắn chat mới
+  useEffect(() => {
+    if (showMeetingChat) {
+      meetingChatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [meetingMessages.length, showMeetingChat]);
 
   // Sync video streams to elements when joined or stream changed
   useEffect(() => {
@@ -343,7 +568,13 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       const pc = new RTCPeerConnection(rtcConfig);
 
       // Add local media tracks
-      if (localStreamRef.current) {
+      if (screenStreamRef.current && screenStreamRef.current.getVideoTracks().length > 0) {
+        const screenVideoTrack = screenStreamRef.current.getVideoTracks()[0];
+        pc.addTrack(screenVideoTrack, screenStreamRef.current);
+        if (localStreamRef.current && localStreamRef.current.getAudioTracks().length > 0) {
+          pc.addTrack(localStreamRef.current.getAudioTracks()[0], localStreamRef.current);
+        }
+      } else if (localStreamRef.current) {
         localStreamRef.current.getTracks().forEach((track) => {
           pc.addTrack(track, localStreamRef.current!);
         });
@@ -588,19 +819,79 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       setShowPollModal(true);
     };
 
-    // 10. Whiteboard
-    const handleWhiteboardStroke = (stroke: any) => {
-      if (!canvasRef.current) return;
-      const ctx = canvasRef.current.getContext('2d');
-      if (!ctx || !stroke) return;
+    // 10. Whiteboard & Real-time Control Packets
+    const handleWhiteboardStroke = (rawStroke: any) => {
+      const packet = rawStroke?.strokeData?.stroke || rawStroke?.stroke || rawStroke;
+      if (!packet) return;
 
-      ctx.beginPath();
-      ctx.moveTo(stroke.prevX, stroke.prevY);
-      ctx.lineTo(stroke.currX, stroke.currY);
-      ctx.strokeStyle = stroke.color || '#6366f1';
-      ctx.lineWidth = stroke.width || 3;
-      ctx.lineCap = 'round';
-      ctx.stroke();
+      if (packet.__controlType === 'MEETING_ENDED') {
+        const endedList: string[] = JSON.parse(
+          localStorage.getItem('preskool_ended_meetings') || '[]'
+        );
+        localStorage.setItem(
+          'preskool_ended_meetings',
+          JSON.stringify(
+            Array.from(
+              new Set([
+                ...endedList,
+                meetingKey,
+                meeting.id,
+                ...(realMeetingUuid ? [realMeetingUuid] : []),
+              ])
+            )
+          )
+        );
+        alert('Chủ phòng đã kết thúc buổi họp.');
+        handleLeaveRoom();
+        return;
+      }
+
+      if (packet.__controlType === 'SCREEN_SHARE_TOGGLE') {
+        setRemotePresenterId(packet.presenterId || null);
+        return;
+      }
+
+      if (packet.__controlType === 'CHAT_LOCK_TOGGLE') {
+        setIsMeetingChatLocked(Boolean(packet.isChatLocked));
+        return;
+      }
+
+      if (packet.__controlType === 'MUTE_FORCED_TOGGLE') {
+        const isForced = Boolean(packet.isMuteForced);
+        setIsMuteForced(isForced);
+        if (isForced && !isHost) {
+          if (localStreamRef.current) {
+            localStreamRef.current.getAudioTracks().forEach((t) => (t.enabled = false));
+          }
+          setIsMicOn(false);
+          alert('Chủ tọa đã tắt micro của toàn bộ phòng họp.');
+        }
+        return;
+      }
+
+      if (packet.__controlType === 'MEETING_CHAT_MSG' && packet.message) {
+        const incoming = packet.message;
+        setMeetingMessages((prev) => {
+          if (prev.some((m) => m.id === incoming.id)) return prev;
+          return [...prev, incoming];
+        });
+        return;
+      }
+
+      // Drawing strokes on Whiteboard canvas
+      if (typeof packet.prevX === 'number' && typeof packet.currX === 'number') {
+        if (!canvasRef.current) return;
+        const ctx = canvasRef.current.getContext('2d');
+        if (!ctx) return;
+
+        ctx.beginPath();
+        ctx.moveTo(packet.prevX, packet.prevY);
+        ctx.lineTo(packet.currX, packet.currY);
+        ctx.strokeStyle = packet.color || '#6366f1';
+        ctx.lineWidth = packet.width || 3;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
     };
 
     // Register all socket listeners
@@ -668,23 +959,42 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     }
   };
 
+  // Helper: Stop screen share and restore camera track
+  const stopScreenShareAndRestoreCamera = () => {
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+    }
+    setScreenStream(null);
+    setIsScreenSharing(false);
+
+    // Khôi phục video track từ Camera cho toàn bộ PeerConnection
+    const camTrack = localStreamRef.current?.getVideoTracks()[0] || null;
+    peerConnectionsRef.current.forEach((pc) => {
+      const videoSender = pc
+        .getSenders()
+        .find((s) => s.track?.kind === 'video' || !s.track);
+      if (videoSender && camTrack) {
+        videoSender.replaceTrack(camTrack).catch(() => {});
+      }
+    });
+
+    // Gán lại srcObject cho khung video local
+    if (localVideoRef.current && localStreamRef.current) {
+      localVideoRef.current.srcObject = localStreamRef.current;
+    }
+
+    // Báo cho các máy khác trong phòng biết đã dừng chia sẻ màn hình
+    socketService.emit('whiteboard_draw', {
+      meetingId: meetingKey,
+      stroke: { __controlType: 'SCREEN_SHARE_TOGGLE', presenterId: null },
+    });
+  };
+
   // Screen sharing with replaceTrack
   const handleToggleScreenShare = async () => {
     if (isScreenSharing) {
-      if (screenStream) {
-        screenStream.getTracks().forEach((t) => t.stop());
-      }
-      setScreenStream(null);
-      setIsScreenSharing(false);
-
-      // Revert video tracks back to webcam
-      const camTrack = localStreamRef.current?.getVideoTracks()[0];
-      if (camTrack) {
-        peerConnectionsRef.current.forEach((pc) => {
-          const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-          if (sender) sender.replaceTrack(camTrack).catch(() => {});
-        });
-      }
+      stopScreenShareAndRestoreCamera();
     } else {
       try {
         const displayStream = await navigator.mediaDevices.getDisplayMedia({
@@ -692,32 +1002,104 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
           audio: true,
         });
 
-        const screenTrack = displayStream.getVideoTracks()[0];
+        screenStreamRef.current = displayStream;
         setScreenStream(displayStream);
         setIsScreenSharing(true);
 
+        const screenTrack = displayStream.getVideoTracks()[0];
+
         // Replace track on all existing peer connections
         peerConnectionsRef.current.forEach((pc) => {
-          const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-          if (sender) sender.replaceTrack(screenTrack).catch(() => {});
+          const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video');
+          if (videoSender) {
+            videoSender.replaceTrack(screenTrack).catch(() => {});
+          } else {
+            pc.addTrack(screenTrack, displayStream);
+          }
         });
 
         screenTrack.onended = () => {
-          setIsScreenSharing(false);
-          setScreenStream(null);
-          const camTrack = localStreamRef.current?.getVideoTracks()[0];
-          if (camTrack) {
-            peerConnectionsRef.current.forEach((pc) => {
-              const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-              if (sender) sender.replaceTrack(camTrack).catch(() => {});
-            });
-          }
+          stopScreenShareAndRestoreCamera();
         };
+
+        socketService.emit('whiteboard_draw', {
+          meetingId: meetingKey,
+          stroke: { __controlType: 'SCREEN_SHARE_TOGGLE', presenterId: user?.id },
+        });
       } catch (err) {
         console.warn('Screen share cancelled:', err);
         setIsScreenSharing(false);
       }
     }
+  };
+
+  // Toggle 2 chiều: Cấm chat / Mở lại chat (Host)
+  const handleToggleMeetingChatLock = async () => {
+    const nextLocked = !isMeetingChatLocked;
+    setIsMeetingChatLocked(nextLocked);
+
+    socketService.emit('whiteboard_draw', {
+      meetingId: meetingKey,
+      stroke: {
+        __controlType: 'CHAT_LOCK_TOGGLE',
+        isChatLocked: nextLocked,
+      },
+    });
+
+    if (realMeetingUuid) {
+      teamsService
+        .updateWhiteboard(realMeetingUuid, { isChatLocked: nextLocked, strokes: [] } as any)
+        .catch(() => {});
+    }
+  };
+
+  // Toggle 2 chiều: Tắt mic toàn phòng / Mở lại mic (Host)
+  const handleToggleMuteAll = async () => {
+    const nextMuted = !isMuteForced;
+    setIsMuteForced(nextMuted);
+    if (nextMuted) {
+      socketService.emit('mute_all_forced', { meetingId: meetingKey });
+    }
+    socketService.emit('whiteboard_draw', {
+      meetingId: meetingKey,
+      stroke: {
+        __controlType: 'MUTE_FORCED_TOGGLE',
+        isMuteForced: nextMuted,
+      },
+    });
+    if (realMeetingUuid) {
+      teamsService.moderateMeeting(realMeetingUuid, { isMuteForced: nextMuted }).catch(() => {});
+    }
+  };
+
+  // Send meeting chat message
+  const handleSendMeetingChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!meetingChatInput.trim()) return;
+    if (isMeetingChatLocked && !isHost) {
+      alert('Chủ phòng đã cấm chat.');
+      return;
+    }
+
+    const msgItem = {
+      id: `m-chat-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      senderId: user?.id || 'guest',
+      senderName: user?.fullName || user?.username || 'Bạn',
+      senderRole: user?.role || 'MEMBER',
+      content: meetingChatInput.trim(),
+      createdAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+    };
+
+    setMeetingMessages((prev) => [...prev, msgItem]);
+    setMeetingChatInput('');
+
+    socketService.emit('whiteboard_draw', {
+      meetingId: meetingKey,
+      stroke: {
+        __controlType: 'MEETING_CHAT_MSG',
+        message: msgItem,
+      },
+    });
   };
 
   // Raise / Lower hand
@@ -744,14 +1126,6 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         prev.filter((h) => h.userId !== user?.id && h.userName !== (user?.fullName || 'Bạn'))
       );
     }
-  };
-
-  // Host Mute All
-  const handleMuteAll = () => {
-    setIsMuteForced(true);
-    socketService.emit('mute_all_forced', { meetingId: meetingKey });
-    setShowModerationModal(false);
-    alert('Đã phát lệnh tắt micro của toàn bộ người tham gia.');
   };
 
   // Whiteboard drawing
@@ -809,15 +1183,56 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   // Leave Room
   const handleLeaveRoom = () => {
     socketService.emit('leave_meeting', meetingKey);
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => t.stop());
-    }
-    if (screenStream) {
-      screenStream.getTracks().forEach((t) => t.stop());
-    }
-    peerConnectionsRef.current.forEach((pc) => pc.close());
-    peerConnectionsRef.current.clear();
+    cleanupMediaAndConnections();
     onLeave();
+  };
+
+  // Confirm End Meeting by Host
+  const handleConfirmEndMeeting = async () => {
+    setEndingMeeting(true);
+    try {
+      if (realMeetingUuid) {
+        const validUrl =
+          recordingUrl.trim().startsWith('http://') || recordingUrl.trim().startsWith('https://')
+            ? recordingUrl.trim()
+            : undefined;
+        await teamsService.endMeeting(realMeetingUuid, {
+          recordingUrl: validUrl,
+          targetLmsWeek: 1,
+        });
+      }
+    } catch (err) {
+      console.warn('End meeting API warning:', err);
+    }
+
+    // Lưu vào danh sách phòng đã kết thúc
+    try {
+      const endedList: string[] = JSON.parse(
+        localStorage.getItem('preskool_ended_meetings') || '[]'
+      );
+      localStorage.setItem(
+        'preskool_ended_meetings',
+        JSON.stringify(
+          Array.from(
+            new Set([
+              ...endedList,
+              meetingKey,
+              meeting.id,
+              ...(realMeetingUuid ? [realMeetingUuid] : []),
+            ])
+          )
+        )
+      );
+    } catch {}
+
+    // Phát tín hiệu Socket đóng phòng tức thì cho toàn bộ người tham gia
+    socketService.emit('whiteboard_draw', {
+      meetingId: meetingKey,
+      stroke: { __controlType: 'MEETING_ENDED' },
+    });
+
+    setEndingMeeting(false);
+    handleLeaveRoom();
   };
 
   // Save Recording URL to DB
@@ -951,6 +1366,47 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     return `${m < 10 ? '0' : ''}${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
+  // Join meeting from Pre-join screen with ended status check
+  const handleJoinMeetingPrejoin = async () => {
+    if (joiningMeeting) return;
+    setJoiningMeeting(true);
+    try {
+      if (realMeetingUuid) {
+        const res = await teamsService.getMeetingDetail(realMeetingUuid);
+        const detail = res.data?.data;
+        if (detail?.status === 'ENDED') {
+          try {
+            const endedList: string[] = JSON.parse(
+              localStorage.getItem('preskool_ended_meetings') || '[]'
+            );
+            localStorage.setItem(
+              'preskool_ended_meetings',
+              JSON.stringify(
+                Array.from(
+                  new Set([
+                    ...endedList,
+                    meetingKey,
+                    meeting.id,
+                    ...(realMeetingUuid ? [realMeetingUuid] : []),
+                  ])
+                )
+              )
+            );
+          } catch {}
+          alert('Buổi họp này đã kết thúc và không thể tham gia lại.');
+          onLeave();
+          return;
+        }
+        await teamsService.joinMeeting(realMeetingUuid).catch(() => {});
+      }
+      setIsJoined(true);
+    } catch {
+      setIsJoined(true);
+    } finally {
+      setJoiningMeeting(false);
+    }
+  };
+
   // ============================================================
   // PRE-JOIN SCREEN
   // ============================================================
@@ -1033,18 +1489,22 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
           {/* Action buttons */}
           <div className="flex items-center justify-between pt-2">
             <button
-              onClick={onLeave}
+              onClick={() => {
+                cleanupMediaAndConnections();
+                onLeave();
+              }}
               className="rounded-xl border border-gray-700 px-5 py-2.5 text-xs font-semibold text-gray-400 hover:text-white hover:bg-gray-800 transition cursor-pointer"
             >
               Quay Lại
             </button>
 
             <button
-              onClick={() => setIsJoined(true)}
-              className="rounded-2xl bg-emerald-500 hover:bg-emerald-600 px-7 py-3 text-sm font-bold text-white shadow-lg transition cursor-pointer flex items-center gap-2"
+              onClick={handleJoinMeetingPrejoin}
+              disabled={joiningMeeting}
+              className="rounded-2xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 px-7 py-3 text-sm font-bold text-white shadow-lg transition cursor-pointer flex items-center gap-2"
             >
               <CheckCircle className="h-5 w-5" />
-              <span>Tham Gia Cuộc Họp Ngay</span>
+              <span>{joiningMeeting ? 'Đang kiểm tra phòng...' : 'Tham Gia Cuộc Họp Ngay'}</span>
             </button>
           </div>
         </div>
@@ -1109,115 +1569,230 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         </div>
       </header>
 
-      {/* 2. MAIN VIDEO GALLERY / SCREEN SHARE / WHITEBOARD */}
-      <div className="flex-1 overflow-y-auto p-4 relative flex flex-col">
-        {isScreenSharing && (
-          <div className="relative rounded-2xl overflow-hidden bg-black border-2 border-violet-500 shadow-[0_0_25px_rgba(139,92,246,0.3)] mb-4 flex flex-col h-72 md:h-96 shrink-0">
-            <div className="absolute top-3 left-3 z-10 flex items-center gap-2 rounded-xl bg-black/70 backdrop-blur-md px-3 py-1 text-xs text-white">
-              <Share2 className="h-4 w-4 text-violet-400" />
-              <span className="font-semibold">Màn hình đang chia sẻ của bạn</span>
+      {/* 2. MAIN CONTENT AREA (VIDEO GALLERY + CHAT DRAWER) */}
+      <div className="flex-1 flex overflow-hidden">
+        {/* Left/Center: Video Gallery / Screen Share / Whiteboard */}
+        <div className="flex-1 overflow-y-auto p-4 relative flex flex-col">
+          {isScreenSharing && (
+            <div className="relative rounded-2xl overflow-hidden bg-black border-2 border-violet-500 shadow-[0_0_25px_rgba(139,92,246,0.3)] mb-4 flex flex-col h-72 md:h-96 shrink-0">
+              <div className="absolute top-3 left-3 z-10 flex items-center gap-2 rounded-xl bg-black/70 backdrop-blur-md px-3 py-1 text-xs text-white">
+                <Share2 className="h-4 w-4 text-violet-400" />
+                <span className="font-semibold">Màn hình đang chia sẻ của bạn</span>
+              </div>
+              <video
+                ref={screenVideoRef}
+                autoPlay
+                playsInline
+                muted
+                className="w-full h-full object-contain bg-black"
+              />
             </div>
-            <video
-              ref={screenVideoRef}
-              autoPlay
-              playsInline
-              muted
-              className="w-full h-full object-contain bg-black"
-            />
-          </div>
-        )}
+          )}
 
-        {showWhiteboard ? (
-          <div className="flex-1 bg-white rounded-2xl flex flex-col overflow-hidden text-gray-900 shadow-2xl min-h-[400px]">
-            <div className="flex items-center justify-between border-b border-gray-200 px-4 py-2.5 bg-gray-50 text-xs">
-              <span className="font-bold text-gray-800 flex items-center gap-1.5">
-                <PenTool className="h-4 w-4 text-violet-600" /> Bảng Trắng Tương Tác Trực Tuyến
-              </span>
+          {showWhiteboard ? (
+            <div className="flex-1 bg-white rounded-2xl flex flex-col overflow-hidden text-gray-900 shadow-2xl min-h-[400px]">
+              <div className="flex items-center justify-between border-b border-gray-200 px-4 py-2.5 bg-gray-50 text-xs">
+                <span className="font-bold text-gray-800 flex items-center gap-1.5">
+                  <PenTool className="h-4 w-4 text-violet-600" /> Bảng Trắng Tương Tác Trực Tuyến
+                </span>
 
-              <div className="flex items-center gap-2">
-                {['#6366f1', '#ef4444', '#10b981', '#f59e0b', '#000000'].map((c) => (
+                <div className="flex items-center gap-2">
+                  {['#6366f1', '#ef4444', '#10b981', '#f59e0b', '#000000'].map((c) => (
+                    <button
+                      key={c}
+                      onClick={() => setPenColor(c)}
+                      className={`h-5 w-5 rounded-full border-2 transition cursor-pointer ${
+                        penColor === c ? 'border-gray-900 scale-125' : 'border-white'
+                      }`}
+                      style={{ backgroundColor: c }}
+                    />
+                  ))}
                   <button
-                    key={c}
-                    onClick={() => setPenColor(c)}
-                    className={`h-5 w-5 rounded-full border-2 transition cursor-pointer ${
-                      penColor === c ? 'border-gray-900 scale-125' : 'border-white'
-                    }`}
-                    style={{ backgroundColor: c }}
+                    onClick={() => setShowWhiteboard(false)}
+                    className="rounded-lg bg-gray-200 hover:bg-gray-300 px-2 py-1 text-[11px] font-bold text-gray-700 cursor-pointer"
+                  >
+                    Đóng Bảng
+                  </button>
+                </div>
+              </div>
+
+              <canvas
+                ref={canvasRef}
+                width={1200}
+                height={700}
+                onMouseDown={handleStartDraw}
+                onMouseMove={handleDraw}
+                onMouseUp={handleEndDraw}
+                onMouseLeave={handleEndDraw}
+                className="flex-1 bg-white cursor-crosshair w-full h-full touch-none"
+              />
+            </div>
+          ) : (
+            <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {/* Local Video Tile */}
+              <div className="relative rounded-2xl overflow-hidden bg-gray-900 border-2 border-violet-500 shadow-md flex items-center justify-center min-h-[220px]">
+                {isCameraOn && localStream ? (
+                  <video
+                    ref={localVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="w-full h-full object-cover scale-x-[-1]"
                   />
-                ))}
+                ) : (
+                  <div className="flex flex-col items-center justify-center p-4">
+                    <div className="h-16 w-16 rounded-full bg-violet-600/30 text-violet-300 flex items-center justify-center text-xl font-bold mb-2">
+                      {user?.fullName?.charAt(0) || 'B'}
+                    </div>
+                    <span className="text-xs text-gray-400">Camera của bạn đang tắt</span>
+                  </div>
+                )}
+
+                <div className="absolute top-3 left-3 flex items-center gap-1.5">
+                  <span className="rounded-md bg-violet-600 px-2 py-0.5 text-[10px] font-bold text-white uppercase">
+                    Bạn {isHost && '(Chủ tọa)'}
+                  </span>
+                </div>
+
+                <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between bg-black/60 backdrop-blur-md px-3 py-1.5 rounded-xl text-xs">
+                  <span className="font-semibold text-white truncate">
+                    {user?.fullName || 'Bạn'}
+                  </span>
+                  <div className="flex items-center gap-1.5 text-emerald-400">
+                    {isMicOn ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5 text-rose-500" />}
+                  </div>
+                </div>
+              </div>
+
+              {/* Remote Peers */}
+              {Array.from(remotePeers.values()).map((peer) => (
+                <RemoteVideoTile
+                  key={peer.userId}
+                  peer={peer}
+                  isPresenter={remotePresenterId === peer.userId}
+                />
+              ))}
+
+              {/* Empty peers state */}
+              {remotePeers.size === 0 && (
+                <div className="rounded-2xl border border-dashed border-gray-800 bg-[#161e2e]/50 p-6 flex flex-col items-center justify-center text-center text-gray-400 min-h-[220px]">
+                  <Users className="h-8 w-8 text-gray-600 mb-2" />
+                  <p className="text-xs font-bold text-gray-300">Đang chờ người tham gia khác...</p>
+                  <p className="text-[11px] text-gray-500 mt-1 max-w-xs">
+                    Chia sẻ mã phòng <span className="font-mono text-emerald-400 font-bold">{meetingKey}</span> để mời người khác vào phòng.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Right: In-Meeting Chat Drawer */}
+        {showMeetingChat && (
+          <aside className="w-80 md:w-96 shrink-0 border-l border-gray-800 bg-[#1f2937] flex flex-col overflow-hidden animate-in slide-in-from-right-10 duration-200">
+            {/* Drawer Header */}
+            <div className="flex items-center justify-between border-b border-gray-800 px-4 py-3 shrink-0 bg-gray-900/60">
+              <div className="flex items-center gap-2 min-w-0">
+                <MessageSquare className="h-4 w-4 text-violet-400 shrink-0" />
+                <h4 className="text-xs font-bold text-white truncate">Trò Chuyện Phòng Họp</h4>
+                <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-[10px] font-bold text-violet-300">
+                  {meetingMessages.length}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {isHost && (
+                  <button
+                    onClick={handleToggleMeetingChatLock}
+                    className={`rounded-lg px-2.5 py-1 text-[10px] font-bold transition cursor-pointer flex items-center gap-1 ${
+                      isMeetingChatLocked
+                        ? 'bg-rose-600 text-white hover:bg-rose-700'
+                        : 'bg-gray-800 text-gray-300 hover:bg-gray-700 border border-gray-700'
+                    }`}
+                  >
+                    <Lock className="h-3 w-3" />
+                    <span>{isMeetingChatLocked ? 'Mở lại chat' : 'Cấm chat'}</span>
+                  </button>
+                )}
                 <button
-                  onClick={() => setShowWhiteboard(false)}
-                  className="rounded-lg bg-gray-200 hover:bg-gray-300 px-2 py-1 text-[11px] font-bold text-gray-700 cursor-pointer"
+                  onClick={() => setShowMeetingChat(false)}
+                  className="rounded-lg p-1 text-gray-400 hover:text-white hover:bg-gray-800 transition cursor-pointer"
                 >
-                  Đóng Bảng
+                  <X className="h-4 w-4" />
                 </button>
               </div>
             </div>
 
-            <canvas
-              ref={canvasRef}
-              width={1200}
-              height={700}
-              onMouseDown={handleStartDraw}
-              onMouseMove={handleDraw}
-              onMouseUp={handleEndDraw}
-              onMouseLeave={handleEndDraw}
-              className="flex-1 bg-white cursor-crosshair w-full h-full touch-none"
-            />
-          </div>
-        ) : (
-          <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {/* Local Video Tile */}
-            <div className="relative rounded-2xl overflow-hidden bg-gray-900 border-2 border-violet-500 shadow-md flex items-center justify-center min-h-[220px]">
-              {isCameraOn && localStream ? (
-                <video
-                  ref={localVideoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className="w-full h-full object-cover scale-x-[-1]"
-                />
+            {/* Messages Scroll View */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {meetingMessages.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center text-gray-500 text-xs">
+                  <MessageSquare className="h-8 w-8 text-gray-600 mb-2" />
+                  <p className="font-semibold text-gray-400">Chưa có tin nhắn nào</p>
+                  <p className="text-[11px] text-gray-500 mt-0.5">
+                    Hãy gửi câu hỏi hoặc trao đổi nhanh trong phiên họp!
+                  </p>
+                </div>
               ) : (
-                <div className="flex flex-col items-center justify-center p-4">
-                  <div className="h-16 w-16 rounded-full bg-violet-600/30 text-violet-300 flex items-center justify-center text-xl font-bold mb-2">
-                    {user?.fullName?.charAt(0) || 'B'}
+                meetingMessages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className="rounded-xl bg-gray-800/80 p-2.5 space-y-1 text-xs border border-gray-700/60"
+                  >
+                    <div className="flex items-center justify-between text-[10px]">
+                      <div className="flex items-center gap-1.5 truncate">
+                        <span className="font-bold text-white truncate">{msg.senderName}</span>
+                        {msg.senderRole && (
+                          <span
+                            className={`rounded px-1.5 py-0.2 text-[9px] font-bold ${
+                              msg.senderRole === 'TEACHER'
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : msg.senderRole === 'ADMIN'
+                                ? 'bg-purple-500/20 text-purple-300'
+                                : 'bg-indigo-500/20 text-indigo-300'
+                            }`}
+                          >
+                            {msg.senderRole}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-gray-400 font-mono text-[9px]">{msg.createdAt}</span>
+                    </div>
+                    <p className="text-gray-200 text-xs leading-relaxed break-words whitespace-pre-wrap">
+                      {msg.content}
+                    </p>
                   </div>
-                  <span className="text-xs text-gray-400">Camera của bạn đang tắt</span>
-                </div>
+                ))
               )}
-
-              <div className="absolute top-3 left-3 flex items-center gap-1.5">
-                <span className="rounded-md bg-violet-600 px-2 py-0.5 text-[10px] font-bold text-white uppercase">
-                  Bạn {isHost && '(Chủ tọa)'}
-                </span>
-              </div>
-
-              <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between bg-black/60 backdrop-blur-md px-3 py-1.5 rounded-xl text-xs">
-                <span className="font-semibold text-white truncate">
-                  {user?.fullName || 'Bạn'}
-                </span>
-                <div className="flex items-center gap-1.5 text-emerald-400">
-                  {isMicOn ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5 text-rose-500" />}
-                </div>
-              </div>
+              <div ref={meetingChatEndRef} />
             </div>
 
-            {/* Remote Peers */}
-            {Array.from(remotePeers.values()).map((peer) => (
-              <RemoteVideoTile key={peer.userId} peer={peer} />
-            ))}
-
-            {/* Empty peers state */}
-            {remotePeers.size === 0 && (
-              <div className="rounded-2xl border border-dashed border-gray-800 bg-[#161e2e]/50 p-6 flex flex-col items-center justify-center text-center text-gray-400 min-h-[220px]">
-                <Users className="h-8 w-8 text-gray-600 mb-2" />
-                <p className="text-xs font-bold text-gray-300">Đang chờ người tham gia khác...</p>
-                <p className="text-[11px] text-gray-500 mt-1 max-w-xs">
-                  Chia sẻ mã phòng <span className="font-mono text-emerald-400 font-bold">{meetingKey}</span> để mời người khác vào phòng.
-                </p>
-              </div>
-            )}
-          </div>
+            {/* Drawer Input / Locked Notice */}
+            <div className="border-t border-gray-800 p-3 bg-gray-900/40 shrink-0">
+              {isMeetingChatLocked && !isHost ? (
+                <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-2.5 text-center text-xs text-rose-300 flex items-center justify-center gap-1.5 font-medium">
+                  <Lock className="h-3.5 w-3.5 text-rose-400 shrink-0" />
+                  <span>🔒 Chủ phòng đã cấm chat. Vui lòng chờ mở lại chat.</span>
+                </div>
+              ) : (
+                <form onSubmit={handleSendMeetingChat} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={meetingChatInput}
+                    onChange={(e) => setMeetingChatInput(e.target.value)}
+                    placeholder="Gửi tin nhắn trong phòng họp..."
+                    className="flex-1 rounded-xl border border-gray-700 bg-gray-800 px-3 py-2 text-xs text-white outline-none focus:border-violet-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!meetingChatInput.trim()}
+                    className="rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-40 px-3 py-2 text-xs font-bold text-white transition cursor-pointer"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                  </button>
+                </form>
+              )}
+            </div>
+          </aside>
         )}
       </div>
 
@@ -1230,7 +1805,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         </div>
 
         {/* Center Dock Buttons */}
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 sm:gap-2.5">
           <button
             onClick={handleToggleMic}
             className={`flex h-12 w-12 items-center justify-center rounded-2xl transition cursor-pointer ${
@@ -1251,15 +1826,23 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
             {isCameraOn ? <VideoIcon className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
           </button>
 
-          <button
-            onClick={handleToggleScreenShare}
-            className={`flex h-12 w-12 items-center justify-center rounded-2xl transition cursor-pointer ${
-              isScreenSharing ? 'bg-violet-600 text-white' : 'bg-gray-800 hover:bg-gray-700 text-white'
-            }`}
-            title="Chia sẻ màn hình"
-          >
-            <Share2 className="h-5 w-5" />
-          </button>
+          {/* Screen Share button - ONLY for Teacher/Host */}
+          {isHost && (
+            <button
+              onClick={handleToggleScreenShare}
+              className={`flex h-12 items-center gap-2 rounded-2xl px-4 text-xs font-bold transition cursor-pointer ${
+                isScreenSharing
+                  ? 'bg-violet-600 hover:bg-violet-700 text-white shadow-lg'
+                  : 'bg-gray-800 hover:bg-gray-700 text-white'
+              }`}
+              title={isScreenSharing ? 'Dừng chia sẻ màn hình' : 'Chia sẻ màn hình'}
+            >
+              <Share2 className="h-4 w-4" />
+              <span className="hidden md:inline">
+                {isScreenSharing ? 'Dừng chia sẻ' : 'Chia sẻ màn hình'}
+              </span>
+            </button>
+          )}
 
           <button
             onClick={() => setShowWhiteboard(!showWhiteboard)}
@@ -1280,6 +1863,73 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
           >
             <Hand className="h-5 w-5" />
           </button>
+
+          {/* Meeting Chat Drawer Toggle Button */}
+          <button
+            onClick={() => setShowMeetingChat((prev) => !prev)}
+            className={`relative flex h-12 items-center gap-2 rounded-2xl px-4 text-xs font-bold transition cursor-pointer ${
+              showMeetingChat
+                ? 'bg-violet-600 text-white'
+                : 'bg-gray-800 hover:bg-gray-700 text-white'
+            }`}
+            title="Trò chuyện trong phòng họp"
+          >
+            <MessageSquare className="h-4 w-4" />
+            <span className="hidden md:inline">Trò Chuyện</span>
+            {meetingMessages.length > 0 && (
+              <span className="rounded-full bg-rose-500 text-white text-[10px] font-bold px-1.5 py-0.2">
+                {meetingMessages.length}
+              </span>
+            )}
+          </button>
+
+          {/* Host Direct Toggle: Cấm chat / Mở lại chat */}
+          {isHost && (
+            <button
+              onClick={handleToggleMeetingChatLock}
+              className={`flex h-12 items-center gap-2 rounded-2xl px-4 text-xs font-bold transition cursor-pointer ${
+                isMeetingChatLocked
+                  ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-md'
+                  : 'bg-gray-800 hover:bg-gray-700 text-gray-300'
+              }`}
+              title={
+                isMeetingChatLocked
+                  ? 'Mở lại quyền chat cho sinh viên'
+                  : 'Tạm thời cấm sinh viên chat trong phòng'
+              }
+            >
+              <Lock className="h-4 w-4" />
+              <span className="hidden lg:inline">
+                {isMeetingChatLocked ? 'Mở lại chat' : 'Cấm chat'}
+              </span>
+            </button>
+          )}
+
+          {/* Host Direct Toggle: Tắt mic toàn phòng / Mở lại mic */}
+          {isHost && (
+            <button
+              onClick={handleToggleMuteAll}
+              className={`flex h-12 items-center gap-2 rounded-2xl px-4 text-xs font-bold transition cursor-pointer ${
+                isMuteForced
+                  ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-md'
+                  : 'bg-gray-800 hover:bg-gray-700 text-gray-300'
+              }`}
+              title={
+                isMuteForced
+                  ? 'Mở lại micro cho toàn bộ phòng họp'
+                  : 'Tắt micro toàn bộ phòng họp'
+              }
+            >
+              {isMuteForced ? (
+                <MicOff className="h-4 w-4 text-white" />
+              ) : (
+                <Mic className="h-4 w-4 text-gray-300" />
+              )}
+              <span className="hidden lg:inline">
+                {isMuteForced ? 'Mở lại mic' : 'Tắt mic toàn phòng'}
+              </span>
+            </button>
+          )}
 
           {isHost && (
             <button
@@ -1324,11 +1974,18 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
             </div>
             <div className="space-y-3">
               <button
-                onClick={handleMuteAll}
+                onClick={handleToggleMuteAll}
                 className="w-full flex items-center justify-between rounded-xl bg-gray-800 hover:bg-gray-700 p-3 text-xs font-semibold text-rose-300 transition cursor-pointer"
               >
-                <span>Tắt Micro Của Toàn Bộ Phòng Họp</span>
-                <MicOff className="h-4 w-4" />
+                <span>{isMuteForced ? 'Mở Lại Quyền Bật Micro Toàn Phòng' : 'Tắt Micro Của Toàn Bộ Phòng Họp'}</span>
+                {isMuteForced ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+              </button>
+              <button
+                onClick={handleToggleMeetingChatLock}
+                className="w-full flex items-center justify-between rounded-xl bg-gray-800 hover:bg-gray-700 p-3 text-xs font-semibold text-amber-300 transition cursor-pointer"
+              >
+                <span>{isMeetingChatLocked ? 'Mở Lại Quyền Chat Cho Sinh Viên' : 'Cấm Chat Toàn Bộ Phòng Họp'}</span>
+                <Lock className="h-4 w-4" />
               </button>
               <button
                 onClick={() => {
@@ -1598,15 +2255,17 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
             <div className="flex justify-end gap-2 pt-4 border-t border-gray-800">
               <button
                 onClick={() => setShowEndMeetingModal(false)}
-                className="rounded-xl border border-gray-700 px-4 py-2 text-xs font-semibold text-gray-400 hover:text-white"
+                disabled={endingMeeting}
+                className="rounded-xl border border-gray-700 px-4 py-2 text-xs font-semibold text-gray-400 hover:text-white disabled:opacity-50 cursor-pointer"
               >
                 Hủy
               </button>
               <button
-                onClick={handleLeaveRoom}
-                className="rounded-xl bg-rose-600 hover:bg-rose-700 px-5 py-2 text-xs font-bold text-white"
+                onClick={handleConfirmEndMeeting}
+                disabled={endingMeeting}
+                className="rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 px-5 py-2 text-xs font-bold text-white cursor-pointer"
               >
-                Xác Nhận Kết Thúc & Rời Phòng
+                {endingMeeting ? 'Đang Đóng Phòng...' : 'Xác Nhận Kết Thúc & Đóng Phòng Vĩnh Viễn'}
               </button>
             </div>
           </div>
