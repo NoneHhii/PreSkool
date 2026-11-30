@@ -173,6 +173,52 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
   const [weightForm, setWeightForm] = useState<GradeWeightsData>(weights);
   const [weightError, setWeightError] = useState<string | null>(null);
 
+  const handleExportCsv = () => {
+    const qPct = Math.round(weights.quizWeight * 100);
+    const aPct = Math.round(weights.assignmentWeight * 100);
+    const mPct = Math.round(weights.midtermWeight * 100);
+    const escapeCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+
+    const headers = [
+      'Xếp Hạng',
+      'Mã SV',
+      'Họ và Tên',
+      `Quiz (${qPct}%)`,
+      `Bài Tập (${aPct}%)`,
+      `Giữa Kỳ (${mPct}%)`,
+      'Tổng Kết Quá Trình',
+      'Xếp Loại',
+      'Cảnh Báo',
+    ];
+
+    const rows = [...rosterGrades]
+      .sort((a, b) => a.rank - b.rank)
+      .map((st) => [
+        st.rank,
+        st.studentCode,
+        st.fullName,
+        st.quizAvg,
+        st.assignmentAvg,
+        st.midterm,
+        st.processScore,
+        st.letterGrade,
+        st.isAtRisk ? st.riskReason || 'Có nguy cơ' : 'Bình thường',
+      ]);
+
+    const csvContent =
+      '\uFEFF' + [headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))].join('\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `so_diem_lms_${classId || 'lop'}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   const handleSyncToErp = async () => {
     setSyncing(true);
     setSyncMessage(null);
@@ -236,6 +282,16 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {(isAdmin || isTeacher) && (
+              <button
+                onClick={handleExportCsv}
+                className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition cursor-pointer"
+                title="Tải bảng điểm quá trình định dạng CSV (mở được bằng Excel)"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <span>Xuất CSV Bảng Điểm</span>
+              </button>
+            )}
             {isAdminAuditor ? (
               <span className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-2xs">
                 <span>Thanh Tra Sổ Điểm Quá Trình (Auditor Mode)</span>

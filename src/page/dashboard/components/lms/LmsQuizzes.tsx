@@ -204,6 +204,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
   const [autoSaveStatus, setAutoSaveStatus] = useState<string>('Đã kết nối');
   const [tabSwitchAlert, setTabSwitchAlert] = useState<{ show: boolean; count: number }>({ show: false, count: 0 });
   const [examResult, setExamResult] = useState<any | null>(null);
+  const [showAnswerReview, setShowAnswerReview] = useState(false);
 
   // Teacher Modals
   const [showCreateQuizModal, setShowCreateQuizModal] = useState(false);
@@ -734,7 +735,11 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
       {/* EXAM RESULT MODAL */}
       {examResult && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 animate-in fade-in">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 text-center shadow-2xl">
+          <div
+            className={`w-full rounded-2xl bg-white p-6 text-center shadow-2xl max-h-[90vh] overflow-y-auto transition-all ${
+              showAnswerReview ? 'max-w-2xl' : 'max-w-md'
+            }`}
+          >
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-600 mb-3">
               <Award className="h-8 w-8" />
             </div>
@@ -768,15 +773,70 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
               )}
             </div>
 
-            <button
-              onClick={() => {
-                setExamResult(null);
-                setActiveQuiz(null);
-              }}
-              className="w-full rounded-xl bg-blue-600 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 transition cursor-pointer"
-            >
-              Hoàn Tất & Đóng
-            </button>
+            {showAnswerReview && (
+              <div className="my-4 text-left space-y-2.5 max-h-72 overflow-y-auto border-t border-b border-gray-100 py-3">
+                {questions.map((q, idx) => {
+                  const chosen = studentAnswers[q.id!] || '';
+                  const isCorrect = chosen === q.answer;
+                  return (
+                    <div
+                      key={q.id || idx}
+                      className={`rounded-xl border p-3 text-xs space-y-1 ${
+                        isCorrect
+                          ? 'border-emerald-200 bg-emerald-50/50'
+                          : 'border-rose-200 bg-rose-50/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-gray-800">
+                          Câu {idx + 1}: {q.content}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-bold ${
+                            isCorrect
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-rose-100 text-rose-700'
+                          }`}
+                        >
+                          {isCorrect ? 'Đúng' : 'Sai'}
+                        </span>
+                      </div>
+                      <p className="text-gray-600">
+                        Bạn chọn:{' '}
+                        <strong className={isCorrect ? 'text-emerald-700' : 'text-rose-700'}>
+                          {chosen || 'Chưa chọn'}
+                        </strong>
+                      </p>
+                      {!isCorrect && (
+                        <p className="text-emerald-700">
+                          Đáp án đúng: <strong>{q.answer}</strong>
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAnswerReview((prev) => !prev)}
+                className="flex-1 rounded-xl border border-blue-200 bg-blue-50 py-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 transition cursor-pointer"
+              >
+                {showAnswerReview ? 'Ẩn Chi Tiết Đáp Án' : 'Xem Chi Tiết Đáp Án'}
+              </button>
+              <button
+                onClick={() => {
+                  setExamResult(null);
+                  setActiveQuiz(null);
+                  setShowAnswerReview(false);
+                }}
+                className="flex-1 rounded-xl bg-blue-600 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 transition cursor-pointer"
+              >
+                Hoàn Tất & Đóng
+              </button>
+            </div>
           </div>
         </div>
       )}

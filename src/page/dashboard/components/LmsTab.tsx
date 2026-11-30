@@ -22,6 +22,8 @@ import {
   TrendingUp,
   BarChart2,
   ChevronRight,
+  Bell,
+  Check,
 } from 'lucide-react';
 import LmsCourseSpace from './lms/LmsCourseSpace';
 import LmsAssignments from './lms/LmsAssignments';
@@ -399,6 +401,32 @@ export default function LmsTab({ user }: { user: any }) {
   const [assignments, setAssignments] = useState<AssignmentData[]>([]);
   const [syllabus, setSyllabus] = useState<SyllabusData | undefined>(undefined);
 
+  // LMS Notifications
+  const [notifications, setNotifications] = useState<
+    { id: string; title: string; message: string; createdAt?: string; isRead: boolean }[]
+  >([]);
+  const [showNotifPanel, setShowNotifPanel] = useState(false);
+
+  const unreadNotifCount = useMemo(
+    () => notifications.filter((n) => !n.isRead).length,
+    [notifications]
+  );
+
+  const handleMarkNotifRead = async (id: string) => {
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
+    try {
+      await lmsService.markNotificationRead(id);
+    } catch {
+      // ignore fallback
+    }
+  };
+
+  const handleMarkAllNotifsRead = async () => {
+    const unreadIds = notifications.filter((n) => !n.isRead).map((n) => n.id);
+    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    await Promise.allSettled(unreadIds.map((id) => lmsService.markNotificationRead(id)));
+  };
+
   const fetchClasses = async () => {
     try {
       const res = await academicService.getClasses();
@@ -430,6 +458,25 @@ export default function LmsTab({ user }: { user: any }) {
 
   useEffect(() => {
     fetchClasses();
+    lmsService
+      .getNotifications()
+      .then((res) => {
+        const list = Array.isArray(res?.data) ? res.data : Array.isArray(res?.data?.data) ? res.data.data : [];
+        if (list.length > 0) {
+          setNotifications(
+            list.map((n: any, idx: number) => ({
+              id: n.id || `notif-${idx}`,
+              title: n.title || 'Thông báo LMS',
+              message: n.message || n.content || '',
+              createdAt: n.createdAt,
+              isRead: Boolean(n.isRead || n.readAt),
+            }))
+          );
+        }
+      })
+      .catch(() => {
+        // Backend notifications endpoint optional
+      });
   }, []);
 
   // Load and persist dynamic LMS data per classId
@@ -801,8 +848,68 @@ export default function LmsTab({ user }: { user: any }) {
             </div>
           </div>
 
-          {/* Class Select Dropdown */}
+          {/* Class Select Dropdown & LMS Notifications */}
           <div className="flex items-center gap-2.5">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowNotifPanel((prev) => !prev)}
+                className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-gray-200 bg-gray-50/60 text-gray-600 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 transition cursor-pointer"
+                title="Thông báo LMS"
+              >
+                <Bell className="h-4 w-4" />
+                {unreadNotifCount > 0 && (
+                  <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
+                    {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
+                  </span>
+                )}
+              </button>
+
+              {showNotifPanel && (
+                <div className="absolute right-0 z-40 mt-2 w-80 rounded-2xl border border-gray-200 bg-white shadow-xl overflow-hidden">
+                  <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3">
+                    <span className="text-xs font-bold text-gray-900">
+                      Thông Báo LMS ({unreadNotifCount} chưa đọc)
+                    </span>
+                    {unreadNotifCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleMarkAllNotifsRead}
+                        className="flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                      >
+                        <Check className="h-3 w-3" /> Đọc tất cả
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-72 overflow-y-auto divide-y divide-gray-100">
+                    {notifications.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-gray-400">
+                        Chưa có thông báo LMS nào.
+                      </div>
+                    ) : (
+                      notifications.map((notif) => (
+                        <button
+                          key={notif.id}
+                          type="button"
+                          onClick={() => handleMarkNotifRead(notif.id)}
+                          className={`w-full text-left px-4 py-3 text-xs transition cursor-pointer hover:bg-gray-50 ${
+                            notif.isRead ? 'opacity-65' : 'bg-blue-50/40'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-gray-800">{notif.title}</span>
+                            {!notif.isRead && <span className="h-2 w-2 rounded-full bg-blue-600 shrink-0" />}
+                          </div>
+                          {notif.message && <p className="mt-0.5 text-gray-600 line-clamp-2">{notif.message}</p>}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <label className="text-xs font-semibold text-gray-600 whitespace-nowrap">Chọn Lớp:</label>
             <select
               value={selectedClassId}
