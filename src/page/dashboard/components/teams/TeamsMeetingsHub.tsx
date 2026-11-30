@@ -19,6 +19,7 @@ import {
   RefreshCw,
   Film,
 } from 'lucide-react';
+import { showTeamsToast } from './TeamsToast';
 
 interface TeamsMeetingsHubProps {
   user: any;
@@ -215,7 +216,7 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
       });
     } catch (err: any) {
       setSubmittingInstant(false);
-      alert(err.response?.data?.message || err.message || 'Lỗi khi tạo cuộc họp');
+      showTeamsToast('error', err.response?.data?.message || err.message || 'Lỗi khi tạo cuộc họp');
     }
   };
 
@@ -274,7 +275,7 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
     const code = extractRoomCode(targetMeeting.roomCode || targetMeeting.id);
     const endedList: string[] = JSON.parse(localStorage.getItem('preskool_ended_meetings') || '[]');
     if (targetMeeting.status === 'ENDED' || endedList.includes(code) || endedList.includes(targetMeeting.id)) {
-      alert('Buổi họp này đã kết thúc và không thể tham gia lại.');
+      showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
       return;
     }
     if (UUID_REGEX.test(code)) {
@@ -285,7 +286,7 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
           const nextEnded = Array.from(new Set([...endedList, code]));
           localStorage.setItem('preskool_ended_meetings', JSON.stringify(nextEnded));
           await loadClassrooms();
-          alert('Buổi họp này đã kết thúc và không thể tham gia lại.');
+          showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
           return;
         }
         onJoinMeeting({

@@ -15,6 +15,17 @@ export interface TeamMember {
   presence?: PresenceStatus;
   studentCode?: string;
   teacherCode?: string;
+  joinedAt?: string;
+  user?: {
+    id: string;
+    email?: string;
+    role?: string;
+    presenceStatus?: PresenceStatus;
+    profile?: {
+      fullName?: string;
+      avatarUrl?: string;
+    };
+  };
 }
 
 export interface DirectoryUser {
@@ -218,8 +229,18 @@ export interface ChannelFileItem {
   url: string;
   folder?: string;
   size?: number;
+  sizeBytes?: number;
+  mimeType?: string;
   uploadedBy?: string;
   uploadedAt: string;
+  createdAt?: string;
+  uploader?: {
+    id: string;
+    email?: string;
+    profile?: {
+      fullName?: string;
+    };
+  };
 }
 
 export type TaskStatus = 'TODO' | 'IN_PROGRESS' | 'REVIEW' | 'DONE';
@@ -465,7 +486,10 @@ export const teamsService = {
     return api.get(`/v1/teams/channels/${channelId}/files`);
   },
 
-  registerChannelFile: (channelId: string, data: { name: string; url: string; folder?: string }) => {
+  registerChannelFile: (
+    channelId: string,
+    data: { name: string; url: string; folder?: string; sizeBytes?: number; mimeType?: string }
+  ) => {
     return api.post(`/v1/teams/channels/${channelId}/files`, data);
   },
 

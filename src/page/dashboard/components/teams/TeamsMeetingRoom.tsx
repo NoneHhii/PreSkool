@@ -28,6 +28,7 @@ import {
   Send,
   X,
 } from 'lucide-react';
+import { showTeamsToast } from './TeamsToast';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -403,7 +404,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
           endedList.includes(meetingKey) ||
           (realMeetingUuid && endedList.includes(realMeetingUuid))
         ) {
-          alert('Buổi họp này đã kết thúc và không thể tham gia lại.');
+          showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
           onLeave();
           return;
         }
@@ -433,7 +434,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
                 )
               );
             } catch {}
-            alert('Buổi họp này đã kết thúc và không thể tham gia lại.');
+            showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
             onLeave();
             return;
           }
@@ -482,7 +483,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
               )
             );
           } catch {}
-          alert('Chủ phòng đã kết thúc buổi họp.');
+          showTeamsToast('warning', 'Chủ phòng đã kết thúc buổi họp.');
           handleLeaveRoom();
         }
       } catch {
@@ -809,7 +810,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
           localStreamRef.current.getAudioTracks().forEach((t) => (t.enabled = false));
         }
         setIsMicOn(false);
-        alert('Chủ tọa đã tắt micro của toàn bộ phòng họp.');
+        showTeamsToast('info', 'Chủ tọa đã tắt micro của toàn bộ phòng họp.');
       }
     };
 
@@ -841,7 +842,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
             )
           )
         );
-        alert('Chủ phòng đã kết thúc buổi họp.');
+        showTeamsToast('warning', 'Chủ phòng đã kết thúc buổi họp.');
         handleLeaveRoom();
         return;
       }
@@ -864,7 +865,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
             localStreamRef.current.getAudioTracks().forEach((t) => (t.enabled = false));
           }
           setIsMicOn(false);
-          alert('Chủ tọa đã tắt micro của toàn bộ phòng họp.');
+          showTeamsToast('info', 'Chủ tọa đã tắt micro của toàn bộ phòng họp.');
         }
         return;
       }
@@ -1077,7 +1078,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     e.preventDefault();
     if (!meetingChatInput.trim()) return;
     if (isMeetingChatLocked && !isHost) {
-      alert('Chủ phòng đã cấm chat.');
+      showTeamsToast('warning', 'Chủ phòng đã cấm chat.');
       return;
     }
 
@@ -1393,7 +1394,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
               )
             );
           } catch {}
-          alert('Buổi họp này đã kết thúc và không thể tham gia lại.');
+          showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
           onLeave();
           return;
         }

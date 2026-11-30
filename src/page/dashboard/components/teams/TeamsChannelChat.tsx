@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   teamsService,
   type TeamData,
   type TeamChannel,
+  type TeamMember,
   type ChatMessage,
   type ChannelFileItem,
   type ChannelTask,
@@ -32,7 +33,16 @@ import {
   Folder,
   Calendar,
   RefreshCw,
+  Paperclip,
+  Link2,
+  Download,
+  FileSpreadsheet,
+  Image as ImageIcon,
+  UploadCloud,
+  Users,
+  Search,
 } from 'lucide-react';
+import { showTeamsToast } from './TeamsToast';
 
 // ============================================================
 // 1. HELPER FUNCTIONS AN TOÀN DỮ LIỆU (CHỐNG CRASH)
@@ -50,10 +60,38 @@ export const getSenderName = (msg: any): string => {
   return String(name).trim() || 'Người dùng';
 };
 
-// 2. Lấy chữ cái đầu an toàn (không bao giờ crash .charAt)
-export const getInitial = (name?: string | null): string => {
-  const safe = String(name || 'U').trim();
-  return (safe.charAt(0) || 'U').toUpperCase();
+// 2. Lấy chữ viết tắt Avatar Người Dùng (getUserInitials: 1 từ -> 1 ký tự đầu, >=2 từ -> chữ đầu từ đầu + chữ đầu từ cuối)
+export const getUserInitials = (fullName?: string | null): string => {
+  const safe = String(fullName || '').trim();
+  if (!safe) return 'U';
+  const parts = safe.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'U';
+  if (parts.length === 1) {
+    return (parts[0][0] || 'U').toUpperCase();
+  }
+  const first = parts[0][0] || '';
+  const last = parts[parts.length - 1][0] || '';
+  return `${first}${last}`.toUpperCase();
+};
+
+export const getInitial = getUserInitials;
+
+const AVATAR_TONES = [
+  'bg-indigo-100 text-indigo-700',
+  'bg-emerald-100 text-emerald-700',
+  'bg-amber-100 text-amber-700',
+  'bg-rose-100 text-rose-700',
+  'bg-purple-100 text-purple-700',
+  'bg-sky-100 text-sky-700',
+];
+
+export const getAvatarTone = (name?: string | null): string => {
+  const safe = String(name || 'U');
+  let hash = 0;
+  for (let i = 0; i < safe.length; i++) {
+    hash = safe.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  return AVATAR_TONES[Math.abs(hash) % AVATAR_TONES.length];
 };
 
 // 3. Chuẩn hóa reactions từ DB (Record<string, string[]> hoặc mảng) về mảng hiển thị
@@ -133,6 +171,187 @@ export const normalizeChatMessage = (raw: any, currentUserId: string): ChatMessa
   };
 };
 
+// 5. Định dạng dung lượng tệp (KB / B)
+export const formatFileSize = (bytes?: number): string => {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
+};
+
+// 6. Phân loại tệp (Word / Excel / PDF / Ảnh / Tệp khác)
+export const getFileTypeMeta = (
+  name?: string,
+  mimeType?: string,
+  url?: string
+): {
+  kind: 'IMAGE' | 'WORD' | 'EXCEL' | 'PDF' | 'FILE';
+  label: string;
+  badgeClass: string;
+} => {
+  const lowerName = (name || '').toLowerCase();
+  const lowerMime = (mimeType || '').toLowerCase();
+  const lowerUrl = (url || '').toLowerCase();
+
+  if (
+    lowerMime.startsWith('image/') ||
+    lowerUrl.startsWith('data:image/') ||
+    /\.(png|jpe?g|webp|gif|bmp|svg)$/.test(lowerName)
+  ) {
+    return {
+      kind: 'IMAGE',
+      label: 'ẢNH',
+      badgeClass: 'bg-purple-50 text-purple-700 border-purple-200',
+    };
+  }
+  if (
+    /\.(docx?|rtf)$/.test(lowerName) ||
+    lowerMime.includes('word') ||
+    lowerMime.includes('officedocument.wordprocessingml')
+  ) {
+    return {
+      kind: 'WORD',
+      label: 'WORD',
+      badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
+    };
+  }
+  if (
+    /\.(xlsx?|csv)$/.test(lowerName) ||
+    lowerMime.includes('excel') ||
+    lowerMime.includes('spreadsheet')
+  ) {
+    return {
+      kind: 'EXCEL',
+      label: 'EXCEL',
+      badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    };
+  }
+  if (/\.pdf$/.test(lowerName) || lowerMime.includes('pdf')) {
+    return {
+      kind: 'PDF',
+      label: 'PDF',
+      badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+    };
+  }
+  return {
+    kind: 'FILE',
+    label: 'TỆP',
+    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  };
+};
+
+// 7. Bộ xử lý tệp dùng chung (Nén ảnh < 60KB & chuyển Word/Excel/PDF <= 58KB sang Data URL sạch)
+const MAX_RAW_DOC_BYTES = 58 * 1024; // 58KB (~77KB Base64, an toàn dưới ngưỡng 100KB của express.json())
+const MAX_BASE64_LENGTH = 77000;
+
+export const handleFileToAttachment = async (file: File): Promise<MessageAttachment> => {
+  const isImage =
+    file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name);
+
+  if (isImage) {
+    const rawDataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh từ máy tính.'));
+      reader.readAsDataURL(file);
+    });
+
+    const cleanRaw = rawDataUrl.replace(/\s+/g, '');
+    if (cleanRaw.length <= MAX_BASE64_LENGTH) {
+      return {
+        name: file.name,
+        url: cleanRaw,
+        size: file.size,
+        type: file.type || 'image/jpeg',
+      };
+    }
+
+    // Nén ảnh qua HTML5 Canvas xuống dưới ~60KB
+    const compressedDataUrl = await new Promise<string>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let maxDim = 900;
+        let quality = 0.72;
+        let resultUrl = '';
+
+        for (let attempt = 0; attempt < 4; attempt++) {
+          let w = img.width;
+          let h = img.height;
+          if (w > maxDim || h > maxDim) {
+            if (w > h) {
+              h = Math.round((h * maxDim) / w);
+              w = maxDim;
+            } else {
+              w = Math.round((w * maxDim) / h);
+              h = maxDim;
+            }
+          }
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Trình duyệt không hỗ trợ nén ảnh Canvas.'));
+            return;
+          }
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          resultUrl = canvas.toDataURL('image/jpeg', quality).replace(/\s+/g, '');
+          if (resultUrl.length <= MAX_BASE64_LENGTH) {
+            break;
+          }
+          maxDim = Math.round(maxDim * 0.72);
+          quality = Math.max(0.3, quality - 0.15);
+        }
+        resolve(resultUrl);
+      };
+      img.onerror = () => reject(new Error('Tệp ảnh không hợp lệ.'));
+      img.src = cleanRaw;
+    });
+
+    if (compressedDataUrl.length > MAX_BASE64_LENGTH) {
+      throw new Error(
+        `Ảnh "${file.name}" có độ chi tiết quá lớn sau khi nén. Vui lòng chọn ảnh nhẹ hơn hoặc gửi qua link.`
+      );
+    }
+
+    const approxBytes = Math.round((compressedDataUrl.length * 3) / 4);
+    return {
+      name: file.name.replace(/\.(png|webp)$/i, '.jpg'),
+      url: compressedDataUrl,
+      size: approxBytes,
+      type: 'image/jpeg',
+    };
+  }
+
+  // Đối với tệp Word, Excel, PDF, Text
+  if (file.size > MAX_RAW_DOC_BYTES) {
+    throw new Error(
+      `Tệp "${file.name}" (${formatFileSize(file.size)}) vượt quá giới hạn 58KB tải trực tiếp lên máy chủ. Vui lòng chọn tệp Word/Excel nhẹ hơn (<= 58KB) hoặc chuyển sang chế độ dán liên kết Google Drive / OneDrive.`
+    );
+  }
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || '').replace(/\s+/g, ''));
+    reader.onerror = () => reject(new Error('Không thể đọc tệp từ máy tính.'));
+    reader.readAsDataURL(file);
+  });
+
+  if (!dataUrl || dataUrl.length > MAX_BASE64_LENGTH) {
+    throw new Error(
+      `Tệp "${file.name}" sau khi mã hóa vượt quá giới hạn 100KB của máy chủ. Vui lòng chọn tệp <= 58KB hoặc dán link.`
+    );
+  }
+
+  return {
+    name: file.name,
+    url: dataUrl,
+    size: file.size,
+    type: file.type || 'application/octet-stream',
+  };
+};
+
 // ============================================================
 // 2. MAIN COMPONENT PROPS & COMPONENT
 // ============================================================
@@ -141,14 +360,18 @@ export interface TeamsChannelChatProps {
   team: TeamData;
   channel: TeamChannel;
   user: any;
+  members?: TeamMember[];
   onStartMeeting?: (roomCode?: string, title?: string) => void;
+  onChannelActivity?: (teamId: string, channelId: string) => void;
 }
 
 export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
   team,
   channel,
   user,
+  members,
   onStartMeeting,
+  onChannelActivity,
 }) => {
   const currentUserId = String(user?.id || '');
   const currentUserName = user?.profile?.fullName || user?.fullName || user?.username || 'Bạn';
@@ -159,6 +382,68 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
   // Tabs: 'posts' | 'files' | 'tasks'
   const [activeTab, setActiveTab] = useState<'posts' | 'files' | 'tasks'>('posts');
 
+  // Members side drawer state
+  const [showMembersPanel, setShowMembersPanel] = useState(false);
+  const [memberSearchQuery, setMemberSearchQuery] = useState('');
+
+  // Chuẩn hóa & sắp xếp danh sách thành viên (OWNER / Giảng viên lên đầu -> Sinh viên A-Z)
+  const sortedMembers = useMemo(() => {
+    const rawList = members && members.length > 0 ? members : team?.members || [];
+    return [...rawList].sort((a, b) => {
+      const aIsOwner =
+        a.role === 'OWNER' ||
+        a.user?.role === 'TEACHER' ||
+        a.user?.role === 'ADMIN' ||
+        Boolean(a.teacherCode);
+      const bIsOwner =
+        b.role === 'OWNER' ||
+        b.user?.role === 'TEACHER' ||
+        b.user?.role === 'ADMIN' ||
+        Boolean(b.teacherCode);
+      if (aIsOwner && !bIsOwner) return -1;
+      if (!aIsOwner && bIsOwner) return 1;
+      const nameA = a.fullName || a.user?.profile?.fullName || a.email || '';
+      const nameB = b.fullName || b.user?.profile?.fullName || b.email || '';
+      return nameA.localeCompare(nameB, 'vi');
+    });
+  }, [members, team?.members]);
+
+  const filteredMembers = useMemo(() => {
+    const q = memberSearchQuery.trim().toLowerCase();
+    if (!q) return sortedMembers;
+    return sortedMembers.filter((m) => {
+      const fullName = (m.fullName || m.user?.profile?.fullName || '').toLowerCase();
+      const studentCode = (m.studentCode || '').toLowerCase();
+      return fullName.includes(q) || studentCode.includes(q);
+    });
+  }, [sortedMembers, memberSearchQuery]);
+
+  const ownerMembers = useMemo(
+    () =>
+      filteredMembers.filter(
+        (m) =>
+          m.role === 'OWNER' ||
+          m.user?.role === 'TEACHER' ||
+          m.user?.role === 'ADMIN' ||
+          Boolean(m.teacherCode)
+      ),
+    [filteredMembers]
+  );
+
+  const studentMembers = useMemo(
+    () =>
+      filteredMembers.filter(
+        (m) =>
+          !(
+            m.role === 'OWNER' ||
+            m.user?.role === 'TEACHER' ||
+            m.user?.role === 'ADMIN' ||
+            Boolean(m.teacherCode)
+          )
+      ),
+    [filteredMembers]
+  );
+
   // Channel announcement check
   const isAnnouncementOnly = Boolean(
     channel.isAnnouncementOnly ||
@@ -167,16 +452,6 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     (channel.displayName || '').toLowerCase().includes('chung')
   );
 
-  // Channel Chat Lock state
-  const [isChannelChatLocked, setIsChannelChatLocked] = useState<boolean>(() => {
-    try {
-      const map = JSON.parse(localStorage.getItem('preskool_locked_channels') || '{}');
-      return Boolean(map[channel?.id]);
-    } catch {
-      return false;
-    }
-  });
-
   // Messages state
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -184,11 +459,30 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
   const [sendingMessage, setSendingMessage] = useState(false);
   const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
 
+  // Filtered messages (bỏ qua tin nhắn link ghi hình giả)
+  const visibleMessages = useMemo(() => {
+    return messages.filter(
+      (m) => !(m.content && m.content.includes('storage.preskool.edu.vn/recordings/'))
+    );
+  }, [messages]);
+
+  // Meeting status synchronization map
+  const [meetingStatusMap, setMeetingStatusMap] = useState<Record<string, 'LIVE' | 'ENDED' | 'SCHEDULED'>>({});
+
   // Code snippet state
   const [showCodeInput, setShowCodeInput] = useState(false);
   const [codeLang, setCodeLang] = useState('typescript');
   const [codeBody, setCodeBody] = useState('');
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
+
+  // Chat attachments state (File upload & Link attachment)
+  const [pendingAttachments, setPendingAttachments] = useState<MessageAttachment[]>([]);
+  const [processingChatFile, setProcessingChatFile] = useState(false);
+  const [showLinkAttachInput, setShowLinkAttachInput] = useState(false);
+  const [linkAttachName, setLinkAttachName] = useState('');
+  const [linkAttachUrl, setLinkAttachUrl] = useState('');
+  const [previewImageModal, setPreviewImageModal] = useState<{ name: string; url: string } | null>(null);
+  const chatFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Typing indicators
   const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
@@ -200,11 +494,16 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
   const [files, setFiles] = useState<ChannelFileItem[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [showAddFileModal, setShowAddFileModal] = useState(false);
+  const [fileModalMode, setFileModalMode] = useState<'UPLOAD' | 'LINK'>('UPLOAD');
   const [newFileName, setNewFileName] = useState('');
   const [newFileUrl, setNewFileUrl] = useState('');
   const [newFileFolder, setNewFileFolder] = useState('Tài Liệu Chung');
+  const [newFileSizeBytes, setNewFileSizeBytes] = useState<number | undefined>(undefined);
+  const [newFileMimeType, setNewFileMimeType] = useState<string | undefined>(undefined);
+  const [processingTabFile, setProcessingTabFile] = useState(false);
   const [submittingFile, setSubmittingFile] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  const tabFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Tasks tab state
   const [tasks, setTasks] = useState<ChannelTask[]>([]);
@@ -225,14 +524,8 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     if (!channel?.id) return;
 
     setReplyingTo(null);
-
-    // Sync lock state from localStorage
-    try {
-      const map = JSON.parse(localStorage.getItem('preskool_locked_channels') || '{}');
-      setIsChannelChatLocked(Boolean(map[channel.id]));
-    } catch {
-      setIsChannelChatLocked(false);
-    }
+    setPendingAttachments([]);
+    setShowLinkAttachInput(false);
 
     // Join Socket.IO channel room
     socketService.emit('join_channel', channel.id);
@@ -301,16 +594,6 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     // Listen for new messages via Socket.IO
     const handleNewMessage = (rawMsg: any) => {
       if (!rawMsg) return;
-      if (rawMsg?.__controlType === 'CHANNEL_CHAT_LOCK' && rawMsg.channelId === channel.id) {
-        const locked = Boolean(rawMsg.isLocked);
-        setIsChannelChatLocked(locked);
-        try {
-          const map = JSON.parse(localStorage.getItem('preskool_locked_channels') || '{}');
-          map[channel.id] = locked;
-          localStorage.setItem('preskool_locked_channels', JSON.stringify(map));
-        } catch {}
-        return;
-      }
       const msg = normalizeChatMessage(rawMsg, currentUserId);
       if (msg.channelId === channel.id) {
         setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
@@ -335,7 +618,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     socketService.on('user_typing', handleUserTyping);
 
     return () => {
-      socketService.emit('leave_channel', channel.id);
+      // Giữ nguyên room subscription (không emit leave_channel) để TeamsTab nhận thông báo tin nhắn mới toàn cục
       socketService.off('new_channel_message', handleNewMessage);
       socketService.off('user_typing', handleUserTyping);
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
@@ -347,7 +630,84 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     if (activeTab === 'posts') {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages.length, activeTab]);
+  }, [visibleMessages.length, activeTab]);
+
+  // Automatically synchronize MEETING_CARD statuses from endedList & backend
+  useEffect(() => {
+    const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    let isCancelled = false;
+
+    const syncMeetingStatuses = async () => {
+      let endedList: string[] = [];
+      try {
+        endedList = JSON.parse(localStorage.getItem('preskool_ended_meetings') || '[]');
+      } catch {}
+
+      const codesToFetch: string[] = [];
+      const newStatusUpdates: Record<string, 'LIVE' | 'ENDED' | 'SCHEDULED'> = {};
+
+      messages.forEach((m) => {
+        m.attachments?.forEach((att) => {
+          if (att.type === 'MEETING_CARD' && att.url) {
+            const code = att.url.replace(/^https?:\/\/.*\/room\//, '').split('?')[0].trim();
+            if (!code) return;
+            if (endedList.includes(code)) {
+              newStatusUpdates[code] = 'ENDED';
+            } else if (UUID_REGEX.test(code)) {
+              codesToFetch.push(code);
+            }
+          }
+        });
+      });
+
+      if (Object.keys(newStatusUpdates).length > 0) {
+        setMeetingStatusMap((prev) => ({ ...prev, ...newStatusUpdates }));
+      }
+
+      const uniqueCodes = Array.from(new Set(codesToFetch)).filter(
+        (code) => newStatusUpdates[code] !== 'ENDED' && meetingStatusMap[code] !== 'ENDED'
+      );
+
+      for (const code of uniqueCodes) {
+        if (isCancelled) break;
+        try {
+          const detailRes = await teamsService.getMeetingDetail(code);
+          if (isCancelled) break;
+          const detail = detailRes.data?.data;
+          const status = detail?.status || (detail?.isLive ? 'LIVE' : 'SCHEDULED');
+          setMeetingStatusMap((prev) => ({ ...prev, [code]: status }));
+          if (status === 'ENDED') {
+            try {
+              const currentEnded: string[] = JSON.parse(
+                localStorage.getItem('preskool_ended_meetings') || '[]'
+              );
+              if (!currentEnded.includes(code)) {
+                localStorage.setItem(
+                  'preskool_ended_meetings',
+                  JSON.stringify([...currentEnded, code])
+                );
+              }
+            } catch {}
+          }
+        } catch {}
+      }
+    };
+
+    syncMeetingStatuses();
+
+    const handleStorageOrFocus = () => {
+      syncMeetingStatuses();
+    };
+
+    window.addEventListener('storage', handleStorageOrFocus);
+    window.addEventListener('focus', handleStorageOrFocus);
+
+    return () => {
+      isCancelled = true;
+      window.removeEventListener('storage', handleStorageOrFocus);
+      window.removeEventListener('focus', handleStorageOrFocus);
+    };
+  }, [messages]);
 
   // ============================================================
   // 4. CHAT ACTIONS
@@ -373,13 +733,72 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     }, 1500);
   };
 
+  const handleChatFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setProcessingChatFile(true);
+    try {
+      const att = await handleFileToAttachment(file);
+      const currentBase64Len = pendingAttachments.reduce(
+        (sum, item) => sum + (item.url.startsWith('data:') ? item.url.length : 0),
+        0
+      );
+      if (att.url.startsWith('data:') && currentBase64Len + att.url.length > MAX_BASE64_LENGTH) {
+        showTeamsToast(
+          'warning',
+          'Tổng dung lượng tệp đính kèm trong 1 tin nhắn vượt quá giới hạn 58KB. Vui lòng gửi tin nhắn hiện tại trước khi đính kèm thêm.'
+        );
+        return;
+      }
+      setPendingAttachments((prev) => [...prev, att]);
+      showTeamsToast('success', `Đã đính kèm tệp "${att.name}" (${formatFileSize(att.size)})`);
+      setTimeout(() => {
+        messageInputRef.current?.focus();
+      }, 0);
+    } catch (err: any) {
+      showTeamsToast('warning', err.message || 'Không thể đính kèm tệp này.');
+    } finally {
+      setProcessingChatFile(false);
+    }
+  };
+
+  const handleAddLinkAttachmentToChat = () => {
+    const trimmedUrl = linkAttachUrl.trim();
+    if (!trimmedUrl) return;
+    if (!/^https?:\/\//i.test(trimmedUrl)) {
+      showTeamsToast('warning', 'Liên kết đính kèm phải bắt đầu bằng http:// hoặc https://');
+      return;
+    }
+    const displayName =
+      linkAttachName.trim() ||
+      trimmedUrl.split('/').filter(Boolean).pop()?.split('?')[0] ||
+      'Tài liệu liên kết';
+    setPendingAttachments((prev) => [
+      ...prev,
+      {
+        name: displayName,
+        url: trimmedUrl,
+        type: 'EXTERNAL_LINK',
+      },
+    ]);
+    setLinkAttachName('');
+    setLinkAttachUrl('');
+    setShowLinkAttachInput(false);
+    setTimeout(() => {
+      messageInputRef.current?.focus();
+    }, 0);
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputMessage.trim() && !codeBody.trim()) return;
+    if (!inputMessage.trim() && !codeBody.trim() && pendingAttachments.length === 0) return;
 
     // Check announcement constraint
     if (isAnnouncementOnly && !isTeacherOrAdmin && !replyingTo) {
-      alert(
+      showTeamsToast(
+        'warning',
         'Kênh Chung (#General) chỉ dành cho Giảng viên đăng thông báo chính thức. Bạn chỉ có thể trả lời (Reply) vào thông báo hiện có!'
       );
       return;
@@ -397,26 +816,41 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       ? { language: codeLang, code: codeBody }
       : undefined;
 
+    const finalContent =
+      inputMessage.trim() ||
+      (pendingAttachments.length > 0
+        ? `📎 Đã chia sẻ tệp đính kèm: ${pendingAttachments.map((a) => a.name).join(', ')}`
+        : '💻 Đã chia sẻ đoạn mã nguồn');
+
     try {
       const res = await teamsService.sendChannelMessage(channel.id, {
-        content: inputMessage.trim(),
+        content: finalContent,
         codeSnippet: snippet,
+        attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
         replyToId: replyingTo?.id,
       });
 
       const savedMsg = res.data?.data;
       if (savedMsg) {
-        const enrichedSavedMsg = replyingTo
-          ? {
-              ...savedMsg,
-              replyToId: savedMsg.replyToId || replyingTo.id,
-              replyToMessage: {
-                id: replyingTo.id,
-                senderName: getSenderName(replyingTo),
-                content: replyingTo.content,
-              },
-            }
-          : savedMsg;
+        const enrichedSavedMsg = {
+          ...savedMsg,
+          attachments:
+            Array.isArray(savedMsg.attachments) && savedMsg.attachments.length > 0
+              ? savedMsg.attachments
+              : pendingAttachments.length > 0
+              ? pendingAttachments
+              : undefined,
+          ...(replyingTo
+            ? {
+                replyToId: savedMsg.replyToId || replyingTo.id,
+                replyToMessage: {
+                  id: replyingTo.id,
+                  senderName: getSenderName(replyingTo),
+                  content: replyingTo.content,
+                },
+              }
+            : {}),
+        };
         const normalized = normalizeChatMessage(enrichedSavedMsg, currentUserId);
         // Emit to socket for peers in the channel room
         socketService.emit('channel_message', {
@@ -431,9 +865,23 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       setInputMessage('');
       setCodeBody('');
       setShowCodeInput(false);
+      setPendingAttachments([]);
+      setShowLinkAttachInput(false);
       setReplyingTo(null);
+      onChannelActivity?.(team.id, channel.id);
     } catch (err: any) {
-      alert(err.response?.data?.message || err.message || 'Không thể gửi tin nhắn.');
+      const status = err.response?.status;
+      if (status === 413) {
+        showTeamsToast(
+          'error',
+          'Tệp đính kèm vượt quá giới hạn 100KB của máy chủ. Vui lòng chọn tệp nhẹ hơn (<= 58KB) hoặc đính kèm bằng liên kết.'
+        );
+      } else {
+        showTeamsToast(
+          'error',
+          err.response?.data?.message || err.message || 'Không thể gửi tin nhắn.'
+        );
+      }
     } finally {
       setSendingMessage(false);
     }
@@ -455,7 +903,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
         );
       }
     } catch (err: any) {
-      alert(err.response?.data?.message || err.message || 'Lỗi khi thả cảm xúc.');
+      showTeamsToast('error', err.response?.data?.message || err.message || 'Lỗi khi thả cảm xúc.');
     }
   };
 
@@ -467,28 +915,8 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
         prev.map((m) => (m.id === msg.id ? { ...m, isPinned: nextPinned } : m))
       );
     } catch (err: any) {
-      alert(err.response?.data?.message || err.message || 'Lỗi khi ghim tin nhắn.');
+      showTeamsToast('error', err.response?.data?.message || err.message || 'Lỗi khi ghim tin nhắn.');
     }
-  };
-
-  const handleToggleChannelChatLock = () => {
-    const nextLock = !isChannelChatLocked;
-    setIsChannelChatLocked(nextLock);
-    try {
-      const map = JSON.parse(localStorage.getItem('preskool_locked_channels') || '{}');
-      map[channel.id] = nextLock;
-      localStorage.setItem('preskool_locked_channels', JSON.stringify(map));
-    } catch {}
-
-    // Emit socket event to notify other clients in the channel
-    socketService.emit('channel_message', {
-      channelId: channel.id,
-      message: {
-        __controlType: 'CHANNEL_CHAT_LOCK',
-        channelId: channel.id,
-        isLocked: nextLock,
-      },
-    });
   };
 
   const handleMeetNowInChannel = async () => {
@@ -511,7 +939,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     }
 
     if (!realMeetingId) {
-      alert('Không thể khởi tạo cuộc họp trên hệ thống máy chủ.');
+      showTeamsToast('error', 'Không thể khởi tạo cuộc họp trên hệ thống máy chủ.');
       return;
     }
 
@@ -539,6 +967,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
         );
       }
 
+      onChannelActivity?.(team.id, channel.id);
       onStartMeeting?.(realMeetingId, meetingTitle);
     } catch {
       onStartMeeting?.(realMeetingId, meetingTitle);
@@ -568,9 +997,33 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     }
   };
 
+  const handleTabFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setProcessingTabFile(true);
+    setFileError(null);
+    try {
+      const att = await handleFileToAttachment(file);
+      setNewFileName(att.name);
+      setNewFileUrl(att.url);
+      setNewFileSizeBytes(att.size);
+      setNewFileMimeType(att.type);
+    } catch (err: any) {
+      setFileError(err.message || 'Không thể đọc tệp từ máy tính.');
+      setNewFileUrl('');
+    } finally {
+      setProcessingTabFile(false);
+    }
+  };
+
   const handleAddFile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newFileName.trim() || !newFileUrl.trim()) return;
+    if (!newFileName.trim() || !newFileUrl.trim()) {
+      setFileError('Vui lòng chọn tệp từ máy tính hoặc nhập đường dẫn URL hợp lệ.');
+      return;
+    }
 
     setSubmittingFile(true);
     setFileError(null);
@@ -579,13 +1032,25 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
         name: newFileName.trim(),
         url: newFileUrl.trim(),
         folder: newFileFolder.trim() || 'Tài Liệu Chung',
+        sizeBytes: newFileSizeBytes,
+        mimeType: newFileMimeType,
       });
       await reloadFiles();
       setNewFileName('');
       setNewFileUrl('');
+      setNewFileSizeBytes(undefined);
+      setNewFileMimeType(undefined);
       setShowAddFileModal(false);
+      onChannelActivity?.(team.id, channel.id);
+      showTeamsToast('success', 'Đã lưu tài liệu vào kênh thành công!');
     } catch (err: any) {
-      setFileError(err.response?.data?.message || err.message || 'Không thể lưu tài liệu.');
+      if (err.response?.status === 413) {
+        setFileError(
+          'Tệp vượt quá giới hạn 100KB của máy chủ. Vui lòng chọn tệp <= 58KB hoặc chuyển sang tab Dán liên kết.'
+        );
+      } else {
+        setFileError(err.response?.data?.message || err.message || 'Không thể lưu tài liệu.');
+      }
     } finally {
       setSubmittingFile(false);
     }
@@ -630,6 +1095,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       setNewTaskTitle('');
       setNewTaskDesc('');
       setShowAddTaskModal(false);
+      onChannelActivity?.(team.id, channel.id);
     } catch (err: any) {
       setTaskError(err.response?.data?.message || err.message || 'Không thể tạo công việc.');
     } finally {
@@ -644,7 +1110,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
         prev.map((t) => (t.id === taskId ? { ...t, status: nextStatus } : t))
       );
     } catch (err: any) {
-      alert(err.response?.data?.message || err.message || 'Không thể cập nhật trạng thái.');
+      showTeamsToast('error', err.response?.data?.message || err.message || 'Không thể cập nhật trạng thái.');
     }
   };
 
@@ -654,7 +1120,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       await teamsService.deleteTask(taskId);
       setTasks((prev) => prev.filter((t) => t.id !== taskId));
     } catch (err: any) {
-      alert(err.response?.data?.message || err.message || 'Không thể xóa công việc.');
+      showTeamsToast('error', err.response?.data?.message || err.message || 'Không thể xóa công việc.');
     }
   };
 
@@ -670,203 +1136,226 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       {/* ============================================================ */}
       {/* 1. CHANNEL HEADER & TABS BAR */}
       {/* ============================================================ */}
-      <div className="border-b border-gray-200 px-6 pt-3.5 pb-0 shrink-0 bg-white shadow-2xs">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-100 text-[#464775] font-bold shrink-0">
-              {channel.type === 'PRIVATE' ? (
-                <Lock className="h-4 w-4" />
-              ) : isAnnouncementOnly ? (
-                <span className="text-sm">📢</span>
-              ) : (
-                <Hash className="h-4 w-4" />
+      <div className="px-6 py-3 bg-white border-b border-slate-200/80 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-indigo-50 text-[#5B5FC7] flex items-center justify-center shrink-0">
+            {channel.type === 'PRIVATE' ? (
+              <Lock className="h-4 w-4" />
+            ) : isAnnouncementOnly ? (
+              <span className="text-base">📢</span>
+            ) : (
+              <Hash className="h-4 w-4" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h2 className="text-[15px] font-bold text-slate-900 truncate">
+                {channel.displayName || channel.name}
+              </h2>
+              {isAnnouncementOnly && (
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
+                  Kênh Thông Báo
+                </span>
+              )}
+              {channel.type === 'PRIVATE' && (
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                  Riêng Tư
+                </span>
               )}
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-bold text-gray-900 truncate">
-                  {channel.displayName || channel.name}
-                </h2>
-                {isAnnouncementOnly && (
-                  <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">
-                    Kênh Thông Báo
-                  </span>
-                )}
-                {channel.type === 'PRIVATE' && (
-                  <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-600">
-                    Riêng Tư
-                  </span>
-                )}
-                {isChannelChatLocked && (
-                  <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800 flex items-center gap-1">
-                    <Lock className="h-2.5 w-2.5" /> Đã Khóa Chat
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-gray-500 truncate">
-                {channel.description || team.name}
-              </p>
-            </div>
-          </div>
-
-          {/* Quick Meet & Channel Chat Lock Buttons */}
-          <div className="flex items-center gap-2">
-            {isTeacherOrAdmin && (
-              <button
-                onClick={handleToggleChannelChatLock}
-                className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition shadow-xs cursor-pointer shrink-0 ${
-                  isChannelChatLocked
-                    ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                    : 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
-                }`}
-                title={
-                  isChannelChatLocked
-                    ? 'Mở lại quyền thảo luận cho sinh viên'
-                    : 'Tạm thời cấm sinh viên chat trong kênh'
-                }
-              >
-                <Lock className="h-3.5 w-3.5" />
-                <span>{isChannelChatLocked ? 'Mở lại chat' : 'Cấm chat'}</span>
-              </button>
-            )}
-
-            {isTeacherOrAdmin && (
-              <button
-                onClick={handleMeetNowInChannel}
-                className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 transition shadow-xs cursor-pointer shrink-0"
-              >
-                <Video className="h-4 w-4" />
-                <span>Họp Trong Kênh</span>
-              </button>
-            )}
+            <p className="text-xs text-slate-500 truncate mt-0.5">
+              {channel.description || team.name}
+            </p>
           </div>
         </div>
 
-        {/* Navigation Tabs */}
-        <div className="flex items-center gap-6 mt-3 text-xs font-medium border-t border-gray-100 pt-1">
+        <div className="flex items-center gap-2.5 shrink-0">
+          {/* Nút Thành viên lớp học (hiển thị cho tất cả role) */}
           <button
-            onClick={() => setActiveTab('posts')}
-            className={`flex items-center gap-1.5 py-2.5 border-b-2 transition cursor-pointer ${
-              activeTab === 'posts'
-                ? 'border-[#464775] text-[#464775] font-bold'
-                : 'border-transparent text-gray-500 hover:text-gray-800'
+            onClick={() => setShowMembersPanel((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
+              showMembersPanel
+                ? 'border-[#5B5FC7] bg-indigo-50 text-[#5B5FC7]'
+                : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
             }`}
+            title="Xem danh sách thành viên lớp"
           >
-            <span>Bài Đăng Thảo Luận</span>
-            <span className="rounded-full bg-gray-100 px-1.5 py-0.2 text-[10px] font-bold text-gray-600">
-              {messages.length}
-            </span>
+            <Users className="w-3.5 h-3.5 text-[#5B5FC7]" />
+            <span>Thành viên ({sortedMembers.length})</span>
           </button>
 
-          <button
-            onClick={() => setActiveTab('files')}
-            className={`flex items-center gap-1.5 py-2.5 border-b-2 transition cursor-pointer ${
-              activeTab === 'files'
-                ? 'border-[#464775] text-[#464775] font-bold'
-                : 'border-transparent text-gray-500 hover:text-gray-800'
-            }`}
-          >
-            <FileText className="h-3.5 w-3.5" />
-            <span>Tệp Tài Liệu</span>
-            <span className="rounded-full bg-gray-100 px-1.5 py-0.2 text-[10px] font-bold text-gray-600">
-              {files.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('tasks')}
-            className={`flex items-center gap-1.5 py-2.5 border-b-2 transition cursor-pointer ${
-              activeTab === 'tasks'
-                ? 'border-[#464775] text-[#464775] font-bold'
-                : 'border-transparent text-gray-500 hover:text-gray-800'
-            }`}
-          >
-            <CheckSquare className="h-3.5 w-3.5" />
-            <span>Công Việc Kanban</span>
-            <span className="rounded-full bg-gray-100 px-1.5 py-0.2 text-[10px] font-bold text-gray-600">
-              {tasks.length}
-            </span>
-          </button>
+          {/* Quick Meet in Channel button */}
+          {isTeacherOrAdmin && (
+            <button
+              onClick={handleMeetNowInChannel}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3.5 py-2 shadow-xs transition cursor-pointer"
+            >
+              <Video className="h-4 w-4" />
+              <span>Họp Trong Kênh</span>
+            </button>
+          )}
         </div>
       </div>
 
+      {/* Navigation Sub-Tabs */}
+      <div className="px-6 bg-white border-b border-slate-200/80 flex items-center gap-6 shrink-0">
+        <button
+          onClick={() => setActiveTab('posts')}
+          className={`cursor-pointer flex items-center gap-1.5 ${
+            activeTab === 'posts'
+              ? 'py-2.5 text-[13px] font-semibold text-[#5B5FC7] border-b-2 border-[#5B5FC7]'
+              : 'py-2.5 text-[13px] font-medium text-slate-500 hover:text-slate-800 border-b-2 border-transparent transition'
+          }`}
+        >
+          <span>Bài Đăng Thảo Luận</span>
+          <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-600 font-semibold">
+            {visibleMessages.length}
+          </span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('files')}
+          className={`cursor-pointer flex items-center gap-1.5 ${
+            activeTab === 'files'
+              ? 'py-2.5 text-[13px] font-semibold text-[#5B5FC7] border-b-2 border-[#5B5FC7]'
+              : 'py-2.5 text-[13px] font-medium text-slate-500 hover:text-slate-800 border-b-2 border-transparent transition'
+          }`}
+        >
+          <FileText className="h-3.5 w-3.5" />
+          <span>Tệp Tài Liệu</span>
+          <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-600 font-semibold">
+            {files.length}
+          </span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('tasks')}
+          className={`cursor-pointer flex items-center gap-1.5 ${
+            activeTab === 'tasks'
+              ? 'py-2.5 text-[13px] font-semibold text-[#5B5FC7] border-b-2 border-[#5B5FC7]'
+              : 'py-2.5 text-[13px] font-medium text-slate-500 hover:text-slate-800 border-b-2 border-transparent transition'
+          }`}
+        >
+          <CheckSquare className="h-3.5 w-3.5" />
+          <span>Công Việc Kanban</span>
+          <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-600 font-semibold">
+            {tasks.length}
+          </span>
+        </button>
+      </div>
+
+      {/* Main Content + Right Members Drawer */}
+      <div className="flex-1 flex overflow-hidden">
+        <div className="flex-1 flex flex-col overflow-hidden min-w-0">
       {/* ============================================================ */}
       {/* 2. TAB: POSTS & DISCUSSION */}
       {/* ============================================================ */}
       {activeTab === 'posts' && (
-        <div className="flex-1 flex flex-col overflow-hidden bg-gray-50/40">
+        <div className="flex-1 flex flex-col overflow-hidden bg-[#F5F5F7]">
           {/* Messages list */}
-          <div className="flex-1 overflow-y-auto p-6 space-y-4">
-            {loadingMessages && messages.length === 0 ? (
-              <div className="flex flex-col items-center justify-center p-12 text-center text-gray-400 text-xs space-y-2">
-                <RefreshCw className="h-6 w-6 animate-spin text-[#464775]" />
+          <div className="flex-1 overflow-y-auto bg-[#F5F5F7] px-6 py-4 space-y-2.5">
+            {loadingMessages && visibleMessages.length === 0 ? (
+              <div className="flex flex-col items-center justify-center p-12 text-center text-slate-400 text-xs space-y-2">
+                <RefreshCw className="h-6 w-6 animate-spin text-[#5B5FC7]" />
                 <p>Đang tải tin nhắn thảo luận...</p>
               </div>
-            ) : messages.length === 0 ? (
-              <div className="flex flex-col items-center justify-center p-12 text-center text-gray-400 text-xs space-y-2">
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white border border-gray-200 text-gray-300">
+            ) : visibleMessages.length === 0 ? (
+              <div className="flex flex-col items-center justify-center p-12 text-center text-slate-400 text-xs space-y-2">
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white border border-slate-200 text-slate-300">
                   <Hash className="h-6 w-6" />
                 </div>
-                <p className="font-semibold text-gray-700">Chưa có bài đăng nào trong kênh này</p>
-                <p className="text-[11px] text-gray-400 max-w-sm">
+                <p className="font-semibold text-slate-700">Chưa có bài đăng nào trong kênh này</p>
+                <p className="text-[11px] text-slate-400 max-w-sm">
                   {isAnnouncementOnly && !isTeacherOrAdmin
                     ? 'Kênh này chỉ dành cho Giảng viên đăng thông báo chính thức.'
                     : 'Hãy bắt đầu cuộc thảo luận đầu tiên để kết nối với lớp học!'}
                 </p>
               </div>
             ) : (
-              messages.map((msg) => (
+              visibleMessages.map((msg) => (
                 <div
                   key={msg.id}
-                  className="rounded-2xl border border-gray-200/90 bg-white p-4 shadow-2xs hover:shadow-xs transition space-y-2.5 group"
+                  className="group relative bg-white rounded-xl border border-slate-200/75 px-4 py-3 hover:border-slate-300/90 hover:shadow-xs transition"
                 >
+                  {/* Floating Action Bar (CHỈ HIỆN KHI HOVER) */}
+                  <div className="hidden group-hover:flex items-center gap-0.5 absolute -top-3.5 right-3 bg-white border border-slate-200 rounded-lg shadow-md px-1.5 py-1 z-10">
+                    {['👍', '❤️', '😂', '😮', '🎉'].map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => handleReaction(msg.id, emoji)}
+                        className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-slate-100 text-sm transition cursor-pointer"
+                        title={`Thả cảm xúc ${emoji}`}
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                    <div className="w-px h-4 bg-slate-200 mx-1" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReplyingTo(msg);
+                        setTimeout(() => {
+                          messageInputRef.current?.focus();
+                        }, 0);
+                      }}
+                      className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-slate-100 text-slate-600 hover:text-[#5B5FC7] transition cursor-pointer"
+                      title="Trả lời tin nhắn"
+                    >
+                      <Reply className="w-3.5 h-3.5" />
+                    </button>
+                    {isTeacherOrAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePin(msg)}
+                        className={`w-7 h-7 flex items-center justify-center rounded-md hover:bg-slate-100 transition cursor-pointer ${
+                          msg.isPinned ? 'text-amber-600' : 'text-slate-600 hover:text-amber-600'
+                        }`}
+                        title={msg.isPinned ? 'Bỏ ghim tin nhắn' : 'Ghim tin nhắn'}
+                      >
+                        <Pin className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
                   {/* Header of message */}
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-violet-100 text-[#464775] font-bold text-xs shrink-0">
-                        {getInitial(msg.senderName)}
+                      <div
+                        className={`w-8 h-8 rounded-full font-bold text-xs flex items-center justify-center shrink-0 ${getAvatarTone(
+                          msg.senderName
+                        )}`}
+                      >
+                        {getUserInitials(msg.senderName)}
                       </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-gray-900">
-                            {msg.senderName}
+                      <div className="flex items-center flex-wrap">
+                        <span className="text-[13px] font-semibold text-slate-900">
+                          {msg.senderName}
+                        </span>
+                        {msg.senderRole && (
+                          <span
+                            className={`rounded px-1.5 py-0.2 text-[9px] font-bold ml-1.5 ${
+                              msg.senderRole === 'TEACHER'
+                                ? 'bg-amber-100 text-amber-800'
+                                : msg.senderRole === 'ADMIN'
+                                ? 'bg-purple-100 text-purple-800'
+                                : 'bg-indigo-50 text-indigo-700'
+                            }`}
+                          >
+                            {msg.senderRole}
                           </span>
-                          {msg.senderRole && (
-                            <span
-                              className={`rounded px-1.5 py-0.2 text-[9px] font-bold ${
-                                msg.senderRole === 'TEACHER'
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : msg.senderRole === 'ADMIN'
-                                  ? 'bg-purple-100 text-purple-800'
-                                  : 'bg-indigo-50 text-indigo-700'
-                              }`}
-                            >
-                              {msg.senderRole}
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-[10px] text-gray-400">
+                        )}
+                        <span className="text-[11px] text-slate-400 ml-2">
                           {new Date(msg.createdAt).toLocaleString('vi-VN')}
                         </span>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
-                      {msg.isPinned && (
-                        <span className="flex items-center gap-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 text-[10px] font-bold">
-                          <Pin className="h-3 w-3" /> Đã ghim
-                        </span>
-                      )}
-                      {isTeacherOrAdmin && (
-                        <button
-                          onClick={() => handleTogglePin(msg)}
-                          className="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-amber-600 transition p-1 cursor-pointer"
-                          title={msg.isPinned ? 'Bỏ ghim bài viết' : 'Ghim bài viết này'}
-                        >
-                          <Pin className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
+                    {msg.isPinned && (
+                      <span className="flex items-center gap-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 text-[10px] font-bold">
+                        <Pin className="h-3 w-3" /> Đã ghim
+                      </span>
+                    )}
                   </div>
 
                   {/* Quoted reply */}
@@ -890,27 +1379,38 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                         : null);
 
                     return (
-                      <div className="border-l-4 border-[#6264A7] bg-gray-100/80 px-3 py-1.5 rounded-r-lg text-[11px] text-gray-600 truncate">
-                        {quotedSender && quotedText ? (
-                          <>
-                            <span className="font-bold text-[#6264A7]">{quotedSender}: </span>
-                            <span className="text-gray-600">{quotedText}</span>
-                          </>
-                        ) : (
-                          <span className="italic text-gray-500">Tin nhắn gốc</span>
+                      <div className="ml-10 mt-1.5 border-l-4 border-[#6264A7] bg-slate-100/80 px-3 py-1.5 rounded-r-lg text-[11px] text-slate-600 flex items-center gap-2 truncate">
+                        {quotedSender && (
+                          <span
+                            className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[8px] font-bold ${getAvatarTone(
+                              quotedSender
+                            )}`}
+                          >
+                            {getUserInitials(quotedSender)}
+                          </span>
                         )}
+                        <div className="truncate">
+                          {quotedSender && quotedText ? (
+                            <>
+                              <span className="font-bold text-[#6264A7]">{quotedSender}: </span>
+                              <span className="text-slate-600">{quotedText}</span>
+                            </>
+                          ) : (
+                            <span className="italic text-slate-500">Tin nhắn gốc</span>
+                          )}
+                        </div>
                       </div>
                     );
                   })()}
 
                   {/* Content */}
-                  <p className="text-xs text-gray-800 leading-relaxed whitespace-pre-wrap">
+                  <p className="text-[13.5px] text-slate-700 leading-relaxed mt-1 pl-10 whitespace-pre-wrap">
                     {msg.content}
                   </p>
 
                   {/* Code snippet block */}
                   {msg.codeSnippet && (
-                    <div className="relative rounded-xl bg-gray-900 text-gray-100 p-3.5 font-mono text-xs overflow-x-auto shadow-inner">
+                    <div className="ml-10 mt-2 relative rounded-xl bg-gray-900 text-gray-100 p-3.5 font-mono text-xs overflow-x-auto shadow-inner">
                       <div className="flex items-center justify-between pb-2 mb-2 border-b border-gray-800 text-[10px] text-violet-400 uppercase font-bold">
                         <span>{msg.codeSnippet.language}</span>
                         <button
@@ -935,121 +1435,213 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                   )}
 
                   {/* Attachments / Meeting Card */}
-                  {msg.attachments?.map((att: MessageAttachment, idx: number) => (
-                    <div key={idx} className="mt-2">
-                      {att.type === 'MEETING_CARD' ? (
-                        <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-emerald-950 flex items-center justify-between gap-3 shadow-2xs">
-                          <div>
-                            <p className="font-bold text-xs flex items-center gap-1.5 text-emerald-900">
-                              <Video className="h-4 w-4 text-emerald-600" />
-                              {att.name}
-                            </p>
-                            <p className="text-[10px] text-emerald-700 mt-0.5">
-                              Cuộc họp trực tuyến trong kênh
-                            </p>
-                          </div>
-                          <button
-                            onClick={async () => {
-                              const code = (att.url || '').replace(/^https?:\/\/.*\/room\//, '').trim();
-                              try {
-                                const endedList: string[] = JSON.parse(
-                                  localStorage.getItem('preskool_ended_meetings') || '[]'
-                                );
-                                if (code && endedList.includes(code)) {
-                                  alert('Cuộc họp này đã kết thúc. Bạn không thể tham gia lại.');
-                                  return;
-                                }
-                              } catch {}
+                  {msg.attachments?.map((att: MessageAttachment, idx: number) => {
+                    const code = (att.url || '').replace(/^https?:\/\/.*\/room\//, '').split('?')[0].trim();
+                    const isMeetingEnded = meetingStatusMap[code] === 'ENDED';
 
-                              const UUID_REGEX =
-                                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-                              if (code && UUID_REGEX.test(code)) {
-                                try {
-                                  const detailRes = await teamsService.getMeetingDetail(code);
-                                  const meetingData = detailRes.data?.data;
-                                  if (meetingData?.status === 'ENDED') {
+                    return (
+                      <div key={idx} className="pl-10 mt-2">
+                        {att.type === 'MEETING_CARD' ? (
+                          isMeetingEnded ? (
+                            <div className="rounded-xl bg-slate-100 border border-slate-200 p-3.5 text-slate-600 flex items-center justify-between gap-3">
+                              <div>
+                                <p className="font-semibold text-xs flex items-center gap-1.5 text-slate-600">
+                                  <Video className="h-4 w-4 text-slate-400" />
+                                  {att.name}
+                                </p>
+                                <p className="text-[11px] text-slate-400 mt-0.5">
+                                  Phiên họp trực tuyến này đã đóng và không thể tham gia lại
+                                </p>
+                              </div>
+                              <span className="rounded-lg bg-slate-200 px-3.5 py-1.5 text-xs font-semibold text-slate-500 cursor-not-allowed shrink-0">
+                                Đã Kết Thúc
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="rounded-xl bg-emerald-50/90 border border-emerald-200 p-3.5 text-emerald-950 flex items-center justify-between gap-3 shadow-2xs">
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <p className="font-bold text-xs flex items-center gap-1.5 text-emerald-900">
+                                    <Video className="h-4 w-4 text-emerald-600" />
+                                    {att.name}
+                                  </p>
+                                  <span className="rounded-full bg-emerald-100 border border-emerald-300 text-emerald-800 text-[10px] font-bold px-2 py-0.5 flex items-center gap-1">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse"></span>
+                                    LIVE
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-emerald-700 mt-0.5">
+                                  Cuộc họp trực tuyến đang diễn ra trong kênh
+                                </p>
+                              </div>
+                              <button
+                                onClick={async () => {
+                                  try {
+                                    const endedList: string[] = JSON.parse(
+                                      localStorage.getItem('preskool_ended_meetings') || '[]'
+                                    );
+                                    if (code && endedList.includes(code)) {
+                                      setMeetingStatusMap((prev) => ({ ...prev, [code]: 'ENDED' }));
+                                      showTeamsToast('warning', 'Cuộc họp này đã kết thúc. Bạn không thể tham gia lại.');
+                                      return;
+                                    }
+                                  } catch {}
+
+                                  const UUID_REGEX =
+                                    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+                                  if (code && UUID_REGEX.test(code)) {
                                     try {
-                                      const endedList: string[] = JSON.parse(
-                                        localStorage.getItem('preskool_ended_meetings') || '[]'
-                                      );
-                                      if (!endedList.includes(code)) {
-                                        endedList.push(code);
-                                        localStorage.setItem(
-                                          'preskool_ended_meetings',
-                                          JSON.stringify(endedList)
-                                        );
+                                      const detailRes = await teamsService.getMeetingDetail(code);
+                                      const meetingData = detailRes.data?.data;
+                                      if (meetingData?.status === 'ENDED') {
+                                        setMeetingStatusMap((prev) => ({ ...prev, [code]: 'ENDED' }));
+                                        try {
+                                          const endedList: string[] = JSON.parse(
+                                            localStorage.getItem('preskool_ended_meetings') || '[]'
+                                          );
+                                          if (!endedList.includes(code)) {
+                                            endedList.push(code);
+                                            localStorage.setItem(
+                                              'preskool_ended_meetings',
+                                              JSON.stringify(endedList)
+                                            );
+                                          }
+                                        } catch {}
+                                        showTeamsToast('warning', 'Cuộc họp này đã kết thúc. Bạn không thể tham gia lại.');
+                                        return;
                                       }
-                                    } catch {}
-                                    alert('Cuộc họp này đã kết thúc. Bạn không thể tham gia lại.');
-                                    return;
+                                    } catch (err: any) {
+                                      console.warn('Lỗi kiểm tra trạng thái cuộc họp:', err);
+                                    }
                                   }
-                                } catch (err: any) {
-                                  console.warn('Lỗi kiểm tra trạng thái cuộc họp:', err);
-                                }
-                              }
 
-                              onStartMeeting?.(code, att.name);
-                            }}
-                            className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white transition cursor-pointer shrink-0"
+                                  onStartMeeting?.(code, att.name);
+                                }}
+                                className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white transition cursor-pointer shrink-0 shadow-xs"
+                              >
+                                Tham Gia Phòng Họp
+                              </button>
+                            </div>
+                          )
+                        ) : (
+                          (() => {
+                            const meta = getFileTypeMeta(att.name, att.type, att.url);
+                            const isDataUrl = Boolean(att.url && att.url.startsWith('data:'));
+
+                            if (meta.kind === 'IMAGE' && att.url) {
+                              return (
+                                <div className="inline-block max-w-xs sm:max-w-sm rounded-xl border border-slate-200 bg-slate-50/70 p-2 space-y-1.5 shadow-2xs">
+                                  <img
+                                    src={att.url}
+                                    alt={att.name}
+                                    onClick={() =>
+                                      setPreviewImageModal({ name: att.name, url: att.url })
+                                    }
+                                    className="max-h-56 w-auto rounded-lg object-contain cursor-zoom-in mx-auto bg-white"
+                                  />
+                                  <div className="flex items-center justify-between gap-2 px-1 text-[11px]">
+                                    <span className="font-medium text-slate-700 truncate">
+                                      {att.name}
+                                      {att.size ? ` (${formatFileSize(att.size)})` : ''}
+                                    </span>
+                                    <a
+                                      href={att.url}
+                                      download={att.name || 'image.jpg'}
+                                      target={isDataUrl ? undefined : '_blank'}
+                                      rel={isDataUrl ? undefined : 'noreferrer'}
+                                      className="inline-flex items-center gap-1 font-semibold text-[#5B5FC7] hover:underline shrink-0"
+                                    >
+                                      <Download className="h-3.5 w-3.5" />
+                                      <span>Tải về</span>
+                                    </a>
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            return (
+                              <div className="max-w-md rounded-xl border border-slate-200 bg-slate-50/80 hover:bg-slate-100/70 px-3.5 py-2.5 flex items-center justify-between gap-3 transition shadow-2xs">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div
+                                    className={`h-9 w-9 rounded-lg border flex flex-col items-center justify-center shrink-0 font-bold text-[10px] ${meta.badgeClass}`}
+                                  >
+                                    {meta.kind === 'EXCEL' ? (
+                                      <FileSpreadsheet className="h-4 w-4" />
+                                    ) : (
+                                      <FileText className="h-4 w-4" />
+                                    )}
+                                    <span className="text-[8px] leading-none mt-0.5">
+                                      {meta.label}
+                                    </span>
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-semibold text-slate-800 truncate">
+                                      {att.name}
+                                    </p>
+                                    <div className="flex items-center gap-1.5 text-[10px] text-slate-500 mt-0.5">
+                                      <span
+                                        className={`rounded px-1.5 py-0.1 border font-bold text-[9px] ${meta.badgeClass}`}
+                                      >
+                                        {meta.label}
+                                      </span>
+                                      {att.size ? (
+                                        <span>• {formatFileSize(att.size)}</span>
+                                      ) : (
+                                        <span>• {isDataUrl ? 'Tệp đính kèm' : 'Liên kết ngoài'}</span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <a
+                                  href={att.url}
+                                  download={isDataUrl ? att.name : undefined}
+                                  target={isDataUrl ? undefined : '_blank'}
+                                  rel={isDataUrl ? undefined : 'noreferrer'}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#5B5FC7] px-3 py-1.5 text-xs font-semibold text-[#5B5FC7] hover:bg-indigo-50 transition shrink-0 shadow-2xs"
+                                >
+                                  {isDataUrl ? (
+                                    <>
+                                      <Download className="h-3.5 w-3.5" />
+                                      <span>Tải xuống</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <ExternalLink className="h-3.5 w-3.5" />
+                                      <span>Mở tệp</span>
+                                    </>
+                                  )}
+                                </a>
+                              </div>
+                            );
+                          })()
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {/* Reaction Pills (CHỈ RENDER KHI CÓ REACTION count > 0) */}
+                  {msg.reactions && msg.reactions.filter((r) => r.count > 0).length > 0 && (
+                    <div className="pl-10 mt-2 flex flex-wrap gap-1.5">
+                      {msg.reactions
+                        .filter((r) => r.count > 0)
+                        .map((r, i) => (
+                          <button
+                            key={i}
+                            type="button"
+                            onClick={() => handleReaction(msg.id, r.reaction)}
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium border transition cursor-pointer ${
+                              r.hasReacted
+                                ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
+                                : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                            }`}
                           >
-                            Tham Gia Phòng Họp
+                            <span>{r.reaction}</span>
+                            <span>{r.count}</span>
                           </button>
-                        </div>
-                      ) : (
-                        <a
-                          href={att.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-violet-700 hover:bg-violet-50 transition font-medium"
-                        >
-                          <ExternalLink className="h-4 w-4 shrink-0" />
-                          <span>{att.name}</span>
-                        </a>
-                      )}
+                        ))}
                     </div>
-                  ))}
-
-                  {/* Reactions & Reply button bar */}
-                  <div className="flex items-center justify-between pt-2 border-t border-gray-100 text-xs">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {['👍', '❤️', '😂', '😮', '🎉'].map((emoji) => (
-                        <button
-                          key={emoji}
-                          onClick={() => handleReaction(msg.id, emoji)}
-                          className="rounded-full bg-gray-50 hover:bg-gray-100 px-2 py-0.5 text-xs cursor-pointer transition hover:scale-110"
-                        >
-                          {emoji}
-                        </button>
-                      ))}
-
-                      {msg.reactions?.map((r, i: number) => (
-                        <span
-                          key={i}
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold transition cursor-pointer ${
-                            r.hasReacted
-                              ? 'bg-violet-100 text-violet-800 border border-violet-200'
-                              : 'bg-gray-100 text-gray-700'
-                          }`}
-                          onClick={() => handleReaction(msg.id, r.reaction)}
-                        >
-                          {r.reaction} {r.count}
-                        </span>
-                      ))}
-                    </div>
-
-                    <button
-                      onClick={() => {
-                        setReplyingTo(msg);
-                        setTimeout(() => {
-                          messageInputRef.current?.focus();
-                        }, 0);
-                      }}
-                      className="flex items-center gap-1 text-[11px] font-semibold text-[#464775] hover:underline cursor-pointer"
-                    >
-                      <Reply className="h-3.5 w-3.5" />
-                      <span>Trả Lời</span>
-                    </button>
-                  </div>
+                  )}
                 </div>
               ))
             )}
@@ -1058,27 +1650,34 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
 
           {/* Typing indicator */}
           {Object.keys(typingUsers).length > 0 && (
-            <div className="px-6 py-1 text-[11px] text-gray-500 italic bg-white/70 border-t border-gray-100">
+            <div className="px-6 py-1 text-[11px] text-slate-500 italic bg-white/70 border-t border-slate-100">
               {Object.values(typingUsers).join(', ')} đang nhập tin nhắn...
             </div>
           )}
 
           {/* Replying quote banner */}
           {replyingTo && (
-            <div className="bg-violet-50/90 px-6 py-2 border-t border-violet-200 flex items-center justify-between gap-3 text-xs text-violet-950">
+            <div className="bg-indigo-50/90 px-6 py-2 border-t border-indigo-200 flex items-center justify-between gap-3 text-xs text-indigo-950">
               <div className="flex items-center gap-1.5 min-w-0 flex-1 truncate border-l-3 border-[#6264A7] pl-2.5">
                 <Reply className="h-3.5 w-3.5 text-[#6264A7] shrink-0" />
+                <span
+                  className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[9px] font-bold ${getAvatarTone(
+                    getSenderName(replyingTo)
+                  )}`}
+                >
+                  {getUserInitials(getSenderName(replyingTo))}
+                </span>
                 <span className="font-bold text-[#6264A7] shrink-0">
                   Đang trả lời {getSenderName(replyingTo)}:
                 </span>
-                <span className="text-gray-600 italic truncate">
+                <span className="text-slate-600 italic truncate">
                   {replyingTo.content || (replyingTo.codeSnippet ? '[Đoạn mã Code]' : 'Tin nhắn')}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setReplyingTo(null)}
-                className="text-gray-400 hover:text-gray-700 cursor-pointer shrink-0 p-0.5 rounded hover:bg-violet-100 transition"
+                className="text-slate-400 hover:text-slate-700 cursor-pointer shrink-0 p-0.5 rounded hover:bg-indigo-100 transition"
                 title="Hủy trả lời"
               >
                 <X className="h-4 w-4" />
@@ -1088,7 +1687,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
 
           {/* Code snippet panel */}
           {showCodeInput && (
-            <div className="border-t border-gray-200 bg-gray-900 p-4 text-white text-xs space-y-3">
+            <div className="border-t border-slate-200 bg-gray-900 p-4 text-white text-xs space-y-3">
               <div className="flex items-center justify-between">
                 <span className="font-bold text-violet-300 flex items-center gap-1.5">
                   <Code className="h-4 w-4" /> Chèn đoạn mã (Code Snippet)
@@ -1127,29 +1726,138 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
             </div>
           )}
 
-          {/* Bottom input form */}
-          <div className="border-t border-gray-200 bg-white p-4">
-            {isChannelChatLocked && !isTeacherOrAdmin ? (
-              <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-center text-xs text-rose-700 font-medium flex items-center justify-center gap-2">
-                <Lock className="h-4 w-4 text-rose-600 shrink-0" />
-                <span>
-                  🔒 Giảng viên đã tạm thời cấm chat trong kênh này. Vui lòng chờ Giảng viên mở lại chat.
+          {/* Link attachment quick panel */}
+          {showLinkAttachInput && (
+            <div className="border-t border-slate-200 bg-slate-50 px-6 py-3 text-xs space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-700 flex items-center gap-1.5">
+                  <Link2 className="h-3.5 w-3.5 text-[#5B5FC7]" />
+                  <span>Đính kèm liên kết tài liệu (Word, Excel, Google Drive, OneDrive...)</span>
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setShowLinkAttachInput(false)}
+                  className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-            ) : isAnnouncementOnly && !isTeacherOrAdmin && !replyingTo ? (
-              <div className="rounded-xl bg-gray-100 p-3 text-center text-xs text-gray-500 font-medium">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <input
+                  type="text"
+                  placeholder="Tên hiển thị (VD: Báo cáo nhóm 1.docx)"
+                  value={linkAttachName}
+                  onChange={(e) => setLinkAttachName(e.target.value)}
+                  className="sm:w-64 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-[#5B5FC7]"
+                />
+                <input
+                  type="url"
+                  placeholder="https://docs.google.com/... hoặc link tài liệu"
+                  value={linkAttachUrl}
+                  onChange={(e) => setLinkAttachUrl(e.target.value)}
+                  className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-[#5B5FC7]"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddLinkAttachmentToChat}
+                  className="rounded-lg bg-[#5B5FC7] hover:bg-[#464775] text-white font-semibold px-3.5 py-1.5 transition cursor-pointer shrink-0"
+                >
+                  Đính kèm
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Pending attachments preview bar */}
+          {pendingAttachments.length > 0 && (
+            <div className="border-t border-indigo-100 bg-indigo-50/60 px-6 py-2.5 flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold text-[#464775] mr-1">
+                Tệp đính kèm ({pendingAttachments.length}):
+              </span>
+              {pendingAttachments.map((att, index) => {
+                const meta = getFileTypeMeta(att.name, att.type, att.url);
+                return (
+                  <div
+                    key={index}
+                    className="inline-flex items-center gap-2 rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-xs shadow-2xs"
+                  >
+                    <span
+                      className={`rounded px-1.5 py-0.2 border text-[9px] font-bold ${meta.badgeClass}`}
+                    >
+                      {meta.label}
+                    </span>
+                    <span className="font-medium text-slate-700 truncate max-w-[180px]">
+                      {att.name}
+                    </span>
+                    {att.size && (
+                      <span className="text-[10px] text-slate-400">
+                        ({formatFileSize(att.size)})
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingAttachments((prev) => prev.filter((_, idx) => idx !== index))
+                      }
+                      className="text-slate-400 hover:text-rose-600 transition cursor-pointer"
+                      title="Gỡ tệp này"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Bottom input form */}
+          <div className="border-t border-slate-200 bg-white p-4">
+            {isAnnouncementOnly && !isTeacherOrAdmin && !replyingTo ? (
+              <div className="rounded-xl bg-slate-100 p-3 text-center text-xs text-slate-500 font-medium">
                 📢 Kênh này chỉ dành cho Giảng viên đăng thông báo. Bạn có thể bấm{' '}
-                <span className="font-bold text-[#464775]">"Trả Lời"</span> trên từng thông báo để trao đổi.
+                <span className="font-bold text-[#5B5FC7]">"Trả Lời"</span> trên từng thông báo để trao đổi.
               </div>
             ) : (
-              <form onSubmit={handleSendMessage} className="flex items-center gap-2">
+              <form onSubmit={handleSendMessage} className="flex items-center gap-1.5">
+                {/* Hidden File Input for Word, Excel, PDF, Images */}
+                <input
+                  ref={chatFileInputRef}
+                  type="file"
+                  accept=".doc,.docx,.xls,.xlsx,.csv,.pdf,.txt,.png,.jpg,.jpeg,.webp"
+                  className="hidden"
+                  onChange={handleChatFileSelect}
+                />
+
+                <button
+                  type="button"
+                  disabled={processingChatFile}
+                  onClick={() => chatFileInputRef.current?.click()}
+                  className="rounded-xl p-2.5 text-slate-400 hover:bg-slate-100 hover:text-[#5B5FC7] transition cursor-pointer disabled:opacity-40"
+                  title="Đính kèm tệp Word, Excel, PDF, Ảnh từ máy tính (<= 58KB)"
+                >
+                  <Paperclip className="h-4 w-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowLinkAttachInput((prev) => !prev)}
+                  className={`rounded-xl p-2.5 transition cursor-pointer ${
+                    showLinkAttachInput
+                      ? 'bg-indigo-50 text-[#5B5FC7]'
+                      : 'text-slate-400 hover:bg-slate-100 hover:text-[#5B5FC7]'
+                  }`}
+                  title="Đính kèm liên kết tài liệu (Google Drive, OneDrive...)"
+                >
+                  <Link2 className="h-4 w-4" />
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setShowCodeInput((prev) => !prev)}
                   className={`rounded-xl p-2.5 transition cursor-pointer ${
                     showCodeInput
-                      ? 'bg-violet-100 text-[#464775]'
-                      : 'text-gray-400 hover:bg-gray-100 hover:text-gray-600'
+                      ? 'bg-indigo-50 text-[#5B5FC7]'
+                      : 'text-slate-400 hover:bg-slate-100 hover:text-slate-600'
                   }`}
                   title="Chèn đoạn mã code"
                 >
@@ -1162,17 +1870,25 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                   placeholder={
                     replyingTo
                       ? `Trả lời ${getSenderName(replyingTo)}...`
+                      : pendingAttachments.length > 0
+                      ? 'Nhập lời nhắn kèm theo tệp (hoặc bấm Gửi ngay)...'
                       : `Đăng bài viết mới trong kênh #${channel.displayName || channel.name}...`
                   }
                   value={inputMessage}
                   onChange={handleInputChange}
-                  className="flex-1 rounded-xl border border-gray-200 bg-gray-50/70 px-4 py-2.5 text-xs text-gray-800 outline-none transition focus:border-[#464775] focus:bg-white"
+                  className="flex-1 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-800 outline-none transition focus:border-[#5B5FC7] focus:bg-white"
                 />
 
                 <button
                   type="submit"
-                  disabled={(!inputMessage.trim() && !codeBody.trim()) || sendingMessage}
-                  className="flex items-center gap-1.5 rounded-xl bg-[#464775] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#3b3c63] disabled:opacity-40 transition cursor-pointer shrink-0"
+                  disabled={
+                    (!inputMessage.trim() &&
+                      !codeBody.trim() &&
+                      pendingAttachments.length === 0) ||
+                    sendingMessage ||
+                    processingChatFile
+                  }
+                  className="flex items-center gap-1.5 rounded-xl bg-[#5B5FC7] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#464775] disabled:opacity-40 transition cursor-pointer shrink-0"
                 >
                   <Send className="h-3.5 w-3.5" />
                   <span>{sendingMessage ? 'Đang gửi...' : 'Gửi'}</span>
@@ -1187,97 +1903,212 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       {/* 3. TAB: FILES */}
       {/* ============================================================ */}
       {activeTab === 'files' && (
-        <div className="flex-1 overflow-y-auto p-6 space-y-4 bg-gray-50/40">
+        <div className="flex-1 overflow-y-auto p-6 space-y-4 bg-[#F5F5F7]">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-gray-800 flex items-center gap-2">
-              <Folder className="h-4 w-4 text-[#464775]" />
-              <span>Tài Liệu Của Kênh</span>
-            </h3>
+            <div>
+              <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                <Folder className="h-4 w-4 text-[#5B5FC7]" />
+                <span>Kho Tệp & Tài Liệu Kênh</span>
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Hỗ trợ tải trực tiếp tệp Word (.doc/.docx), Excel (.xls/.xlsx), PDF, Ảnh hoặc gắn liên kết tài liệu
+              </p>
+            </div>
             <button
               onClick={() => {
                 setFileError(null);
+                setNewFileName('');
+                setNewFileUrl('');
+                setNewFileSizeBytes(undefined);
+                setNewFileMimeType(undefined);
+                setFileModalMode('UPLOAD');
                 setShowAddFileModal(true);
               }}
-              className="flex items-center gap-1.5 rounded-xl bg-[#464775] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#3b3c63] transition shadow-xs cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#5B5FC7] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#464775] transition shadow-xs cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>+ Thêm Tài Liệu</span>
+              <span>Thêm Tài Liệu</span>
             </button>
           </div>
 
           {loadingFiles && files.length === 0 ? (
-            <div className="flex flex-col items-center justify-center p-12 text-center text-gray-400 text-xs space-y-2">
-              <RefreshCw className="h-6 w-6 animate-spin text-[#464775]" />
+            <div className="flex flex-col items-center justify-center p-12 text-center text-slate-400 text-xs space-y-2">
+              <RefreshCw className="h-6 w-6 animate-spin text-[#5B5FC7]" />
               <p>Đang tải danh sách tài liệu...</p>
             </div>
           ) : files.length === 0 ? (
-            <div className="flex flex-col items-center justify-center p-12 text-center text-gray-400 text-xs space-y-2 bg-white rounded-2xl border border-gray-200">
-              <FileText className="h-8 w-8 text-gray-300" />
-              <p className="font-semibold text-gray-700">Chưa có tài liệu nào trong kênh này</p>
-              <p className="text-[11px] text-gray-400">
-                Bấm "+ Thêm Tài Liệu" ở trên để chia sẻ tài liệu học tập cho lớp!
+            <div className="flex flex-col items-center justify-center p-12 text-center text-slate-400 text-xs space-y-2 bg-white rounded-2xl border border-slate-200">
+              <FileText className="h-8 w-8 text-slate-300" />
+              <p className="font-semibold text-slate-700">Chưa có tài liệu nào trong kênh này</p>
+              <p className="text-[11px] text-slate-400">
+                Bấm "Thêm Tài Liệu" ở trên để tải tệp Word, Excel, PDF hoặc chia sẻ link tài liệu cho lớp!
               </p>
             </div>
           ) : (
-            <div className="rounded-2xl border border-gray-200 bg-white overflow-hidden shadow-2xs">
+            <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
               <table className="w-full text-left text-xs">
-                <thead className="bg-gray-50 border-b border-gray-200 text-gray-500 font-semibold">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
                   <tr>
                     <th className="p-3.5">Tên Tài Liệu</th>
+                    <th className="p-3.5">Phân Loại</th>
                     <th className="p-3.5">Thư Mục</th>
-                    <th className="p-3.5">Ngày Tải Lên</th>
+                    <th className="p-3.5">Người Đăng / Ngày</th>
                     <th className="p-3.5 text-right">Thao Tác</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {files.map((file) => (
-                    <tr key={file.id} className="hover:bg-gray-50/70 transition">
-                      <td className="p-3.5 font-medium text-gray-800 flex items-center gap-2">
-                        <FileText className="h-4 w-4 text-[#464775] shrink-0" />
-                        <span className="truncate">{file.name}</span>
-                      </td>
-                      <td className="p-3.5 text-gray-500">
-                        <span className="rounded-md bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-600">
-                          {file.folder || 'Tài Liệu Chung'}
-                        </span>
-                      </td>
-                      <td className="p-3.5 text-gray-400">
-                        {file.uploadedAt || (file as any).createdAt
-                          ? new Date(file.uploadedAt || (file as any).createdAt).toLocaleDateString('vi-VN')
-                          : 'Hôm nay'}
-                      </td>
-                      <td className="p-3.5 text-right">
-                        <a
-                          href={file.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-lg bg-violet-50 px-2.5 py-1 text-[11px] font-semibold text-[#464775] hover:bg-violet-100 transition"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          <span>Mở</span>
-                        </a>
-                      </td>
-                    </tr>
-                  ))}
+                <tbody className="divide-y divide-slate-100">
+                  {files.map((file) => {
+                    const meta = getFileTypeMeta(file.name, file.mimeType, file.url);
+                    const isDataUrl = Boolean(file.url && file.url.startsWith('data:'));
+                    const sizeBytes = file.sizeBytes || file.size;
+                    const uploaderName =
+                      file.uploader?.profile?.fullName ||
+                      file.uploader?.email ||
+                      file.uploadedBy ||
+                      'Thành viên';
+                    const dateStr =
+                      file.createdAt || file.uploadedAt
+                        ? new Date(file.createdAt || file.uploadedAt).toLocaleDateString('vi-VN')
+                        : 'Hôm nay';
+
+                    return (
+                      <tr key={file.id} className="hover:bg-slate-50/80 transition">
+                        <td className="p-3.5 font-medium text-slate-800">
+                          <div className="flex items-center gap-2.5">
+                            <div
+                              className={`h-8 w-8 rounded-lg border flex items-center justify-center shrink-0 ${meta.badgeClass}`}
+                            >
+                              {meta.kind === 'EXCEL' ? (
+                                <FileSpreadsheet className="h-4 w-4" />
+                              ) : meta.kind === 'IMAGE' ? (
+                                <ImageIcon className="h-4 w-4" />
+                              ) : (
+                                <FileText className="h-4 w-4" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-800 truncate max-w-xs">
+                                {file.name}
+                              </p>
+                              {sizeBytes ? (
+                                <p className="text-[10px] text-slate-400">
+                                  {formatFileSize(sizeBytes)}
+                                </p>
+                              ) : null}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="p-3.5">
+                          <span
+                            className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-bold ${meta.badgeClass}`}
+                          >
+                            {meta.label}
+                          </span>
+                        </td>
+                        <td className="p-3.5 text-slate-500">
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                            {file.folder || 'Tài Liệu Chung'}
+                          </span>
+                        </td>
+                        <td className="p-3.5 text-slate-500">
+                          <p className="text-xs font-medium text-slate-700">{uploaderName}</p>
+                          <p className="text-[10px] text-slate-400">{dateStr}</p>
+                        </td>
+                        <td className="p-3.5 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            {meta.kind === 'IMAGE' && file.url && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewImageModal({ name: file.name, url: file.url })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 transition cursor-pointer"
+                              >
+                                <ImageIcon className="h-3 w-3" />
+                                <span>Xem</span>
+                              </button>
+                            )}
+                            <a
+                              href={file.url}
+                              download={isDataUrl ? file.name : undefined}
+                              target={isDataUrl ? undefined : '_blank'}
+                              rel={isDataUrl ? undefined : 'noreferrer'}
+                              className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-[#5B5FC7] hover:bg-indigo-100 transition"
+                            >
+                              {isDataUrl ? (
+                                <>
+                                  <Download className="h-3 w-3" />
+                                  <span>Tải xuống</span>
+                                </>
+                              ) : (
+                                <>
+                                  <ExternalLink className="h-3 w-3" />
+                                  <span>Mở / Tải về</span>
+                                </>
+                              )}
+                            </a>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           )}
 
-          {/* Modal: Thêm Tài Liệu */}
+          {/* Modal: Thêm Tài Liệu (2 chế độ: Tải tệp từ máy tính & Dán liên kết) */}
           {showAddFileModal && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
               <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
-                <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-                  <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2">
-                    <FileText className="h-4 w-4 text-[#464775]" />
-                    <span>Thêm Tài Liệu Mới</span>
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <FileText className="h-4 w-4 text-[#5B5FC7]" />
+                    <span>Thêm Tài Liệu Vào Kênh</span>
                   </h3>
                   <button
                     onClick={() => setShowAddFileModal(false)}
-                    className="text-gray-400 hover:text-gray-600 cursor-pointer"
+                    className="text-slate-400 hover:text-slate-600 cursor-pointer"
                   >
                     <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {/* Mode Tabs */}
+                <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFileModalMode('UPLOAD');
+                      setFileError(null);
+                      setNewFileUrl('');
+                    }}
+                    className={`flex items-center justify-center gap-1.5 rounded-lg py-2 font-semibold transition cursor-pointer ${
+                      fileModalMode === 'UPLOAD'
+                        ? 'bg-white text-[#5B5FC7] shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <UploadCloud className="h-3.5 w-3.5" />
+                    <span>Tải tệp từ máy</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFileModalMode('LINK');
+                      setFileError(null);
+                      setNewFileUrl('');
+                      setNewFileSizeBytes(undefined);
+                      setNewFileMimeType(undefined);
+                    }}
+                    className={`flex items-center justify-center gap-1.5 rounded-lg py-2 font-semibold transition cursor-pointer ${
+                      fileModalMode === 'LINK'
+                        ? 'bg-white text-[#5B5FC7] shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Link2 className="h-3.5 w-3.5" />
+                    <span>Dán liên kết ngoài</span>
                   </button>
                 </div>
 
@@ -1289,59 +2120,111 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                 )}
 
                 <form onSubmit={handleAddFile} className="space-y-4 text-xs">
+                  {fileModalMode === 'UPLOAD' ? (
+                    <div className="space-y-3">
+                      <input
+                        ref={tabFileInputRef}
+                        type="file"
+                        accept=".doc,.docx,.xls,.xlsx,.csv,.pdf,.txt,.png,.jpg,.jpeg,.webp"
+                        className="hidden"
+                        onChange={handleTabFileSelect}
+                      />
+
+                      <div
+                        onClick={() => tabFileInputRef.current?.click()}
+                        className="rounded-xl border-2 border-dashed border-indigo-200 hover:border-[#5B5FC7] bg-indigo-50/40 hover:bg-indigo-50/70 p-5 text-center cursor-pointer transition space-y-1.5"
+                      >
+                        <UploadCloud className="h-7 w-7 text-[#5B5FC7] mx-auto" />
+                        <p className="font-semibold text-slate-800">
+                          {processingTabFile
+                            ? 'Đang xử lý tệp...'
+                            : 'Bấm để chọn tệp Word, Excel, PDF hoặc Ảnh'}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Hỗ trợ .doc, .docx, .xls, .xlsx, .pdf (tệp nhẹ &le; 58KB) &amp; Ảnh (tự động nén)
+                        </p>
+                      </div>
+
+                      {newFileUrl && (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-bold text-emerald-900 truncate">{newFileName}</p>
+                            <p className="text-[10px] text-emerald-700 mt-0.5">
+                              {newFileSizeBytes
+                                ? `Dung lượng: ${formatFileSize(newFileSizeBytes)} • Sẵn sàng tải lên`
+                                : 'Sẵn sàng tải lên'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewFileUrl('');
+                              setNewFileName('');
+                              setNewFileSizeBytes(undefined);
+                              setNewFileMimeType(undefined);
+                            }}
+                            className="text-emerald-700 hover:text-rose-600 p-1 cursor-pointer"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">
+                        Đường Dẫn Tài Liệu (URL) *
+                      </label>
+                      <input
+                        type="url"
+                        placeholder="https://docs.google.com/... hoặc link OneDrive"
+                        value={newFileUrl}
+                        onChange={(e) => setNewFileUrl(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 p-2.5 outline-none focus:border-[#5B5FC7]"
+                        required
+                      />
+                    </div>
+                  )}
+
                   <div>
-                    <label className="font-semibold text-gray-700 block mb-1">
-                      Tên Tài Liệu *
+                    <label className="font-semibold text-slate-700 block mb-1">
+                      Tên Hiển Thị Tài Liệu *
                     </label>
                     <input
                       type="text"
-                      placeholder="Ví dụ: Slide Bài Giảng Tuần 1.pdf"
+                      placeholder="Ví dụ: Danh_sach_nhom.xlsx hoặc De_cuong_mon_hoc.docx"
                       value={newFileName}
                       onChange={(e) => setNewFileName(e.target.value)}
-                      className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-[#464775]"
+                      className="w-full rounded-xl border border-slate-200 p-2.5 outline-none focus:border-[#5B5FC7]"
                       required
                     />
                   </div>
 
                   <div>
-                    <label className="font-semibold text-gray-700 block mb-1">
-                      Đường Dẫn Tài Liệu (URL) *
-                    </label>
-                    <input
-                      type="url"
-                      placeholder="https://drive.google.com/..."
-                      value={newFileUrl}
-                      onChange={(e) => setNewFileUrl(e.target.value)}
-                      className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-[#464775]"
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className="font-semibold text-gray-700 block mb-1">
-                      Thư Mục
+                    <label className="font-semibold text-slate-700 block mb-1">
+                      Thư Mục Phân Loại
                     </label>
                     <input
                       type="text"
-                      placeholder="Ví dụ: Bài Giảng, Đề Cương, Tài Liệu Tham Khảo"
+                      placeholder="Ví dụ: Bài Giảng, Biểu Mẫu Word/Excel, Tài Liệu Tham Khảo"
                       value={newFileFolder}
                       onChange={(e) => setNewFileFolder(e.target.value)}
-                      className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-[#464775]"
+                      className="w-full rounded-xl border border-slate-200 p-2.5 outline-none focus:border-[#5B5FC7]"
                     />
                   </div>
 
-                  <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
+                  <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                     <button
                       type="button"
                       onClick={() => setShowAddFileModal(false)}
-                      className="rounded-xl border border-gray-200 px-4 py-2 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
+                      className="rounded-xl border border-slate-200 px-4 py-2 font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
                     >
                       Hủy
                     </button>
                     <button
                       type="submit"
-                      disabled={submittingFile}
-                      className="rounded-xl bg-[#464775] px-4 py-2 font-bold text-white hover:bg-[#3b3c63] disabled:opacity-50 transition cursor-pointer"
+                      disabled={submittingFile || processingTabFile || !newFileUrl.trim()}
+                      className="rounded-xl bg-[#5B5FC7] px-4 py-2 font-bold text-white hover:bg-[#464775] disabled:opacity-50 transition cursor-pointer"
                     >
                       {submittingFile ? 'Đang lưu...' : 'Lưu Tài Liệu'}
                     </button>
@@ -1371,7 +2254,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
               className="flex items-center gap-1.5 rounded-xl bg-[#464775] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#3b3c63] transition shadow-xs cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>+ Thêm Công Việc</span>
+              <span>Thêm Công Việc</span>
             </button>
           </div>
 
@@ -1607,6 +2490,228 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
               </div>
             </div>
           )}
+        </div>
+      )}
+        </div>
+
+        {/* Ngăn trượt danh sách Thành viên lớp học bên phải */}
+        {showMembersPanel && (
+          <div className="w-80 shrink-0 border-l border-slate-200 bg-white flex flex-col h-full">
+            {/* Header */}
+            <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+              <div className="flex items-center gap-2">
+                <Users className="h-4 w-4 text-[#5B5FC7]" />
+                <h4 className="text-xs font-bold text-slate-800">Thành viên lớp học</h4>
+                <span className="inline-flex items-center justify-center rounded-full bg-[#EEF0FF] px-2 py-0.5 text-[11px] font-bold text-[#5B5FC7]">
+                  {sortedMembers.length}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMembersPanel(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition cursor-pointer"
+                title="Đóng danh sách thành viên"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Ô tìm kiếm nhanh */}
+            <div className="p-3 border-b border-slate-100">
+              <div className="relative">
+                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={memberSearchQuery}
+                  onChange={(e) => setMemberSearchQuery(e.target.value)}
+                  placeholder="Tìm theo họ tên hoặc MSSV..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/80 pl-8 pr-7 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#5B5FC7] focus:bg-white transition"
+                />
+                {memberSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setMemberSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Danh sách phân nhóm */}
+            <div className="flex-1 overflow-y-auto p-3 space-y-4">
+              {filteredMembers.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-400">
+                  Không tìm thấy thành viên phù hợp.
+                </div>
+              ) : (
+                <>
+                  {/* Nhóm Giảng viên / Quản trị */}
+                  {ownerMembers.length > 0 && (
+                    <div>
+                      <div className="px-1.5 mb-2 flex items-center justify-between">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Giảng viên / Quản trị ({ownerMembers.length})
+                        </span>
+                      </div>
+                      <div className="space-y-1">
+                        {ownerMembers.map((m) => {
+                          const displayName =
+                            m.fullName || m.user?.profile?.fullName || m.email || m.user?.email || 'Giảng viên';
+                          const displayEmail = m.email || m.user?.email || '';
+                          const presence = m.presence || m.user?.presenceStatus || 'OFFLINE';
+                          const dotColor =
+                            presence === 'ONLINE'
+                              ? 'bg-emerald-500'
+                              : presence === 'BUSY' || presence === 'IN_A_CALL'
+                                ? 'bg-rose-500'
+                                : presence === 'AWAY'
+                                  ? 'bg-amber-500'
+                                  : 'bg-slate-300';
+
+                          return (
+                            <div
+                              key={m.id || m.userId}
+                              className="flex items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-slate-50 transition"
+                            >
+                              <div className="relative shrink-0">
+                                <div
+                                  className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold ${getAvatarTone(
+                                    displayName
+                                  )}`}
+                                >
+                                  {getUserInitials(displayName)}
+                                </div>
+                                <span
+                                  className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-white ${dotColor}`}
+                                  title={`Trạng thái: ${presence}`}
+                                />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <p className="text-xs font-semibold text-slate-800 truncate">
+                                    {displayName}
+                                  </p>
+                                  <span className="shrink-0 rounded-md bg-purple-100 px-1.5 py-0.5 text-[10px] font-bold text-purple-700">
+                                    Giảng viên
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-400 truncate">
+                                  {m.teacherCode ? `${m.teacherCode} • ` : ''}
+                                  {displayEmail}
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Nhóm Sinh viên */}
+                  {studentMembers.length > 0 && (
+                    <div>
+                      <div className="px-1.5 mb-2 flex items-center justify-between">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Sinh viên ({studentMembers.length})
+                        </span>
+                      </div>
+                      <div className="space-y-1">
+                        {studentMembers.map((m) => {
+                          const displayName =
+                            m.fullName || m.user?.profile?.fullName || m.email || m.user?.email || 'Sinh viên';
+                          const displayEmail = m.email || m.user?.email || '';
+                          const presence = m.presence || m.user?.presenceStatus || 'OFFLINE';
+                          const dotColor =
+                            presence === 'ONLINE'
+                              ? 'bg-emerald-500'
+                              : presence === 'BUSY' || presence === 'IN_A_CALL'
+                                ? 'bg-rose-500'
+                                : presence === 'AWAY'
+                                  ? 'bg-amber-500'
+                                  : 'bg-slate-300';
+
+                          return (
+                            <div
+                              key={m.id || m.userId}
+                              className="flex items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-slate-50 transition"
+                            >
+                              <div className="relative shrink-0">
+                                <div
+                                  className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold ${getAvatarTone(
+                                    displayName
+                                  )}`}
+                                >
+                                  {getUserInitials(displayName)}
+                                </div>
+                                <span
+                                  className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-white ${dotColor}`}
+                                  title={`Trạng thái: ${presence}`}
+                                />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-semibold text-slate-800 truncate">
+                                  {displayName}
+                                </p>
+                                <p className="text-[11px] text-slate-400 truncate">
+                                  {m.studentCode ? `${m.studentCode} • ` : ''}
+                                  {displayEmail}
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Lightbox xem phóng to ảnh đính kèm */}
+      {previewImageModal && (
+        <div
+          onClick={() => setPreviewImageModal(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-4xl max-h-[90vh] bg-white rounded-2xl overflow-hidden shadow-2xl flex flex-col"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 bg-white text-xs">
+              <span className="font-bold text-slate-800 truncate max-w-md">
+                {previewImageModal.name}
+              </span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={previewImageModal.url}
+                  download={previewImageModal.name || 'image.jpg'}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#5B5FC7] px-3 py-1.5 font-semibold text-white hover:bg-[#464775] transition"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Tải ảnh về</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewImageModal(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 bg-slate-900 flex items-center justify-center overflow-auto">
+              <img
+                src={previewImageModal.url}
+                alt={previewImageModal.name}
+                className="max-h-[75vh] w-auto object-contain rounded-lg"
+              />
+            </div>
+          </div>
         </div>
       )}
     </div>
