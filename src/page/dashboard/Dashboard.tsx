@@ -5,7 +5,8 @@ import {
   UploadCloud,
   CheckCircle,
   AlertCircle,
-  FileCheck
+  FileCheck,
+  Download,
 } from 'lucide-react';
 import { userService, type ImportResponse } from '../../services/user.service';
 import DashboardLayout from '../../components/layout/DashboardLayout';
@@ -14,11 +15,14 @@ import Button from '../../components/common/Button';
 import AdminOverview from './components/AdminOverview';
 import TeacherOverview from './components/TeacherOverview';
 import FacultiesTab from './components/FacultiesTab';
+import TeachersTab from './components/TeachersTab';
 import MajorsTab from './components/MajorsTab';
 import HomeroomsTab from './components/HomeroomsTab';
 import CurriculumsTab from './components/CurriculumsTab';
 import CoursesTab from './components/CoursesTab';
 import ClassesTab from './components/ClassesTab';
+import DepartmentAssignmentTab from './components/DepartmentAssignmentTab';
+import FacultyApprovalTab from './components/FacultyApprovalTab';
 import ScheduleTab from './components/ScheduleTab';
 import AttendanceTab from './components/AttendanceTab';
 import StudentDirectoryTab from './components/StudentDirectoryTab';
@@ -29,6 +33,28 @@ import AdvisorTab from './components/AdvisorTab';
 import StudentAffairsTab from './components/StudentAffairsTab';
 import LmsTab from './components/LmsTab';
 import TeamsTab from './components/TeamsTab';
+
+const TEACHER_IMPORT_COLUMNS = [
+  { col: 'employeeCode', required: true, desc: 'Mã cán bộ / giảng viên (VD: GV202501)' },
+  { col: 'fullName', required: true, desc: 'Họ và tên giảng viên' },
+  { col: 'dateOfBirth', required: false, desc: 'Ngày sinh (YYYY-MM-DD hoặc DD/MM/YYYY)' },
+  { col: 'email', required: true, desc: 'Email công vụ / đăng nhập' },
+  { col: 'phone', required: false, desc: 'Số điện thoại liên hệ' },
+  { col: 'facultyCode', required: true, desc: 'Mã Khoa trực thuộc (VD: FIT)' },
+  { col: 'departmentCode', required: true, desc: 'Mã Bộ môn trực thuộc (VD: SE)' },
+  { col: 'academicTitle', required: false, desc: 'BACHELOR | MASTER | PHD | ASSOC_PROF | PROFESSOR (hoặc tiếng Việt)' },
+  { col: 'position', required: false, desc: 'LECTURER | HEAD_OF_DEPARTMENT | VICE_DEAN | DEAN (hoặc tiếng Việt)' },
+  { col: 'contractType', required: false, desc: 'FULL_TIME | VISITING (hoặc Cơ hữu / Thỉnh giảng)' },
+];
+
+const STUDENT_IMPORT_COLUMNS = [
+  { col: 'fullName', required: true, desc: 'Họ và tên tân sinh viên' },
+  { col: 'email', required: true, desc: 'Email sinh viên' },
+  { col: 'dateOfBirth', required: false, desc: 'Ngày sinh (YYYY-MM-DD)' },
+  { col: 'phone', required: false, desc: 'Số điện thoại' },
+  { col: 'majorCode', required: false, desc: 'Mã ngành học (VD: CNTT)' },
+  { col: 'cohort', required: false, desc: 'Khóa nhập học (VD: 2026)' },
+];
 
 export default function Dashboard() {
   const navigate = useNavigate();
@@ -65,6 +91,18 @@ export default function Dashboard() {
           setActiveTab('overview');
         }
       }
+
+      // Sync latest profile including user.teacher?.position from backend
+      userService
+        .getMe()
+        .then((res) => {
+          if (res?.data) {
+            const merged = { ...parsedUser, ...res.data };
+            setUser(merged);
+            localStorage.setItem('user', JSON.stringify(merged));
+          }
+        })
+        .catch(() => {});
     } catch {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
@@ -91,6 +129,17 @@ export default function Dashboard() {
     }
   };
 
+  const handleDownloadSampleExcel = async () => {
+    setErrorMsg(null);
+    try {
+      await userService.downloadTeachersTemplate();
+    } catch (error: any) {
+      setErrorMsg(
+        error?.response?.data?.message || 'Không thể tải file Excel mẫu từ máy chủ.'
+      );
+    }
+  };
+
   const handleImport = async () => {
     if (!file) return;
 
@@ -102,7 +151,7 @@ export default function Dashboard() {
       const response =
         importType === 'STUDENTS'
           ? await userService.importStudents(file, enrollmentYear || undefined)
-          : await userService.importUsers(file);
+          : await userService.importTeachers(file);
 
       setImportResult(response);
       setFile(null);
@@ -131,6 +180,9 @@ export default function Dashboard() {
   const isAdmin = user.role === 'ADMIN';
   const isTeacher = user.role === 'TEACHER';
   const isStudent = user.role === 'STUDENT';
+  const teacherPosition = user?.teacher?.position || '';
+  const isHeadOfDepartment = isTeacher && teacherPosition === 'HEAD_OF_DEPARTMENT';
+  const isDeanOrViceDean = isTeacher && (teacherPosition === 'DEAN' || teacherPosition === 'VICE_DEAN');
 
   return (
     <DashboardLayout activeTab={activeTab} onSelectTab={handleSelectTab}>
@@ -148,7 +200,7 @@ export default function Dashboard() {
       {activeTab === 'import' && isAdmin && (
         <div className="space-y-6">
           <PageHeader
-            title="Import Sinh Viên / Giảng Viên (Tuyển Sinh)"
+            title="Import Sinh Viên / Giảng Viên (Excel)"
             breadcrumbs={[
               { label: 'Dashboard', href: '/dashboard' },
               { label: 'Peoples' },
@@ -156,7 +208,7 @@ export default function Dashboard() {
             ]}
           />
 
-          <div className="max-w-3xl rounded-xl border border-gray-100 bg-white p-6 shadow-xs">
+          <div className="max-w-4xl rounded-xl border border-gray-100 bg-white p-6 shadow-xs space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-gray-100 pb-5">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
@@ -169,47 +221,62 @@ export default function Dashboard() {
                   <p className="text-xs text-gray-500">
                     {importType === 'STUDENTS'
                       ? 'Tải lên danh sách tân sinh viên. Hệ thống sẽ tự động tạo MSSV và mật khẩu mặc định.'
-                      : 'Tải lên danh sách tài khoản giảng viên mới.'}
+                      : 'Tải lên danh sách giảng viên kèm Khoa, Bộ môn, Học vị, Chức vụ và Loại hợp đồng.'}
                   </p>
                 </div>
               </div>
 
-              {/* Toggle switch between Students and Teachers */}
-              <div className="flex rounded-lg bg-gray-100 p-1 self-start sm:self-auto">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setImportType('STUDENTS');
-                    setImportResult(null);
-                    setErrorMsg(null);
-                  }}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                    importType === 'STUDENTS'
-                      ? 'bg-white text-blue-600 shadow-xs'
-                      : 'text-gray-600 hover:text-gray-900'
-                  }`}
-                >
-                  Sinh Viên
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setImportType('TEACHERS');
-                    setImportResult(null);
-                    setErrorMsg(null);
-                  }}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                    importType === 'TEACHERS'
-                      ? 'bg-white text-blue-600 shadow-xs'
-                      : 'text-gray-600 hover:text-gray-900'
-                  }`}
-                >
-                  Giảng Viên
-                </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                {importType === 'TEACHERS' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    leftIcon={<Download className="h-3.5 w-3.5 text-emerald-600" />}
+                    onClick={handleDownloadSampleExcel}
+                    className="border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+                  >
+                    Tải file Excel mẫu
+                  </Button>
+                )}
+
+                {/* Toggle switch between Students and Teachers */}
+                <div className="flex rounded-lg bg-gray-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImportType('STUDENTS');
+                      setImportResult(null);
+                      setErrorMsg(null);
+                    }}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                      importType === 'STUDENTS'
+                        ? 'bg-white text-blue-600 shadow-xs'
+                        : 'text-gray-600 hover:text-gray-900'
+                    }`}
+                  >
+                    Sinh Viên
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImportType('TEACHERS');
+                      setImportResult(null);
+                      setErrorMsg(null);
+                    }}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                      importType === 'TEACHERS'
+                        ? 'bg-white text-blue-600 shadow-xs'
+                        : 'text-gray-600 hover:text-gray-900'
+                    }`}
+                  >
+                    Giảng Viên
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div className="mt-5 space-y-5">
+            <div className="space-y-5">
               {errorMsg && (
                 <div className="p-4 rounded-xl flex items-start gap-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs">
                   <AlertCircle className="h-5 w-5 shrink-0" />
@@ -260,24 +327,26 @@ export default function Dashboard() {
                         importResult.successRows.length > 0 && (
                           <div className="mt-4 rounded-lg bg-white p-3 border border-emerald-100 max-h-48 overflow-y-auto">
                             <p className="text-xs font-bold text-emerald-800 mb-2">
-                              Tài khoản đã tạo thành công kèm MSSV & mật khẩu:
+                              Tài khoản đã tạo thành công:
                             </p>
                             <table className="w-full text-left text-xs">
                               <thead>
                                 <tr className="border-b border-emerald-100 text-gray-500 font-semibold">
                                   <th className="py-1 px-2">Dòng</th>
                                   <th className="py-1 px-2">Email</th>
-                                  <th className="py-1 px-2">MSSV</th>
+                                  <th className="py-1 px-2">{importType === 'TEACHERS' ? 'Mã GV' : 'MSSV'}</th>
                                   <th className="py-1 px-2">Mật khẩu mặc định</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-emerald-50">
                                 {importResult.successRows.map((row: any, i: number) => (
                                   <tr key={i}>
-                                    <td className="py-1 px-2">{row.row}</td>
+                                    <td className="py-1 px-2">{row.row ?? i + 1}</td>
                                     <td className="py-1 px-2 font-medium text-gray-700">{row.email}</td>
-                                    <td className="py-1 px-2 font-mono font-bold text-blue-600">{row.studentCode}</td>
-                                    <td className="py-1 px-2 font-mono text-gray-600">{row.defaultPassword}</td>
+                                    <td className="py-1 px-2 font-mono font-bold text-blue-600">
+                                      {row.employeeCode || row.teacherCode || row.studentCode || '—'}
+                                    </td>
+                                    <td className="py-1 px-2 font-mono text-gray-600">{row.defaultPassword || '—'}</td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -332,10 +401,50 @@ export default function Dashboard() {
                 </div>
               )}
 
+              {/* Column Structure Guide Table */}
+              <div className="rounded-xl border border-gray-200 bg-gray-50/60 p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold text-gray-800">
+                    Hướng dẫn cấu trúc cột file Excel ({importType === 'TEACHERS' ? 'Giảng Viên' : 'Sinh Viên'})
+                  </h4>
+                  <span className="text-[11px] text-gray-500">
+                    Endpoint: <code className="font-mono text-blue-700">{importType === 'TEACHERS' ? 'POST /api/users/import-teachers' : 'POST /api/users/import-students'}</code>
+                  </span>
+                </div>
+                <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-gray-50 text-[10px] uppercase text-gray-500 border-b border-gray-100">
+                      <tr>
+                        <th className="py-2 px-3">Tên Cột (Header)</th>
+                        <th className="py-2 px-3">Bắt Buộc</th>
+                        <th className="py-2 px-3">Mô Tả / Giá Trị Hợp Lệ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {(importType === 'TEACHERS' ? TEACHER_IMPORT_COLUMNS : STUDENT_IMPORT_COLUMNS).map((item) => (
+                        <tr key={item.col}>
+                          <td className="py-1.5 px-3 font-mono font-bold text-blue-700">{item.col}</td>
+                          <td className="py-1.5 px-3">
+                            {item.required ? (
+                              <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                Bắt buộc
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-gray-400">Tùy chọn</span>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-3 text-gray-600">{item.desc}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
               {/* Upload Drag & Drop Area */}
               <label
                 htmlFor="excel-upload"
-                className={`flex flex-col items-center justify-center w-full h-44 border-2 border-dashed rounded-xl cursor-pointer transition ${
+                className={`flex flex-col items-center justify-center w-full h-40 border-2 border-dashed rounded-xl cursor-pointer transition ${
                   file ? 'border-blue-500 bg-blue-50/40' : 'border-gray-200 bg-gray-50/50 hover:bg-gray-50'
                 }`}
               >
@@ -382,20 +491,23 @@ export default function Dashboard() {
       {/* 4. Peoples & Student Directory */}
       {activeTab === 'students' && (isAdmin || isTeacher) && <StudentDirectoryTab user={user} />}
 
-      {/* 5. Academic Modules */}
+      {/* 5. Academic & Leadership Modules */}
       {activeTab === 'faculties' && isAdmin && <FacultiesTab />}
+      {activeTab === 'teachers' && isAdmin && <TeachersTab />}
       {activeTab === 'majors' && isAdmin && <MajorsTab />}
-      {activeTab === 'homerooms' && isAdmin && <HomeroomsTab />}
+      {activeTab === 'homerooms' && (isAdmin || isTeacher) && <HomeroomsTab user={user} onNavigateTab={handleSelectTab} />}
       {activeTab === 'curriculums' && isAdmin && <CurriculumsTab />}
       {activeTab === 'courses' && isAdmin && <CoursesTab />}
-      {activeTab === 'classes' && (isAdmin || isTeacher) && <ClassesTab />}
-      {activeTab === 'schedule' && <ScheduleTab />}
-      {activeTab === 'attendance' && (isAdmin || isTeacher) && <AttendanceTab />}
+      {activeTab === 'classes' && (isAdmin || isTeacher) && <ClassesTab user={user} onNavigateTab={handleSelectTab} />}
+      {activeTab === 'department-assignment' && isHeadOfDepartment && <DepartmentAssignmentTab user={user} />}
+      {activeTab === 'faculty-approval' && isDeanOrViceDean && <FacultyApprovalTab user={user} />}
+      {activeTab === 'schedule' && <ScheduleTab user={user} onNavigateTab={handleSelectTab} />}
+      {activeTab === 'attendance' && (isAdmin || isTeacher) && <AttendanceTab user={user} onNavigateTab={handleSelectTab} />}
 
       {/* 6. ERP Submodules */}
-      {activeTab === 'registration' && (isAdmin || isStudent) && <RegistrationTab user={user} />}
+      {activeTab === 'registration' && (isAdmin || isStudent) && <RegistrationTab user={user} onNavigateTab={handleSelectTab} />}
       {activeTab === 'examination' && <ExaminationTab user={user} />}
-      {activeTab === 'finance' && (isAdmin || isStudent) && <TuitionTab user={user} />}
+      {activeTab === 'finance' && (isAdmin || isStudent) && <TuitionTab user={user} onNavigateTab={handleSelectTab} />}
       {activeTab === 'advisor' && (isAdmin || isTeacher) && <AdvisorTab user={user} />}
       {activeTab === 'affairs' && <StudentAffairsTab user={user} />}
       {activeTab === 'lms' && <LmsTab user={user} />}

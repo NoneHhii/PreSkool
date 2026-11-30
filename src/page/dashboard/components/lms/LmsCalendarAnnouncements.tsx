@@ -17,11 +17,12 @@ import {
 interface LmsCalendarAnnouncementsProps {
   classId: string;
   user: any;
+  isAdminAuditor?: boolean;
 }
 
-export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> = ({ classId, user }) => {
+export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> = ({ classId, user, isAdminAuditor = false }) => {
   const isAdmin = user?.role === 'ADMIN';
-  const isTeacher = user?.role === 'TEACHER';
+  const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
 
   const [activeTab, setActiveTab] = useState<'calendar' | 'announcements'>('calendar');
   const [calendarFilter, setCalendarFilter] = useState<'ALL' | 'PENDING' | 'COMPLETED'>('ALL');
@@ -229,7 +230,7 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
         </div>
 
         <div className="flex items-center gap-2">
-          {activeTab === 'calendar' && (
+          {activeTab === 'calendar' && !isAdminAuditor && (
             <button
               onClick={() => setShowAddTaskModal(true)}
               className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition shadow-xs cursor-pointer"
@@ -238,7 +239,7 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
               <span>Thêm Nhắc Hạn Cá Nhân</span>
             </button>
           )}
-          {(isAdmin || isTeacher) && activeTab === 'announcements' && (
+          {(isAdmin || isTeacher) && !isAdminAuditor && activeTab === 'announcements' && (
             <button
               onClick={() => setShowAnnounceModal(true)}
               className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition shadow-xs cursor-pointer"

@@ -1,6 +1,9 @@
 import axios from 'axios';
 
 const getBaseURL = () => {
+  if (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+    return '/api';
+  }
   if (import.meta.env.DEV) {
     return '/api';
   }

@@ -33,13 +33,6 @@ export const getSocketUrl = (): string => {
     }
   }
 
-  if (
-    typeof window !== 'undefined' &&
-    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-  ) {
-    return 'http://localhost:8000';
-  }
-
   return 'https://preskool-be.onrender.com';
 };
 
@@ -67,6 +60,16 @@ class SocketService {
 
   public get rawSocket(): Socket | null {
     return getSocket();
+  }
+
+  public setCurrentUserId(id: string) {
+    this.currentUserId = id;
+  }
+
+  public setCurrentUser(user: any) {
+    if (user?.id) {
+      this.currentUserId = user.id;
+    }
   }
 
   constructor() {

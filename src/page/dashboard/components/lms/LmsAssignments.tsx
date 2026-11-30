@@ -19,38 +19,40 @@ import {
   Award,
   ExternalLink,
   Trash2,
+  Shield,
 } from 'lucide-react';
 
 interface LmsAssignmentsProps {
   classId: string;
   user: any;
   assignments: AssignmentData[];
-  onAssignmentsChange?: (assignments: AssignmentData[]) => void;
+  onUpdateAssignments?: (assignments: AssignmentData[]) => void;
   onRefresh?: () => void;
+  isAdminAuditor?: boolean;
 }
 
 export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   classId,
   user,
   assignments: initialAssignments,
-  onAssignmentsChange,
+  onUpdateAssignments,
   onRefresh,
+  isAdminAuditor = false,
 }) => {
-  const isAdmin = user?.role === 'ADMIN';
-  const isTeacher = user?.role === 'TEACHER';
-  const isStudent = user?.role === 'STUDENT';
+  const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
+  const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
 
   const [activeTab, setActiveTab] = useState<'assignments' | 'groups'>('assignments');
   const [assignments, setAssignments] = useState<AssignmentData[]>(initialAssignments);
 
   useEffect(() => {
     setAssignments(initialAssignments);
-  }, [initialAssignments]);
+  }, [initialAssignments, classId]);
 
   const updateAssignmentsState = (updater: (prev: AssignmentData[]) => AssignmentData[]) => {
     setAssignments((prev) => {
       const next = updater(prev);
-      onAssignmentsChange?.(next);
+      onUpdateAssignments?.(next);
       return next;
     });
   };
@@ -366,7 +368,12 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
         </div>
 
         {/* Action button for Teacher/Admin */}
-        {(isAdmin || isTeacher) && (
+        {isAdminAuditor ? (
+          <span className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-1.5 text-xs font-semibold text-indigo-700 shadow-2xs">
+            <Shield className="h-4 w-4 text-indigo-600" />
+            <span>Thanh Tra Bài Tập & Đồ Án (Auditor Mode)</span>
+          </span>
+        ) : isTeacher ? (
           <div className="flex items-center gap-2">
             {activeTab === 'assignments' ? (
               <button
@@ -386,7 +393,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
               </button>
             )}
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* 1. ASSIGNMENTS TAB */}
@@ -470,7 +477,18 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                     <span>{ass.isSubmitted ? 'Nộp Lại (Resubmit)' : 'Nộp Bài Tập'}</span>
                   </button>
 
-                  {(isAdmin || isTeacher) && (
+                  {isAdminAuditor ? (
+                    <button
+                      onClick={() => {
+                        setSelectedAssignment(ass);
+                        setShowGradingModal(true);
+                      }}
+                      className="flex items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
+                    >
+                      <Award className="h-4 w-4 text-indigo-600" />
+                      <span>Thanh Tra Bài Nộp</span>
+                    </button>
+                  ) : isTeacher ? (
                     <button
                       onClick={() => handleOpenGrading(ass)}
                       className="flex items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition cursor-pointer"
@@ -478,7 +496,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                       <Award className="h-4 w-4 text-blue-600" />
                       <span>Chấm Điểm & Phản Hồi</span>
                     </button>
-                  )}
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -639,6 +657,15 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
               </button>
             </div>
 
+            {isAdminAuditor && (
+              <div className="mt-3 rounded-xl bg-indigo-50 border border-indigo-200 p-3 text-indigo-900 text-xs flex items-center gap-2">
+                <Shield className="h-4 w-4 text-indigo-600 shrink-0" />
+                <span>
+                  <strong>Chế độ Thanh tra Đào tạo (Auditor Mode):</strong> Quản trị viên chỉ xem xét bài nộp và barem điểm, không được can thiệp vào kết quả đánh giá của giảng viên.
+                </span>
+              </div>
+            )}
+
             <form onSubmit={handleGradeSubmit} className="mt-4 space-y-4 text-xs">
               {/* Chọn bài nộp của sinh viên/nhóm */}
               <div>
@@ -754,14 +781,16 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                   onClick={() => setShowGradingModal(false)}
                   className="rounded-lg border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
                 >
-                  Hủy
+                  {isAdminAuditor ? 'Đóng (Chỉ Xem)' : 'Hủy'}
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
-                >
-                  Lưu & Công Bố Điểm
-                </button>
+                {!isAdminAuditor && (
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                  >
+                    Lưu & Công Bố Điểm
+                  </button>
+                )}
               </div>
             </form>
           </div>

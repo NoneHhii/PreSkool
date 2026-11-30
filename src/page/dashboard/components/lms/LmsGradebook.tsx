@@ -19,6 +19,7 @@ import {
 interface LmsGradebookProps {
   classId: string;
   user: any;
+  isAdminAuditor?: boolean;
 }
 
 const getLetterGrade = (score: number): string => {
@@ -32,10 +33,10 @@ const getLetterGrade = (score: number): string => {
   return 'F';
 };
 
-export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user }) => {
-  const isAdmin = user?.role === 'ADMIN';
-  const isTeacher = user?.role === 'TEACHER';
-  const isStudent = user?.role === 'STUDENT';
+export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdminAuditor = false }) => {
+  const isAdmin = user?.role === 'ADMIN' || isAdminAuditor;
+  const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
+  const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
 
   const [activeTab, setActiveTab] = useState<'gradebook' | 'analytics'>('gradebook');
 
@@ -235,7 +236,11 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user }) => 
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {(isAdmin || isTeacher) && (
+            {isAdminAuditor ? (
+              <span className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-2xs">
+                <span>Thanh Tra Sổ Điểm Quá Trình (Auditor Mode)</span>
+              </span>
+            ) : isTeacher ? (
               <>
                 <button
                   onClick={() => {
@@ -258,7 +263,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user }) => 
                   <span>{syncing ? 'Đang Đồng Bộ...' : 'Chốt Điểm & Đồng Bộ Sang ERP'}</span>
                 </button>
               </>
-            )}
+            ) : null}
           </div>
         </div>
 

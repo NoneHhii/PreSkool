@@ -13,114 +13,80 @@ import { userService } from '../../../services/user.service';
 import { socketService } from '../../../services/socket.service';
 import {
   Users,
-  MessageSquare,
   Video,
-  Calendar,
-  Bell,
   Hash,
   Lock,
   Plus,
   RefreshCw,
   ChevronDown,
   AlertCircle,
+  CheckCircle,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import TeamsChannelChat from './teams/TeamsChannelChat';
-import TeamsDirectChat from './teams/TeamsDirectChat';
-import TeamsMeetingRoom from './teams/TeamsMeetingRoom';
 import TeamsMeetingsHub from './teams/TeamsMeetingsHub';
-import TeamsCalendarAppointments from './teams/TeamsCalendarAppointments';
-import TeamsActivityFeed from './teams/TeamsActivityFeed';
-
-type TeamsRailTab = 'chat' | 'teams' | 'meetings' | 'activity';
+import TeamsMeetingRoom from './teams/TeamsMeetingRoom';
 
 export default function TeamsTab({ user }: { user: any }) {
   // Current user normalized with real UUID
   const [currentUser, setCurrentUser] = useState<any>(user);
 
-  const isAdmin = currentUser?.role === 'ADMIN';
-  const isTeacher = currentUser?.role === 'TEACHER';
+  const normalizedRole = String(currentUser?.role || user?.role || 'STUDENT').toUpperCase();
+  const isAdmin = normalizedRole === 'ADMIN';
+  const isTeacher = normalizedRole === 'TEACHER';
+  const isStudent = normalizedRole === 'STUDENT';
   const isFacultyOrAdmin = isAdmin || isTeacher;
 
-  // Rail & Navigation
-  const [activeRail, setActiveRail] = useState<TeamsRailTab>('teams');
-  const [activitySubTab, setActivitySubTab] = useState<'feed' | 'calendar'>('feed');
+  // Active view: channels or meetings
+  const [activeView, setActiveView] = useState<'channels' | 'meetings'>('channels');
 
-  // Real Socket.IO connection status
+  // Real Socket.IO connection status & presence
   const [socketConnected, setSocketConnected] = useState<boolean>(socketService.connected);
   const [presence, setPresence] = useState<PresenceStatus>('ONLINE');
   const [presenceMap, setPresenceMap] = useState<Record<string, PresenceStatus>>({});
 
-  // Teams & Channels state - starts EMPTY (No fake data!)
+  // Teams & Channels state
   const [teams, setTeams] = useState<TeamData[]>([]);
   const [selectedTeamId, setSelectedTeamId] = useState<string>('');
   const [selectedChannelId, setSelectedChannelId] = useState<string>('');
   const [loadingTeams, setLoadingTeams] = useState(false);
+  const [loadingDetail, setLoadingDetail] = useState(false);
 
-  // ERP Classes & Homerooms for sync
+  // ERP Classes & Homerooms for creating team & directory lookup
   const [erpClasses, setErpClasses] = useState<Class[]>([]);
   const [erpHomerooms, setErpHomerooms] = useState<HomeroomClass[]>([]);
-
-  // Directory users for real-time contact & membership lookup
   const [directoryUsers, setDirectoryUsers] = useState<DirectoryUser[]>([]);
 
-  // Active Video Meeting state
+  // Active Video Meeting state (Fullscreen overlay)
   const [activeMeeting, setActiveMeeting] = useState<MeetingData | null>(null);
 
-  // Sync Modal
-  const [showSyncModal, setShowSyncModal] = useState(false);
+  // Modal: Tạo nhóm từ Lớp học
+  const [showCreateFromClassModal, setShowCreateFromClassModal] = useState(false);
   const [syncType, setSyncType] = useState<'CLASS' | 'HOMEROOM'>('CLASS');
-  const [selectedClassToSync, setSelectedClassToSync] = useState('');
-  const [selectedHomeroomToSync, setSelectedHomeroomToSync] = useState('');
-  const [syncing, setSyncing] = useState(false);
-  const [syncError, setSyncError] = useState<string | null>(null);
-  const [syncSuccessMsg, setSyncSuccessMsg] = useState<string | null>(null);
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const [selectedHomeroomId, setSelectedHomeroomId] = useState('');
+  const [creatingTeamFromClass, setCreatingTeamFromClass] = useState(false);
+  const [createTeamError, setCreateTeamError] = useState<string | null>(null);
+  const [createTeamSuccessMsg, setCreateTeamSuccessMsg] = useState<string | null>(null);
 
-  // Custom Team Modal
-  const [showCustomTeamModal, setShowCustomTeamModal] = useState(false);
-  const [customTeamName, setCustomTeamName] = useState('');
-  const [customTeamDesc, setCustomTeamDesc] = useState('');
-  const [creatingCustomTeam, setCreatingCustomTeam] = useState(false);
-  const [customTeamError, setCustomTeamError] = useState<string | null>(null);
-
-  // Create Channel Modal
+  // Modal: Tạo kênh mới
   const [showCreateChannelModal, setShowCreateChannelModal] = useState(false);
-  const [newChannelName, setNewChannelName] = useState('');
   const [newChannelDisplayName, setNewChannelDisplayName] = useState('');
+  const [newChannelName, setNewChannelName] = useState('');
   const [newChannelType, setNewChannelType] = useState<'PUBLIC' | 'PRIVATE'>('PUBLIC');
   const [newChannelDesc, setNewChannelDesc] = useState('');
+  const [creatingChannel, setCreatingChannel] = useState(false);
+  const [createChannelError, setCreateChannelError] = useState<string | null>(null);
 
   // ============================================================
-  // 1. INITIALIZE CURRENT USER & SOCKET.IO CONNECTION
+  // 1. SOCKET.IO & PRESENCE HANDLERS
   // ============================================================
   useEffect(() => {
-    // 1. Ensure user has real UUID from /api/users/me
-    userService
-      .getMe()
-      .then((res: any) => {
-        if (res.data) {
-          const u = res.data;
-          setCurrentUser({
-            id: u.id,
-            username: u.username,
-            email: u.email,
-            role: u.role,
-            fullName: u.profile?.fullName || user?.fullName || u.username,
-            avatarUrl: u.profile?.avatarUrl,
-            student: u.student,
-            teacher: u.teacher,
-          });
-        }
-      })
-      .catch(() => {
-        setCurrentUser(user);
-      });
-
     const handleConnect = () => setSocketConnected(true);
     const handleDisconnect = () => setSocketConnected(false);
     const handleConnectError = () => setSocketConnected(false);
-
     const handlePresenceChange = (data: { userId: string; status: PresenceStatus }) => {
       if (data?.userId && data?.status) {
         setPresenceMap((prev) => ({
@@ -135,12 +101,6 @@ export default function TeamsTab({ user }: { user: any }) {
     socketService.on('connect_error', handleConnectError);
     socketService.on('presence_change', handlePresenceChange);
 
-    // 2. Connect Socket.IO
-    socketService.connect();
-    if (socketService.connected) {
-      setSocketConnected(true);
-    }
-
     return () => {
       socketService.off('connect', handleConnect);
       socketService.off('disconnect', handleDisconnect);
@@ -149,242 +109,214 @@ export default function TeamsTab({ user }: { user: any }) {
     };
   }, []);
 
-  // Update own presence
-  const handlePresenceChange = async (newStatus: PresenceStatus) => {
-    setPresence(newStatus);
-    socketService.emit('update_presence', { status: newStatus });
-    try {
-      await teamsService.updatePresence(newStatus);
-    } catch {
-      // ignore
-    }
-  };
-
-  // Reconnect Socket.IO manually
   const handleManualReconnect = () => {
     socketService.connect();
   };
 
-  // ============================================================
-  // 2. LOAD TEAMS, CLASSES, HOMEROOMS & DIRECTORY USERS
-  // ============================================================
-  const buildTeamDataFromClass = async (cls: Class, rawTeam?: any): Promise<TeamData> => {
-    const teamId = rawTeam?.id || `team-cls-${cls.id}`;
-
-    // Build standard channels
-    const channels: TeamChannel[] = [
-      {
-        id: `${teamId}_general`,
-        teamId,
-        name: 'general',
-        displayName: '📢 Kênh Chung (Thông Báo)',
-        description: 'Kênh thông báo chính thức của giảng viên',
-        type: 'PUBLIC',
-        isGeneral: true,
-      },
-      {
-        id: `${teamId}_qa`,
-        teamId,
-        name: 'q-and-a',
-        displayName: '💬 Hỏi Đáp & Thảo Luận',
-        description: 'Kênh trao đổi tự do giữa sinh viên và giảng viên',
-        type: 'PUBLIC',
-      },
-    ];
-
-    // Fetch LMS assignment groups for this class if classId exists
-    if (cls.id) {
-      try {
-        const grpRes = await teamsService.getAssignmentGroups(cls.id);
-        if (grpRes.data?.data && Array.isArray(grpRes.data.data)) {
-          grpRes.data.data.forEach((grp: any) => {
-            channels.push({
-              id: `${teamId}_grp_${grp.id}`,
-              teamId,
-              name: `nhom-${grp.groupNumber || grp.name}`,
-              displayName: `🔒 Nhóm ${grp.groupNumber || ''}: ${grp.name}`,
-              description: 'Kênh làm việc nhóm đồ án LMS',
-              type: 'PRIVATE',
-              assignmentGroupId: grp.id,
-            });
-          });
-        }
-      } catch {
-        // ignore
+  const handlePresenceChange = async (newStatus: PresenceStatus) => {
+    const prevStatus = presence;
+    setPresence(newStatus);
+    try {
+      await teamsService.updatePresence(newStatus);
+      if (currentUser?.id) {
+        setPresenceMap((prev) => ({
+          ...prev,
+          [currentUser.id]: newStatus,
+        }));
       }
+    } catch (err: any) {
+      setPresence(prevStatus);
+      alert(
+        err.response?.data?.message ||
+          err.message ||
+          'Không thể cập nhật trạng thái trực tuyến.'
+      );
+    }
+  };
+
+  // ============================================================
+  // 2. DATA LOADERS & MAPPERS
+  // ============================================================
+  const mapRawTeamSummary = (t: any): TeamData => {
+    const ownerFullName =
+      t.owner?.profile?.fullName || t.owner?.email || 'Giảng viên';
+    const initialMembers = t.owner
+      ? [
+          {
+            id: t.owner.id,
+            userId: t.owner.id,
+            role: 'OWNER' as const,
+            fullName: ownerFullName,
+            avatarUrl: t.owner.profile?.avatarUrl,
+            email: t.owner.email,
+          },
+        ]
+      : [];
+
+    return {
+      id: t.id,
+      name: t.name,
+      description: t.description || '',
+      avatarUrl: t.avatarUrl,
+      classId: t.classId || undefined,
+      homeroomClassId: t.homeroomClassId || undefined,
+      role: t.ownerId === currentUser?.id ? 'OWNER' : 'MEMBER',
+      membersCount: t._count?.members ?? (initialMembers.length || 1),
+      channelsCount: t._count?.channels ?? 0,
+      channels: [],
+      members: initialMembers,
+    };
+  };
+
+  const fetchTeamDetail = async (teamId: string, currentList?: TeamData[]) => {
+    if (!teamId) return;
+    const teamList = currentList || teams;
+    const isMemberOfTeam = teamList.some((t) => t.id === teamId);
+    if (!isMemberOfTeam && teamList.length > 0) {
+      return;
     }
 
-    // Extract members
-    const members: any[] = [];
-    if (cls.teacher?.user) {
-      members.push({
-        id: cls.teacher.user.id,
-        userId: cls.teacher.user.id,
-        role: 'OWNER',
-        fullName: cls.teacher.user.profile?.fullName || (cls.teacher as any)?.name || 'Giảng viên',
-        avatarUrl: cls.teacher.user.profile?.avatarUrl,
-        email: cls.teacher.user.email,
-        teacherCode: cls.teacher.teacherCode,
-      });
-    } else if (currentUser) {
-      members.push({
-        id: currentUser.id,
-        userId: currentUser.id,
-        role: 'OWNER',
-        fullName: currentUser.fullName || currentUser.username || 'Giảng viên',
-        avatarUrl: currentUser.avatarUrl,
-        email: currentUser.email,
-      });
-    }
+    setLoadingDetail(true);
+    try {
+      const res = await teamsService.getTeamDetail(teamId);
+      const detail = res.data?.data;
+      if (!detail) return;
 
-    if (cls.students && Array.isArray(cls.students)) {
-      cls.students.forEach((st) => {
-        if (st.student?.user) {
-          members.push({
-            id: st.student.user.id,
-            userId: st.student.user.id,
-            role: 'MEMBER',
-            fullName: st.student.user.profile?.fullName || (st.student as any)?.name || 'Sinh viên',
-            avatarUrl: st.student.user.profile?.avatarUrl,
-            email: st.student.user.email,
-            studentCode: st.student.studentCode,
-          });
+      const mappedChannels: TeamChannel[] = Array.isArray(detail.channels)
+        ? detail.channels.map((ch: any) => ({
+            id: ch.id,
+            teamId: ch.teamId || detail.id,
+            name: ch.name,
+            displayName: ch.displayName || ch.name,
+            description: ch.description || '',
+            type: ch.type === 'PRIVATE' ? 'PRIVATE' : 'PUBLIC',
+            isAnnouncementOnly: Boolean(ch.isAnnouncementOnly),
+            isGeneral: Boolean(ch.isAnnouncementOnly) || ch.name === 'general',
+            assignmentGroupId: ch.assignmentGroupId || undefined,
+          }))
+        : [];
+
+      const mappedMembers = Array.isArray(detail.members)
+        ? detail.members.map((m: any) => ({
+            id: m.id,
+            userId: m.userId,
+            role: (m.role === 'OWNER' ? 'OWNER' : 'MEMBER') as 'OWNER' | 'MEMBER',
+            fullName: m.user?.profile?.fullName || m.user?.email || 'Thành viên',
+            avatarUrl: m.user?.profile?.avatarUrl,
+            email: m.user?.email,
+            presence: m.user?.presenceStatus || 'OFFLINE',
+          }))
+        : [];
+
+      setTeams((prev) =>
+        prev.map((item) =>
+          item.id === teamId
+            ? {
+                ...item,
+                name: detail.name || item.name,
+                description: detail.description ?? item.description,
+                classId: detail.classId || item.classId,
+                homeroomClassId: detail.homeroomClassId || item.homeroomClassId,
+                channels: mappedChannels,
+                channelsCount: mappedChannels.length,
+                members: mappedMembers.length > 0 ? mappedMembers : item.members,
+                membersCount:
+                  mappedMembers.length > 0 ? mappedMembers.length : item.membersCount,
+              }
+            : item
+        )
+      );
+
+      setSelectedChannelId((prevChanId) => {
+        if (prevChanId && mappedChannels.some((c) => c.id === prevChanId)) {
+          return prevChanId;
         }
+        const generalChan = mappedChannels.find(
+          (c) => c.name === 'general' || c.isGeneral
+        );
+        return generalChan?.id || mappedChannels[0]?.id || '';
       });
+    } catch (err) {
+      console.error('Lỗi khi tải chi tiết nhóm:', err);
+    } finally {
+      setLoadingDetail(false);
     }
-
-    const isOwner =
-      cls.teacher?.user?.id === currentUser?.id ||
-      !cls.teacher?.user?.id ||
-      isFacultyOrAdmin;
-
-    return {
-      id: teamId,
-      name: rawTeam?.name || `Lớp ${cls.code} - ${cls.course?.name || 'Học Phần'}`,
-      description: rawTeam?.description || `Không gian làm việc lớp học phần ERP (${cls.course?.name || cls.code})`,
-      classId: cls.id,
-      role: isOwner ? 'OWNER' : 'MEMBER',
-      channelsCount: channels.length,
-      membersCount: members.length > 0 ? members.length : 1,
-      channels,
-      members,
-    };
   };
 
-  const buildTeamDataFromHomeroom = (hr: HomeroomClass, rawTeam?: any): TeamData => {
-    const teamId = rawTeam?.id || `team-hr-${hr.id}`;
-    const channels: TeamChannel[] = [
-      {
-        id: `${teamId}_general`,
-        teamId,
-        name: 'general',
-        displayName: '📢 Kênh Chung (Thông Báo)',
-        description: 'Kênh sinh hoạt lớp chủ nhiệm',
-        type: 'PUBLIC',
-        isGeneral: true,
-      },
-      {
-        id: `${teamId}_qa`,
-        teamId,
-        name: 'q-and-a',
-        displayName: '💬 Diễn Đàn Lớp',
-        description: 'Trao đổi, thảo luận chung của lớp sinh hoạt',
-        type: 'PUBLIC',
-      },
-    ];
-
-    const members: any[] = [];
-    if (hr.advisor?.user) {
-      members.push({
-        id: hr.advisor.user.id,
-        userId: hr.advisor.user.id,
-        role: 'OWNER',
-        fullName: hr.advisor.user.profile?.fullName || 'Cố vấn học tập',
-        avatarUrl: hr.advisor.user.profile?.avatarUrl,
-        email: hr.advisor.user.email,
-        teacherCode: hr.advisor.teacherCode,
-      });
-    } else if (currentUser) {
-      members.push({
-        id: currentUser.id,
-        userId: currentUser.id,
-        role: 'OWNER',
-        fullName: currentUser.fullName || currentUser.username || 'Cố vấn',
-        avatarUrl: currentUser.avatarUrl,
-        email: currentUser.email,
-      });
-    }
-
-    return {
-      id: teamId,
-      name: rawTeam?.name || `Lớp SH: ${hr.code} - ${hr.name}`,
-      description: rawTeam?.description || 'Không gian lớp sinh hoạt / cố vấn học tập PreSkool Teams',
-      homeroomClassId: hr.id,
-      role: hr.advisor?.user?.id === currentUser?.id || isFacultyOrAdmin ? 'OWNER' : 'MEMBER',
-      channelsCount: channels.length,
-      membersCount: members.length > 0 ? members.length : 1,
-      channels,
-      members,
-    };
-  };
-
-  const loadWorkspaceData = async () => {
+  const fetchMyTeams = async (): Promise<TeamData[]> => {
     setLoadingTeams(true);
+    let mappedList: TeamData[] = [];
+    try {
+      const res = await teamsService.getMyTeams();
+      if (Array.isArray(res.data?.data)) {
+        mappedList = res.data.data.map(mapRawTeamSummary);
+      }
+    } catch (err) {
+      console.error('Không thể tải danh sách nhóm:', err);
+      mappedList = [];
+    }
 
-    let fetchedClasses: Class[] = [];
-    let fetchedHomerooms: HomeroomClass[] = [];
+    setTeams((prevTeams) =>
+      mappedList.map((mt) => {
+        const existing = prevTeams.find((pt) => pt.id === mt.id);
+        return existing && existing.channels && existing.channels.length > 0
+          ? { ...mt, channels: existing.channels, members: existing.members }
+          : mt;
+      })
+    );
+
+    if (mappedList.length > 0) {
+      const targetTeamId = mappedList.some((t) => t.id === selectedTeamId)
+        ? selectedTeamId
+        : mappedList[0].id;
+      setSelectedTeamId(targetTeamId);
+      await fetchTeamDetail(targetTeamId, mappedList);
+    } else {
+      setSelectedTeamId('');
+      setSelectedChannelId('');
+    }
+
+    setLoadingTeams(false);
+    return mappedList;
+  };
+
+  const loadWorkspaceResources = async () => {
     const dirMap = new Map<string, DirectoryUser>();
 
-    // 1. Load Classes
     try {
       const clsRes = await academicService.getClasses();
-      if (clsRes.data && Array.isArray(clsRes.data)) {
-        fetchedClasses = clsRes.data;
-
-        // Sort so classes with assigned teachers appear first
-        fetchedClasses.sort((a, b) => {
-          const hasA = Boolean(a.teacher?.user?.id);
-          const hasB = Boolean(b.teacher?.user?.id);
-          if (hasA && !hasB) return -1;
-          if (!hasA && hasB) return 1;
-          return 0;
-        });
-
-        setErpClasses(fetchedClasses);
-        const firstWithTeacher = fetchedClasses.find((c) => Boolean(c.teacher?.user?.id)) || fetchedClasses[0];
-        if (firstWithTeacher && !selectedClassToSync) {
-          setSelectedClassToSync(firstWithTeacher.id);
+      if (Array.isArray(clsRes.data)) {
+        setErpClasses(clsRes.data);
+        if (clsRes.data.length > 0) {
+          setSelectedClassId((prev) => prev || clsRes.data[0].id);
         }
-
-        // Extract teachers & students from classes into directory
-        fetchedClasses.forEach((cls) => {
+        clsRes.data.forEach((cls) => {
           if (cls.teacher?.user) {
-            const tUser = cls.teacher.user;
-            dirMap.set(tUser.id, {
-              id: tUser.id,
-              fullName: tUser.profile?.fullName || 'Giảng viên',
-              email: tUser.email,
-              avatarUrl: tUser.profile?.avatarUrl,
+            const u = cls.teacher.user;
+            dirMap.set(u.id, {
+              id: u.id,
+              fullName: u.profile?.fullName || 'Giảng viên',
+              email: u.email,
+              avatarUrl: u.profile?.avatarUrl,
               role: 'TEACHER',
               teacherCode: cls.teacher.teacherCode,
-              teacherProfileId: cls.teacher.id || (cls as any).homeroomTeacher?.id,
-              presence: presenceMap[tUser.id] || 'OFFLINE',
+              teacherProfileId: cls.teacher.id,
+              presence: presenceMap[u.id] || 'OFFLINE',
             });
           }
-
-          if (cls.students && Array.isArray(cls.students)) {
+          if (Array.isArray(cls.students)) {
             cls.students.forEach((stWrapper) => {
-              const sUser = stWrapper.student?.user;
-              if (sUser) {
-                dirMap.set(sUser.id, {
-                  id: sUser.id,
-                  fullName: sUser.profile?.fullName || 'Sinh viên',
-                  email: sUser.email,
-                  avatarUrl: sUser.profile?.avatarUrl,
+              const su = stWrapper.student?.user;
+              if (su) {
+                dirMap.set(su.id, {
+                  id: su.id,
+                  fullName: su.profile?.fullName || 'Sinh viên',
+                  email: su.email,
+                  avatarUrl: su.profile?.avatarUrl,
                   role: 'STUDENT',
                   studentCode: stWrapper.student?.studentCode,
-                  studentProfileId: stWrapper.student?.id || (stWrapper as any).studentId,
-                  presence: presenceMap[sUser.id] || 'OFFLINE',
+                  studentProfileId: stWrapper.student?.id,
+                  presence: presenceMap[su.id] || 'OFFLINE',
                 });
               }
             });
@@ -395,28 +327,25 @@ export default function TeamsTab({ user }: { user: any }) {
       // ignore
     }
 
-    // 2. Load Homerooms
     try {
       const hrRes = await academicService.getHomerooms();
-      if (hrRes.data && Array.isArray(hrRes.data)) {
-        fetchedHomerooms = hrRes.data;
-        setErpHomerooms(fetchedHomerooms);
-        if (fetchedHomerooms.length > 0 && !selectedHomeroomToSync) {
-          setSelectedHomeroomToSync(fetchedHomerooms[0].id);
+      if (Array.isArray(hrRes.data)) {
+        setErpHomerooms(hrRes.data);
+        if (hrRes.data.length > 0) {
+          setSelectedHomeroomId((prev) => prev || hrRes.data[0].id);
         }
-
-        fetchedHomerooms.forEach((hr) => {
+        hrRes.data.forEach((hr) => {
           if (hr.advisor?.user) {
-            const advUser = hr.advisor.user;
-            dirMap.set(advUser.id, {
-              id: advUser.id,
-              fullName: advUser.profile?.fullName || 'Cố vấn học tập',
-              email: advUser.email,
-              avatarUrl: advUser.profile?.avatarUrl,
+            const au = hr.advisor.user;
+            dirMap.set(au.id, {
+              id: au.id,
+              fullName: au.profile?.fullName || 'Cố vấn học tập',
+              email: au.email,
+              avatarUrl: au.profile?.avatarUrl,
               role: 'TEACHER',
               teacherCode: hr.advisor.teacherCode,
               teacherProfileId: hr.advisor.id,
-              presence: presenceMap[advUser.id] || 'OFFLINE',
+              presence: presenceMap[au.id] || 'OFFLINE',
             });
           }
         });
@@ -425,699 +354,391 @@ export default function TeamsTab({ user }: { user: any }) {
       // ignore
     }
 
-    const currentRole = currentUser?.role || user?.role || '';
-
-    // 3. Load Students list (Only ADMIN or TEACHER)
-    if (currentRole === 'ADMIN' || currentRole === 'TEACHER') {
-      try {
-        const stRes = await studentService.getStudents({ limit: 200 });
-        if (stRes.data?.data && Array.isArray(stRes.data.data)) {
-          stRes.data.data.forEach((st: any) => {
-            const uid = st.userId || st.user?.id || st.id;
-            if (uid) {
-              const existing = dirMap.get(uid);
-              dirMap.set(uid, {
-                id: uid,
-                fullName: st.user?.profile?.fullName || st.fullName || 'Sinh viên',
-                email: st.user?.email || st.email,
-                avatarUrl: st.user?.profile?.avatarUrl,
-                role: 'STUDENT',
-                studentCode: st.studentCode,
-                studentProfileId: st.id || existing?.studentProfileId,
-                presence: presenceMap[uid] || 'OFFLINE',
-              });
-            }
-          });
-        }
-      } catch {
-        // ignore
+    try {
+      const stRes = await studentService.getStudents({ limit: 200 });
+      if (Array.isArray(stRes.data?.data)) {
+        stRes.data.data.forEach((st: any) => {
+          const uid = st.userId || st.user?.id || st.id;
+          if (uid && !dirMap.has(uid)) {
+            dirMap.set(uid, {
+              id: uid,
+              fullName: st.user?.profile?.fullName || st.fullName || 'Sinh viên',
+              email: st.user?.email || st.email,
+              avatarUrl: st.user?.profile?.avatarUrl,
+              role: 'STUDENT',
+              studentCode: st.studentCode,
+              studentProfileId: st.id,
+              presence: presenceMap[uid] || 'OFFLINE',
+            });
+          }
+        });
       }
-    }
-
-    // 4. Load Teachers list (ONLY ADMIN)
-    if (currentRole === 'ADMIN') {
-      try {
-        const tchRes = await academicService.getTeachers();
-        if (tchRes.data && Array.isArray(tchRes.data)) {
-          tchRes.data.forEach((t: any) => {
-            const uid = t.userId || t.user?.id || t.id;
-            if (uid) {
-              const existing = dirMap.get(uid);
-              dirMap.set(uid, {
-                id: uid,
-                fullName: t.user?.profile?.fullName || t.name || 'Giảng viên',
-                email: t.user?.email || t.email,
-                avatarUrl: t.user?.profile?.avatarUrl,
-                role: 'TEACHER',
-                teacherCode: t.teacherCode,
-                teacherProfileId: t.id || existing?.teacherProfileId,
-                presence: presenceMap[uid] || 'OFFLINE',
-              });
-            }
-          });
-        }
-      } catch {
-        // ignore
-      }
+    } catch {
+      // ignore
     }
 
     setDirectoryUsers(Array.from(dirMap.values()));
-
-    // 5. Load Teams from Backend & Local Storage
-    let mappedTeams: TeamData[] = [];
-
-    // Read cached synced teams
-    let cachedTeams: TeamData[] = [];
-    try {
-      const savedStr = localStorage.getItem('preskool_synced_teams_v1');
-      if (savedStr) {
-        cachedTeams = JSON.parse(savedStr);
-      }
-    } catch {
-      // ignore
-    }
-
-    try {
-      const teamRes = await teamsService.getMyTeams();
-      if (teamRes.data?.data && Array.isArray(teamRes.data.data) && teamRes.data.data.length > 0) {
-        const rawTeams = teamRes.data.data;
-        mappedTeams = await Promise.all(
-          rawTeams.map(async (t: any) => {
-            const matchedClass = fetchedClasses.find((c) => c.id === t.classId);
-            if (matchedClass) {
-              return buildTeamDataFromClass(matchedClass, t);
-            }
-            const matchedHomeroom = fetchedHomerooms.find((h) => h.id === t.homeroomClassId);
-            if (matchedHomeroom) {
-              return buildTeamDataFromHomeroom(matchedHomeroom, t);
-            }
-            return {
-              id: t.id,
-              name: t.name || 'Nhóm Dự Án',
-              description: t.description || 'Không gian làm việc PreSkool Teams',
-              role: t.ownerId === currentUser?.id || isFacultyOrAdmin ? 'OWNER' : 'MEMBER',
-              channelsCount: 2,
-              membersCount: t._count?.members || 1,
-              channels: [
-                {
-                  id: `${t.id}_general`,
-                  teamId: t.id,
-                  name: 'general',
-                  displayName: '📢 Kênh Chung (Thông Báo)',
-                  description: 'Kênh chung của nhóm',
-                  type: 'PUBLIC',
-                  isGeneral: true,
-                },
-                {
-                  id: `${t.id}_qa`,
-                  teamId: t.id,
-                  name: 'q-and-a',
-                  displayName: '💬 Hỏi Đáp & Thảo Luận',
-                  description: 'Kênh trao đổi tự do',
-                  type: 'PUBLIC',
-                },
-              ],
-              members: [],
-            };
-          })
-        );
-      }
-    } catch {
-      // Teams may be empty on Backend due to req.user.id issue
-    }
-
-    // Merge cached teams that are not yet in mappedTeams
-    if (cachedTeams.length > 0) {
-      cachedTeams.forEach((ct) => {
-        if (!mappedTeams.some((mt) => mt.id === ct.id || (ct.classId && mt.classId === ct.classId))) {
-          mappedTeams.push(ct);
-        }
-      });
-    }
-
-    // If still no teams and we have fetchedClasses, auto-populate from classes!
-    if (mappedTeams.length === 0 && fetchedClasses.length > 0) {
-      const userClasses = fetchedClasses.filter((c) => c.teacher?.user?.id === currentUser?.id);
-      const targetClasses = userClasses.length > 0 ? userClasses : fetchedClasses.slice(0, 3);
-
-      const autoBuilt = await Promise.all(
-        targetClasses.map(async (cls) => {
-          let rawTeam: any = null;
-          if (cls.teacher?.user?.id) {
-            try {
-              const syncRes = await teamsService.syncTeamFromErp({ classId: cls.id });
-              if (syncRes.data?.data) {
-                rawTeam = syncRes.data.data;
-              }
-            } catch {
-              // ignore
-            }
-          }
-          return buildTeamDataFromClass(cls, rawTeam);
-        })
-      );
-      mappedTeams.push(...autoBuilt);
-    }
-
-    // Save active list to cache
-    try {
-      localStorage.setItem('preskool_synced_teams_v1', JSON.stringify(mappedTeams));
-    } catch {
-      // ignore
-    }
-
-    setTeams(mappedTeams);
-
-    if (mappedTeams.length > 0) {
-      const currentSelectedExists = mappedTeams.some((t) => t.id === selectedTeamId);
-      if (!currentSelectedExists) {
-        setSelectedTeamId(mappedTeams[0].id);
-        if (mappedTeams[0].channels && mappedTeams[0].channels.length > 0) {
-          setSelectedChannelId(mappedTeams[0].channels[0].id);
-        }
-      }
-    }
-
-    setLoadingTeams(false);
   };
 
   useEffect(() => {
-    loadWorkspaceData();
-  }, [currentUser?.id]);
+    const initData = async () => {
+      try {
+        const meRes = await userService.getMe();
+        if (meRes.data) {
+          setCurrentUser(meRes.data);
+        }
+      } catch {
+        // fallback to prop
+      }
 
-  // Sync Team from ERP
-  const handleSyncFromErp = async (e: React.FormEvent) => {
+      loadWorkspaceResources();
+      await fetchMyTeams();
+    };
+
+    initData();
+  }, [user]);
+
+  // ============================================================
+  // 3. ACTION HANDLERS
+  // ============================================================
+  const handleSelectTeam = async (teamId: string) => {
+    if (selectedTeamId === teamId) return;
+    setSelectedTeamId(teamId);
+    await fetchTeamDetail(teamId);
+  };
+
+  const handleStartInstantMeeting = (title?: string, customRoomCode?: string) => {
+    const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const roomCode = customRoomCode || `meet-${Math.random().toString(36).substring(2, 9)}`;
+    const meetingId =
+      customRoomCode && UUID_REGEX.test(customRoomCode)
+        ? customRoomCode
+        : `adhoc-${Date.now()}`;
+    setActiveMeeting({
+      id: meetingId,
+      title:
+        title ||
+        (activeChannel
+          ? `Họp: ${activeChannel.displayName || activeChannel.name}`
+          : 'Họp Trực Tuyến Nhanh'),
+      startTime: new Date().toISOString(),
+      endTime: new Date(Date.now() + 7200000).toISOString(),
+      roomCode,
+      isLive: true,
+      hostName: currentUser?.fullName || currentUser?.profile?.fullName || 'Chủ tọa',
+    });
+  };
+
+  const handleCreateTeamFromClass = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSyncing(true);
-    setSyncError(null);
-    setSyncSuccessMsg(null);
+    setCreateTeamError(null);
+    setCreateTeamSuccessMsg(null);
 
     const payload =
       syncType === 'CLASS'
-        ? { classId: selectedClassToSync }
-        : { homeroomClassId: selectedHomeroomToSync };
+        ? { classId: selectedClassId }
+        : { homeroomClassId: selectedHomeroomId };
 
-    const matchedClass = erpClasses.find((c) => c.id === selectedClassToSync);
-    const matchedHomeroom = erpHomerooms.find((h) => h.id === selectedHomeroomToSync);
-
-    const hasTeacherUser = Boolean(matchedClass?.teacher?.user?.id);
-    const hasAdvisorUser = Boolean(matchedHomeroom?.advisor?.user?.id);
-
-    // If ERP class has no linked teacher user account, Backend POST /teams/sync will 100% fail with 400
-    // "Giảng viên lớp học phần chưa được gán tài khoản User để làm Team Owner".
-    // Initialize locally directly without sending a failing HTTP request!
-    if (syncType === 'CLASS' && matchedClass && !hasTeacherUser) {
-      const fallbackTeam = await buildTeamDataFromClass(matchedClass);
-      setTeams((prev) => {
-        const filtered = prev.filter((t) => t.id !== fallbackTeam.id && (!fallbackTeam.classId || t.classId !== fallbackTeam.classId));
-        const updated = [fallbackTeam, ...filtered];
-        try {
-          localStorage.setItem('preskool_synced_teams_v1', JSON.stringify(updated));
-        } catch {}
-        return updated;
-      });
-
-      setSelectedTeamId(fallbackTeam.id);
-      if (fallbackTeam.channels && fallbackTeam.channels.length > 0) {
-        setSelectedChannelId(fallbackTeam.channels[0].id);
-      }
-
-      setSyncSuccessMsg('Đã khởi tạo không gian Nhóm trực tiếp từ dữ liệu Lớp học phần ERP (Gán bạn làm Chủ nhóm)!');
-      setTimeout(() => {
-        setShowSyncModal(false);
-        setSyncSuccessMsg(null);
-      }, 1200);
-      setSyncing(false);
+    if (syncType === 'CLASS' && !selectedClassId) {
+      setCreateTeamError('Vui lòng chọn Lớp học phần cần tạo nhóm.');
+      return;
+    }
+    if (syncType === 'HOMEROOM' && !selectedHomeroomId) {
+      setCreateTeamError('Vui lòng chọn Lớp sinh hoạt cần tạo nhóm.');
       return;
     }
 
-    if (syncType === 'HOMEROOM' && matchedHomeroom && !hasAdvisorUser) {
-      const fallbackTeam = buildTeamDataFromHomeroom(matchedHomeroom);
-      setTeams((prev) => {
-        const filtered = prev.filter((t) => t.id !== fallbackTeam.id);
-        const updated = [fallbackTeam, ...filtered];
-        try {
-          localStorage.setItem('preskool_synced_teams_v1', JSON.stringify(updated));
-        } catch {}
-        return updated;
-      });
-
-      setSelectedTeamId(fallbackTeam.id);
-      if (fallbackTeam.channels && fallbackTeam.channels.length > 0) {
-        setSelectedChannelId(fallbackTeam.channels[0].id);
-      }
-
-      setSyncSuccessMsg('Đã khởi tạo không gian Nhóm trực tiếp từ dữ liệu Lớp sinh hoạt ERP!');
-      setTimeout(() => {
-        setShowSyncModal(false);
-        setSyncSuccessMsg(null);
-      }, 1200);
-      setSyncing(false);
-      return;
-    }
-
+    setCreatingTeamFromClass(true);
     try {
       const res = await teamsService.syncTeamFromErp(payload);
-      const rawTeam = res.data?.data;
+      const createdTeam = res.data?.data;
 
-      let newTeam: TeamData;
-      if (syncType === 'CLASS' && matchedClass) {
-        newTeam = await buildTeamDataFromClass(matchedClass, rawTeam);
-      } else if (syncType === 'HOMEROOM' && matchedHomeroom) {
-        newTeam = buildTeamDataFromHomeroom(matchedHomeroom, rawTeam);
+      // Làm mới danh sách nhóm từ GET /api/v1/teams/my
+      const updatedMyTeams = await fetchMyTeams();
+
+      const isMember = updatedMyTeams.some((t) => t.id === createdTeam?.id);
+
+      if (isMember && createdTeam?.id) {
+        setSelectedTeamId(createdTeam.id);
+        await fetchTeamDetail(createdTeam.id, updatedMyTeams);
+        setCreateTeamSuccessMsg('Đã tạo nhóm lớp học thành công!');
+        setTimeout(() => {
+          setShowCreateFromClassModal(false);
+          setCreateTeamSuccessMsg(null);
+        }, 800);
       } else {
-        newTeam = {
-          id: rawTeam?.id || `team-sync-${Date.now()}`,
-          name: rawTeam?.name || 'Nhóm Đào Tạo ERP',
-          role: 'OWNER',
-          channelsCount: 2,
-          membersCount: 1,
-          channels: [
-            { id: 'gen', teamId: 'team', name: 'general', displayName: '📢 Kênh Chung', type: 'PUBLIC', isGeneral: true },
-            { id: 'qa', teamId: 'team', name: 'q-and-a', displayName: '💬 Thảo Luận', type: 'PUBLIC' },
-          ],
-          members: [],
-        };
+        // ADMIN không nằm trong danh sách thành viên của lớp này: KHÔNG gọi fetchTeamDetail
+        setCreateTeamSuccessMsg(
+          'Đã tạo nhóm lớp học thành công! Giảng viên phụ trách và sinh viên của lớp đã được thêm vào nhóm.'
+        );
       }
-
-      setTeams((prev) => {
-        const filtered = prev.filter((t) => t.id !== newTeam.id && (!newTeam.classId || t.classId !== newTeam.classId));
-        const updated = [newTeam, ...filtered];
-        try {
-          localStorage.setItem('preskool_synced_teams_v1', JSON.stringify(updated));
-        } catch {}
-        return updated;
-      });
-
-      setSelectedTeamId(newTeam.id);
-      if (newTeam.channels && newTeam.channels.length > 0) {
-        setSelectedChannelId(newTeam.channels[0].id);
-      }
-
-      setSyncSuccessMsg(res.data?.message || 'Đồng bộ Team từ ERP thành công!');
-      setTimeout(() => {
-        setShowSyncModal(false);
-        setSyncSuccessMsg(null);
-      }, 1200);
     } catch (err: any) {
-      // Fallback if unexpected error occurs
-      if (syncType === 'CLASS' && matchedClass) {
-        const fallbackTeam = await buildTeamDataFromClass(matchedClass);
-        setTeams((prev) => {
-          const filtered = prev.filter((t) => t.id !== fallbackTeam.id && (!fallbackTeam.classId || t.classId !== fallbackTeam.classId));
-          const updated = [fallbackTeam, ...filtered];
-          try {
-            localStorage.setItem('preskool_synced_teams_v1', JSON.stringify(updated));
-          } catch {}
-          return updated;
-        });
-
-        setSelectedTeamId(fallbackTeam.id);
-        if (fallbackTeam.channels && fallbackTeam.channels.length > 0) {
-          setSelectedChannelId(fallbackTeam.channels[0].id);
-        }
-
-        setSyncSuccessMsg('Đã khởi tạo không gian Nhóm trực tiếp từ dữ liệu Lớp học phần ERP (Gán bạn làm Chủ nhóm)!');
-        setTimeout(() => {
-          setShowSyncModal(false);
-          setSyncSuccessMsg(null);
-        }, 1200);
-      } else if (syncType === 'HOMEROOM' && matchedHomeroom) {
-        const fallbackTeam = buildTeamDataFromHomeroom(matchedHomeroom);
-        setTeams((prev) => {
-          const filtered = prev.filter((t) => t.id !== fallbackTeam.id);
-          const updated = [fallbackTeam, ...filtered];
-          try {
-            localStorage.setItem('preskool_synced_teams_v1', JSON.stringify(updated));
-          } catch {}
-          return updated;
-        });
-
-        setSelectedTeamId(fallbackTeam.id);
-        if (fallbackTeam.channels && fallbackTeam.channels.length > 0) {
-          setSelectedChannelId(fallbackTeam.channels[0].id);
-        }
-
-        setSyncSuccessMsg('Đã khởi tạo không gian Nhóm trực tiếp từ dữ liệu Lớp sinh hoạt ERP!');
-        setTimeout(() => {
-          setShowSyncModal(false);
-          setSyncSuccessMsg(null);
-        }, 1200);
-      } else {
-        const errorMsg =
-          err.response?.data?.message ||
+      setCreateTeamError(
+        err.response?.data?.message ||
           err.message ||
-          'Không thể đồng bộ Team từ lớp này.';
-        setSyncError(errorMsg);
-      }
+          'Không thể tạo nhóm từ lớp học này.'
+      );
+    } finally {
+      setCreatingTeamFromClass(false);
     }
-    setSyncing(false);
   };
 
-  // Create Custom Team
-  const handleCreateCustomTeam = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!customTeamName.trim()) return;
-
-    setCreatingCustomTeam(true);
-    setCustomTeamError(null);
-
-    try {
-      await teamsService.createCustomTeam({
-        name: customTeamName.trim(),
-        description: customTeamDesc.trim(),
-      });
-      await loadWorkspaceData();
-      setCustomTeamName('');
-      setCustomTeamDesc('');
-      setShowCustomTeamModal(false);
-    } catch (err: any) {
-      setCustomTeamError(err.response?.data?.message || err.message || 'Lỗi khi tạo nhóm mới');
-    }
-    setCreatingCustomTeam(false);
-  };
-
-  // Create Channel inside Team
   const handleCreateChannel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newChannelDisplayName.trim() || !selectedTeamId) return;
 
     const cleanName = newChannelName.trim()
-      ? newChannelName.toLowerCase().replace(/\s+/g, '-')
-      : newChannelDisplayName.toLowerCase().replace(/[^a-z0-9]/g, '-');
+      ? newChannelName.trim().toLowerCase().replace(/\s+/g, '-')
+      : newChannelDisplayName
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '') || `channel-${Date.now()}`;
 
-    const newChanId = `${selectedTeamId}_${cleanName}_${Date.now()}`;
-    const newChan: TeamChannel = {
-      id: newChanId,
-      teamId: selectedTeamId,
-      name: cleanName,
-      displayName: newChannelDisplayName.trim(),
-      description: newChannelDesc.trim(),
-      type: newChannelType,
-    };
+    setCreatingChannel(true);
+    setCreateChannelError(null);
 
     try {
-      await teamsService.createChannel(selectedTeamId, {
+      const res = await teamsService.createChannel(selectedTeamId, {
         name: cleanName,
         displayName: newChannelDisplayName.trim(),
-        description: newChannelDesc.trim(),
+        description: newChannelDesc.trim() || undefined,
         type: newChannelType,
       });
-    } catch {
-      // Local fallback if API fails
+
+      const created = res.data?.data;
+      await fetchTeamDetail(selectedTeamId);
+      if (created?.id) {
+        setSelectedChannelId(created.id);
+      }
+
+      setNewChannelName('');
+      setNewChannelDisplayName('');
+      setNewChannelDesc('');
+      setShowCreateChannelModal(false);
+    } catch (err: any) {
+      setCreateChannelError(
+        err.response?.data?.message || err.message || 'Không thể tạo kênh mới.'
+      );
+    } finally {
+      setCreatingChannel(false);
     }
-
-    setTeams((prev) =>
-      prev.map((t) =>
-        t.id === selectedTeamId
-          ? { ...t, channels: [...(t.channels || []), newChan] }
-          : t
-      )
-    );
-
-    setSelectedChannelId(newChan.id);
-    setNewChannelName('');
-    setNewChannelDisplayName('');
-    setNewChannelDesc('');
-    setShowCreateChannelModal(false);
   };
 
-  // Quick Start Instant Meeting
-  const handleStartInstantMeeting = (title?: string, customRoomCode?: string) => {
-    const roomCode = customRoomCode || `meet-${Math.random().toString(36).substring(2, 9)}`;
-    setActiveMeeting({
-      id: `adhoc-${Date.now()}`,
-      title: title || (activeChannel ? `Họp: ${activeChannel.displayName}` : 'Họp Trực Tuyến Nhanh'),
-      startTime: new Date().toISOString(),
-      endTime: new Date(Date.now() + 7200000).toISOString(),
-      roomCode,
-      isLive: true,
-      hostName: currentUser?.fullName || 'Chủ tọa',
-    });
+  const canUserCreateChannel = (team: TeamData) => {
+    if (!currentUser?.id) return false;
+    if (team.role === 'OWNER') return true;
+    if (team.members && team.members.some((m) => m.userId === currentUser.id)) {
+      return true;
+    }
+    return false;
   };
 
-  const activeTeam = teams.find((t) => t.id === selectedTeamId) || teams[0];
+  const activeTeam = teams.find((t) => t.id === selectedTeamId);
   const activeChannel =
-    activeTeam?.channels?.find((c) => c.id === selectedChannelId) || activeTeam?.channels?.[0];
-
-  const getPresenceBadge = (p: PresenceStatus) => {
-    switch (p) {
-      case 'ONLINE':
-        return { label: 'Trực tuyến', color: 'bg-emerald-500' };
-      case 'BUSY':
-        return { label: 'Đang bận', color: 'bg-rose-500' };
-      case 'IN_A_CALL':
-        return { label: 'Trong cuộc gọi', color: 'bg-rose-500' };
-      case 'AWAY':
-        return { label: 'Vắng mặt', color: 'bg-amber-500' };
-      default:
-        return { label: 'Ngoại tuyến', color: 'bg-gray-400' };
-    }
-  };
+    activeTeam?.channels?.find((c) => c.id === selectedChannelId) ||
+    activeTeam?.channels?.[0];
 
   return (
-    <div className="h-[calc(100vh-8.5rem)] flex flex-col rounded-3xl border border-gray-200/90 bg-white shadow-xl overflow-hidden text-gray-800 select-none">
-      {/* FULLSCREEN REAL WEBRTC MEETING ROOM OVERLAY */}
-      {activeMeeting && (
-        <TeamsMeetingRoom
-          meeting={activeMeeting}
-          user={currentUser}
-          directoryUsers={directoryUsers}
-          onLeave={() => setActiveMeeting(null)}
-        />
-      )}
-
-      {/* TOP TEAMS HEADER */}
-      <header className="h-14 shrink-0 border-b border-gray-200 bg-[#464775] px-4 text-white flex items-center justify-between shadow-xs">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white text-[#464775] font-black text-sm shadow-2xs">
-            T
+    <div className="flex h-full w-full flex-col bg-gray-100 overflow-hidden text-gray-800">
+      {/* ============================================================ */}
+      {/* TOP HEADER */}
+      {/* ============================================================ */}
+      <header className="h-14 bg-[#464775] text-white px-4 flex items-center justify-between shrink-0 shadow-xs z-10">
+        <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/20 font-black text-white text-base shadow-xs">
+              T
+            </div>
+            <span className="font-bold text-sm tracking-wide hidden sm:inline">
+              PreSkool MS Teams
+            </span>
           </div>
-          <div>
-            <h2 className="text-sm font-bold tracking-tight">PreSkool MS Teams</h2>
-            <p className="text-[10px] text-violet-200">Không Gian Cộng Tác & Phòng Học Ảo Thời Gian Thực</p>
+
+          {/* Mode switch */}
+          <div className="flex items-center gap-1 bg-black/15 p-1 rounded-xl">
+            <button
+              onClick={() => setActiveView('channels')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                activeView === 'channels'
+                  ? 'bg-white text-[#464775] shadow-xs'
+                  : 'text-white/80 hover:bg-white/10'
+              }`}
+            >
+              <Hash className="h-3.5 w-3.5" />
+              <span>Nhóm & Kênh Lớp Học</span>
+            </button>
+            <button
+              onClick={() => setActiveView('meetings')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                activeView === 'meetings'
+                  ? 'bg-white text-[#464775] shadow-xs'
+                  : 'text-white/80 hover:bg-white/10'
+              }`}
+            >
+              <Video className="h-3.5 w-3.5" />
+              <span>Phòng Họp Trực Tuyến</span>
+            </button>
           </div>
         </div>
 
-        {/* Header Right Actions */}
         <div className="flex items-center gap-3">
-          {/* Socket.IO Real-time Connection Indicator */}
           {socketConnected ? (
-            <div
-              className="flex items-center gap-1.5 rounded-xl bg-emerald-500/20 text-emerald-300 px-3 py-1 text-xs font-semibold border border-emerald-500/30"
-              title={
-                socketService.mode === 'BROADCAST_MESH'
-                  ? 'Đồng bộ thời gian thực (Cloud / Multi-Tab Mesh)'
-                  : 'Đã kết nối Socket.IO thời gian thực'
-              }
-            >
-              <Wifi className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="hidden sm:inline">Đã kết nối Realtime</span>
-            </div>
+            <span className="flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
+              <Wifi className="h-3 w-3 text-emerald-400" />
+              <span className="hidden md:inline">Đã kết nối Realtime</span>
+            </span>
           ) : (
             <button
               onClick={handleManualReconnect}
-              className="flex items-center gap-1.5 rounded-xl bg-rose-500/20 text-rose-300 px-3 py-1 text-xs font-semibold border border-rose-500/40 hover:bg-rose-500/30 transition cursor-pointer"
-              title="Bấm để kết nối lại Socket.IO"
+              className="flex items-center gap-1.5 rounded-full bg-rose-500/20 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/30 transition cursor-pointer"
+              title="Bấm để thử kết nối lại Socket.IO"
             >
-              <WifiOff className="h-3.5 w-3.5 text-rose-400" />
+              <WifiOff className="h-3 w-3 text-rose-400" />
               <span>Mất kết nối (Thử lại)</span>
             </button>
           )}
 
-          {/* User Presence Dropdown */}
-          <div className="flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold backdrop-blur-md">
-            <span className={`h-2.5 w-2.5 rounded-full ${getPresenceBadge(presence).color}`} />
+          <div className="relative">
             <select
               value={presence}
               onChange={(e) => handlePresenceChange(e.target.value as PresenceStatus)}
-              className="bg-transparent text-white text-xs outline-none cursor-pointer font-medium"
+              className="appearance-none rounded-lg bg-white/15 px-3 py-1.5 pr-7 text-xs font-medium text-white outline-none hover:bg-white/20 transition cursor-pointer"
             >
-              <option value="ONLINE" className="text-gray-900">Trực tuyến</option>
-              <option value="BUSY" className="text-gray-900">Đang bận</option>
-              <option value="IN_A_CALL" className="text-gray-900">Trong cuộc gọi</option>
-              <option value="AWAY" className="text-gray-900">Vắng mặt</option>
-              <option value="OFFLINE" className="text-gray-900">Ngoại tuyến</option>
+              <option value="ONLINE" className="text-gray-900">🟢 Trực tuyến</option>
+              <option value="BUSY" className="text-gray-900">🔴 Bận</option>
+              <option value="IN_A_CALL" className="text-gray-900">📞 Đang trong cuộc gọi</option>
+              <option value="AWAY" className="text-gray-900">🟡 Vắng mặt</option>
+              <option value="OFFLINE" className="text-gray-900">⚪ Ngoại tuyến</option>
             </select>
+            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-white/70" />
           </div>
-
-          {/* Sync from ERP (Teacher/Admin only) */}
-          {isFacultyOrAdmin && (
-            <button
-              onClick={() => {
-                setSyncError(null);
-                setSyncSuccessMsg(null);
-                setShowSyncModal(true);
-              }}
-              className="flex items-center gap-1.5 rounded-xl bg-white/15 px-3 py-1.5 text-xs font-semibold hover:bg-white/25 transition cursor-pointer backdrop-blur-md"
-              title="Đồng bộ Team từ Lớp Học Phần ERP"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Đồng Bộ ERP</span>
-            </button>
-          )}
-
-          {/* Quick Meet */}
-          <button
-            onClick={() => handleStartInstantMeeting()}
-            className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-1.5 text-xs font-bold hover:bg-emerald-600 transition shadow-xs cursor-pointer"
-          >
-            <Video className="h-4 w-4" />
-            <span>Họp Ngay</span>
-          </button>
         </div>
       </header>
 
-      {/* BODY WITH LEFT TEAMS APP RAIL */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* 1. TEAMS APP RAIL (FAR LEFT) */}
-        <nav className="w-16 shrink-0 border-r border-gray-200 bg-[#ebebeb] flex flex-col items-center py-4 space-y-4">
-          <button
-            onClick={() => setActiveRail('activity')}
-            className={`flex flex-col items-center justify-center h-12 w-12 rounded-2xl transition cursor-pointer relative ${
-              activeRail === 'activity' ? 'bg-white text-[#464775] shadow-xs font-bold' : 'text-gray-600 hover:bg-gray-200'
-            }`}
-            title="Hoạt động & Lịch học"
-          >
-            <Bell className="h-5 w-5" />
-            <span className="text-[9px] mt-0.5">Hoạt động</span>
-          </button>
-
-          <button
-            onClick={() => setActiveRail('chat')}
-            className={`flex flex-col items-center justify-center h-12 w-12 rounded-2xl transition cursor-pointer ${
-              activeRail === 'chat' ? 'bg-white text-[#464775] shadow-xs font-bold' : 'text-gray-600 hover:bg-gray-200'
-            }`}
-            title="Trò chuyện 1-1 & Nhóm"
-          >
-            <MessageSquare className="h-5 w-5" />
-            <span className="text-[9px] mt-0.5">Chat</span>
-          </button>
-
-          <button
-            onClick={() => setActiveRail('teams')}
-            className={`flex flex-col items-center justify-center h-12 w-12 rounded-2xl transition cursor-pointer ${
-              activeRail === 'teams' ? 'bg-white text-[#464775] shadow-xs font-bold' : 'text-gray-600 hover:bg-gray-200'
-            }`}
-            title="Nhóm & Kênh"
-          >
-            <Users className="h-5 w-5" />
-            <span className="text-[9px] mt-0.5">Nhóm</span>
-          </button>
-
-          <button
-            onClick={() => setActiveRail('meetings')}
-            className={`flex flex-col items-center justify-center h-12 w-12 rounded-2xl transition cursor-pointer ${
-              activeRail === 'meetings' ? 'bg-white text-[#464775] shadow-xs font-bold' : 'text-gray-600 hover:bg-gray-200'
-            }`}
-            title="Quản lý cuộc họp & WebRTC"
-          >
-            <Video className="h-5 w-5" />
-            <span className="text-[9px] mt-0.5">Cuộc Họp</span>
-          </button>
-        </nav>
-
-        {/* 2. TEAMS SUB-BAR (WHEN 'teams' RAIL IS ACTIVE) */}
-        {activeRail === 'teams' && (
-          <aside className="w-64 shrink-0 border-r border-gray-200 bg-[#f5f5f7] flex flex-col">
-            <div className="p-4 border-b border-gray-200 flex items-center justify-between">
-              <h3 className="text-xs font-bold text-gray-800 uppercase tracking-wider">Danh Sách Nhóm</h3>
+      {/* ============================================================ */}
+      {/* CHANNELS VIEW (2-COLUMN LAYOUT) */}
+      {/* ============================================================ */}
+      {activeView === 'channels' && (
+        <div className="flex-1 flex overflow-hidden">
+          {/* Cột trái: Sidebar (w-72, bg-[#f5f5f7]) */}
+          <aside className="w-72 bg-[#f5f5f7] border-r border-gray-200 flex flex-col shrink-0 overflow-hidden">
+            <div className="p-3 border-b border-gray-200 flex items-center justify-between bg-white/60">
+              <span className="font-bold text-xs text-gray-800 uppercase tracking-wider">
+                Nhóm Lớp Học
+              </span>
               {isFacultyOrAdmin && (
                 <button
-                  onClick={() => setShowCustomTeamModal(true)}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 transition cursor-pointer"
-                  title="Tạo Nhóm Mới"
+                  onClick={() => {
+                    setCreateTeamError(null);
+                    setCreateTeamSuccessMsg(null);
+                    setShowCreateFromClassModal(true);
+                  }}
+                  className="flex items-center gap-1 rounded-lg bg-[#464775] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#3b3c63] transition shadow-2xs cursor-pointer"
+                  title="Tạo nhóm Teams từ Lớp học"
                 >
-                  <Plus className="h-4 w-4" />
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>+ Tạo nhóm từ Lớp học</span>
                 </button>
               )}
             </div>
 
-            {/* Teams & Channels Accordion */}
-            <div className="flex-1 overflow-y-auto p-3 space-y-3">
-              {loadingTeams ? (
-                <div className="p-4 text-center text-xs text-gray-400">
-                  <RefreshCw className="h-4 w-4 animate-spin mx-auto mb-1 text-violet-600" />
-                  Đang tải danh sách nhóm...
+            <div className="flex-1 overflow-y-auto p-2 space-y-2">
+              {loadingTeams && teams.length === 0 ? (
+                <div className="flex flex-col items-center justify-center p-8 text-center text-gray-400 text-xs space-y-2">
+                  <RefreshCw className="h-5 w-5 animate-spin text-[#464775]" />
+                  <p>Đang tải nhóm...</p>
                 </div>
               ) : teams.length === 0 ? (
-                <div className="p-4 text-center text-xs text-gray-500 space-y-2">
-                  <p className="font-semibold text-gray-700">Chưa có nhóm nào</p>
-                  <p className="text-[11px] text-gray-400">
+                <div className="p-4 text-center text-xs text-gray-500">
+                  <Users className="h-8 w-8 mx-auto text-gray-300 mb-2" />
+                  <p className="font-semibold text-gray-600">Chưa có nhóm nào</p>
+                  <p className="text-[11px] text-gray-400 mt-1">
                     {isFacultyOrAdmin
-                      ? 'Giảng viên có thể bấm "Đồng Bộ ERP" để tự động tạo nhóm từ lớp học phần.'
-                      : 'Bạn chưa được thêm vào nhóm học phần nào.'}
+                      ? 'Bấm "+ Tạo nhóm từ Lớp học" ở trên để bắt đầu.'
+                      : 'Vui lòng chờ Giảng viên tạo nhóm cho lớp của bạn.'}
                   </p>
-                  {isFacultyOrAdmin && (
-                    <button
-                      onClick={() => setShowSyncModal(true)}
-                      className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-700 transition cursor-pointer"
-                    >
-                      Đồng Bộ ERP Ngay
-                    </button>
-                  )}
                 </div>
               ) : (
                 teams.map((t) => {
-                  const isTeamActive = t.id === selectedTeamId;
+                  const isSelected = t.id === selectedTeamId;
                   return (
-                    <div key={t.id} className="space-y-1">
-                      <div
-                        onClick={() => {
-                          setSelectedTeamId(t.id);
-                          if (t.channels && t.channels.length > 0) {
-                            setSelectedChannelId(t.channels[0].id);
-                          }
-                        }}
-                        className={`flex items-center justify-between p-2 rounded-xl cursor-pointer transition ${
-                          isTeamActive ? 'bg-white shadow-2xs font-bold text-gray-900' : 'hover:bg-gray-200/60 text-gray-700'
+                    <div
+                      key={t.id}
+                      className="rounded-xl overflow-hidden bg-white border border-gray-200/80 shadow-2xs transition"
+                    >
+                      <button
+                        onClick={() => handleSelectTeam(t.id)}
+                        className={`w-full text-left p-2.5 flex items-start gap-2.5 transition cursor-pointer ${
+                          isSelected ? 'bg-violet-50/80 font-semibold' : 'hover:bg-gray-50'
                         }`}
                       >
-                        <div className="flex items-center gap-2 truncate">
-                          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-violet-100 text-violet-800 text-xs font-bold">
-                            {t.name.charAt(0)}
-                          </div>
-                          <span className="text-xs truncate">{t.name}</span>
+                        <div
+                          className={`flex h-8 w-8 items-center justify-center rounded-lg font-bold text-xs shrink-0 ${
+                            isSelected ? 'bg-[#464775] text-white' : 'bg-gray-200 text-gray-700'
+                          }`}
+                        >
+                          {t.name.slice(0, 2).toUpperCase()}
                         </div>
-                        <ChevronDown className="h-3.5 w-3.5 text-gray-400 shrink-0" />
-                      </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs font-bold text-gray-900 truncate">{t.name}</p>
+                          <p className="text-[10px] text-gray-500 truncate">
+                            {t.channelsCount || t.channels?.length || 0} kênh •{' '}
+                            {t.membersCount || t.members?.length || 1} thành viên
+                          </p>
+                        </div>
+                      </button>
 
-                      {/* Channels list under active team */}
-                      {isTeamActive && (
-                        <div className="pl-6 space-y-0.5 pt-1">
-                          {t.channels?.map((chan) => {
-                            const isChanActive = chan.id === selectedChannelId;
-                            return (
-                              <div
-                                key={chan.id}
-                                onClick={() => setSelectedChannelId(chan.id)}
-                                className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition ${
-                                  isChanActive
-                                    ? 'bg-violet-600 text-white font-bold shadow-2xs'
-                                    : 'text-gray-600 hover:bg-gray-200 hover:text-gray-900'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2 truncate">
-                                  {chan.type === 'PRIVATE' ? (
-                                    <Lock className="h-3.5 w-3.5 shrink-0" />
-                                  ) : (
-                                    <Hash className="h-3.5 w-3.5 shrink-0" />
-                                  )}
-                                  <span className="truncate">{chan.displayName || chan.name}</span>
-                                </div>
-                              </div>
-                            );
-                          })}
+                      {isSelected && (
+                        <div className="border-t border-gray-100 bg-gray-50/70 p-1.5 space-y-0.5">
+                          {loadingDetail && (!t.channels || t.channels.length === 0) ? (
+                            <div className="flex items-center gap-2 p-2 text-[11px] text-gray-400">
+                              <RefreshCw className="h-3 w-3 animate-spin text-[#464775]" />
+                              <span>Đang tải kênh...</span>
+                            </div>
+                          ) : (
+                            <>
+                              {t.channels?.map((chan) => {
+                                const isChanActive = chan.id === selectedChannelId;
+                                return (
+                                  <button
+                                    key={chan.id}
+                                    onClick={() => setSelectedChannelId(chan.id)}
+                                    className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs transition cursor-pointer ${
+                                      isChanActive
+                                        ? 'bg-violet-100/90 text-[#464775] font-bold'
+                                        : 'text-gray-700 hover:bg-gray-200/60'
+                                    }`}
+                                  >
+                                    {chan.type === 'PRIVATE' ? (
+                                      <Lock className="h-3 w-3 shrink-0 text-gray-400" />
+                                    ) : chan.isGeneral || chan.isAnnouncementOnly ? (
+                                      <span className="text-xs shrink-0">📢</span>
+                                    ) : (
+                                      <Hash className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                                    )}
+                                    <span className="truncate">
+                                      {chan.displayName || chan.name}
+                                    </span>
+                                  </button>
+                                );
+                              })}
 
-                          {/* Add Channel Button (Owner/Teacher only) */}
-                          {isFacultyOrAdmin && (
-                            <button
-                              onClick={() => setShowCreateChannelModal(true)}
-                              className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-violet-700 hover:underline cursor-pointer"
-                            >
-                              <Plus className="h-3 w-3" />
-                              <span>Tạo Kênh Mới</span>
-                            </button>
+                              {canUserCreateChannel(t) && (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setCreateChannelError(null);
+                                    setSelectedTeamId(t.id);
+                                    setShowCreateChannelModal(true);
+                                  }}
+                                  className="flex items-center gap-1.5 w-full px-2.5 py-1.5 text-[11px] font-semibold text-[#464775] hover:bg-violet-50 rounded-lg transition cursor-pointer mt-1"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  <span>+ Tạo kênh</span>
+                                </button>
+                              )}
+                            </>
                           )}
                         </div>
                       )}
@@ -1127,221 +748,247 @@ export default function TeamsTab({ user }: { user: any }) {
               )}
             </div>
           </aside>
-        )}
 
-        {/* 3. MAIN WORKSPACE CONTENT */}
-        <main className="flex-1 overflow-hidden bg-white flex flex-col">
-          {/* TAB: TEAMS (CHANNELS) */}
-          {activeRail === 'teams' && activeChannel && activeTeam && (
-            <TeamsChannelChat
-              team={activeTeam}
-              channel={activeChannel}
-              user={currentUser}
-              onStartMeeting={(roomCode, title) =>
-                handleStartInstantMeeting(
-                  title || `Họp Kênh: #${activeChannel?.name || 'general'}`,
-                  roomCode
-                )
-              }
-            />
-          )}
-
-          {/* TAB: CHAT (DIRECT & GROUP) */}
-          {activeRail === 'chat' && (
-            <TeamsDirectChat
-              user={currentUser}
-              directoryUsers={directoryUsers}
-              presenceMap={presenceMap}
-              onStartVideoCall={(roomCode, meetingTitle) =>
-                setActiveMeeting({
-                  id: `call-${Date.now()}`,
-                  title: meetingTitle || 'Cuộc gọi trực tuyến',
-                  startTime: new Date().toISOString(),
-                  endTime: new Date(Date.now() + 3600000).toISOString(),
-                  roomCode,
-                  isLive: true,
-                  hostName: currentUser?.fullName || 'Người gọi',
-                })
-              }
-            />
-          )}
-
-          {/* TAB: MEETINGS (LMS VIRTUAL CLASSROOMS & WEBRTC HUB) */}
-          {activeRail === 'meetings' && (
-            <TeamsMeetingsHub
-              user={currentUser}
-              classes={erpClasses}
-              directoryUsers={directoryUsers}
-              presenceMap={presenceMap}
-              onJoinMeeting={(meetingData) => setActiveMeeting(meetingData)}
-            />
-          )}
-
-          {/* TAB: ACTIVITY & UNIFIED CALENDAR */}
-          {activeRail === 'activity' && (
-            <div className="flex-1 flex flex-col overflow-hidden">
-              <div className="h-12 border-b border-gray-200 bg-gray-50 px-6 flex items-center gap-4 text-xs font-bold text-gray-600">
-                <button
-                  onClick={() => setActivitySubTab('feed')}
-                  className={`flex items-center gap-2 h-full border-b-2 transition cursor-pointer ${
-                    activitySubTab === 'feed'
-                      ? 'border-violet-600 text-violet-700 font-extrabold'
-                      : 'border-transparent hover:text-gray-900'
-                  }`}
-                >
-                  <Bell className="h-4 w-4" />
-                  <span>Bảng Tin Hoạt Động</span>
-                </button>
-                <button
-                  onClick={() => setActivitySubTab('calendar')}
-                  className={`flex items-center gap-2 h-full border-b-2 transition cursor-pointer ${
-                    activitySubTab === 'calendar'
-                      ? 'border-violet-600 text-violet-700 font-extrabold'
-                      : 'border-transparent hover:text-gray-900'
-                  }`}
-                >
-                  <Calendar className="h-4 w-4" />
-                  <span>Thời Khóa Biểu & Lịch Hẹn 1-1</span>
-                </button>
+          {/* Cột phải: Main Area (flex-1) */}
+          <main className="flex-1 flex flex-col bg-white overflow-hidden">
+            {(loadingTeams || loadingDetail) && !activeChannel ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-gray-500 text-xs space-y-3">
+                <RefreshCw className="h-8 w-8 text-[#464775] animate-spin" />
+                <p className="font-semibold text-gray-600">
+                  Đang tải không gian nhóm và kênh...
+                </p>
               </div>
-
-              <div className="flex-1 overflow-y-auto p-6">
-                {activitySubTab === 'feed' ? (
-                  <TeamsActivityFeed
-                    onNavigateToMeeting={(title) => handleStartInstantMeeting(title)}
-                    onNavigateToChannel={() => setActiveRail('teams')}
-                  />
+            ) : activeTeam && activeChannel ? (
+              <TeamsChannelChat
+                team={activeTeam}
+                channel={activeChannel}
+                user={currentUser}
+                onStartMeeting={(roomCode, title) =>
+                  handleStartInstantMeeting(
+                    title || `Họp Kênh: #${activeChannel?.name || 'general'}`,
+                    roomCode
+                  )
+                }
+              />
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-xs space-y-3">
+                <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gray-100 text-gray-400">
+                  <Users className="h-8 w-8" />
+                </div>
+                {isAdmin ? (
+                  <div className="max-w-md space-y-2">
+                    <p className="font-bold text-gray-800 text-sm">Chào mừng Quản trị viên</p>
+                    <p className="text-gray-500 leading-relaxed">
+                      Bạn đang đăng nhập với vai trò Quản trị viên (ADMIN). Hiện tại danh sách nhóm của bạn chưa có nhóm nào mà bạn là thành viên. Bạn có thể bấm nút bên dưới để tạo nhóm lớp học từ Lớp học phần hoặc Lớp sinh hoạt.
+                    </p>
+                    <button
+                      onClick={() => {
+                        setCreateTeamError(null);
+                        setCreateTeamSuccessMsg(null);
+                        setShowCreateFromClassModal(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#464775] px-4 py-2 font-bold text-white hover:bg-[#3b3c63] transition shadow-xs cursor-pointer mt-2"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>+ Tạo nhóm từ Lớp học</span>
+                    </button>
+                  </div>
+                ) : isTeacher ? (
+                  <div className="max-w-md space-y-2">
+                    <p className="font-bold text-gray-800 text-sm">Chưa có nhóm lớp học</p>
+                    <p className="text-gray-500 leading-relaxed">
+                      Bạn chưa có nhóm lớp học phần nào trên Teams. Vui lòng bấm tạo nhóm để tự động thêm sinh viên và thiết lập kênh học tập trực tuyến.
+                    </p>
+                    <button
+                      onClick={() => {
+                        setCreateTeamError(null);
+                        setCreateTeamSuccessMsg(null);
+                        setShowCreateFromClassModal(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#464775] px-4 py-2 font-bold text-white hover:bg-[#3b3c63] transition shadow-xs cursor-pointer mt-2"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>+ Tạo nhóm từ Lớp học</span>
+                    </button>
+                  </div>
+                ) : isStudent ? (
+                  <div className="max-w-md space-y-2">
+                    <p className="font-bold text-gray-800 text-sm">Chưa có nhóm lớp học</p>
+                    <p className="text-gray-500 leading-relaxed">
+                      Bạn chưa có nhóm lớp học phần nào được khởi tạo trên Teams. Vui lòng chờ Giảng viên tạo nhóm cho lớp học phần của bạn.
+                    </p>
+                  </div>
                 ) : (
-                  <TeamsCalendarAppointments
-                    user={currentUser}
-                    directoryUsers={directoryUsers}
-                    classes={erpClasses}
-                    onJoinMeeting={(title, meetingUrl) => {
-                      const code = meetingUrl
-                        ? meetingUrl.replace(/^https?:\/\/.*\/room\//, '')
-                        : undefined;
-                      handleStartInstantMeeting(title, code);
-                    }}
-                  />
+                  <div className="max-w-md space-y-2">
+                    <p className="font-bold text-gray-800 text-sm">Chưa có nhóm lớp học</p>
+                    <p className="text-gray-500 leading-relaxed">
+                      Vui lòng chọn một nhóm và kênh để xem nội dung.
+                    </p>
+                  </div>
                 )}
               </div>
-            </div>
-          )}
-        </main>
-      </div>
+            )}
+          </main>
+        </div>
+      )}
 
-      {/* MODAL: ĐỒNG BỘ TEAM TỪ ERP ĐÀO TẠO (POST /api/v1/teams/sync) */}
-      {showSyncModal && (
+      {/* ============================================================ */}
+      {/* MEETINGS VIEW */}
+      {/* ============================================================ */}
+      {activeView === 'meetings' && (
+        <div className="flex-1 flex overflow-hidden">
+          <TeamsMeetingsHub
+            user={currentUser}
+            classes={erpClasses}
+            directoryUsers={directoryUsers}
+            presenceMap={presenceMap}
+            onJoinMeeting={(meetingData) => setActiveMeeting(meetingData)}
+          />
+        </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* FULLSCREEN MEETING ROOM OVERLAY */}
+      {/* ============================================================ */}
+      {activeMeeting && (
+        <TeamsMeetingRoom
+          meeting={activeMeeting}
+          user={currentUser}
+          directoryUsers={directoryUsers}
+          onLeave={() => setActiveMeeting(null)}
+        />
+      )}
+
+      {/* ============================================================ */}
+      {/* MODAL: TẠO NHÓM TỪ LỚP HỌC */}
+      {/* ============================================================ */}
+      {showCreateFromClassModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl space-y-4 animate-in fade-in">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <div>
-                <h3 className="text-base font-bold text-gray-900">Đồng Bộ Team Từ ERP Đào Tạo</h3>
-                <p className="text-xs text-gray-500">Gọi API POST /api/v1/teams/sync lưu Database thực tế</p>
-              </div>
-              <button onClick={() => setShowSyncModal(false)} className="text-gray-400 hover:text-gray-600">
-                ✕
+              <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                <Users className="h-4 w-4 text-[#464775]" />
+                <span>Tạo nhóm từ Lớp học</span>
+              </h3>
+              <button
+                onClick={() => setShowCreateFromClassModal(false)}
+                className="text-gray-400 hover:text-gray-600 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
               </button>
             </div>
 
-            {/* Error or Success Feedback */}
-            {syncError && (
-              <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-center gap-2">
-                <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-                <span>{syncError}</span>
-              </div>
-            )}
-            {syncSuccessMsg && (
-              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-800 flex items-center gap-2">
-                <span className="font-bold">✓</span>
-                <span>{syncSuccessMsg}</span>
+            {createTeamError && (
+              <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{createTeamError}</span>
               </div>
             )}
 
-            <form onSubmit={handleSyncFromErp} className="space-y-4 text-xs">
-              {/* Sync Type */}
-              <div className="flex rounded-xl bg-gray-100 p-1 font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setSyncType('CLASS')}
-                  className={`flex-1 py-1.5 rounded-lg transition cursor-pointer ${
-                    syncType === 'CLASS' ? 'bg-white text-violet-700 shadow-xs' : 'text-gray-600'
-                  }`}
-                >
-                  Lớp Học Phần (classId)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSyncType('HOMEROOM')}
-                  className={`flex-1 py-1.5 rounded-lg transition cursor-pointer ${
-                    syncType === 'HOMEROOM' ? 'bg-white text-violet-700 shadow-xs' : 'text-gray-600'
-                  }`}
-                >
-                  Lớp Sinh Hoạt (homeroomClassId)
-                </button>
+            {createTeamSuccessMsg && (
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-800 flex items-start gap-2">
+                <CheckCircle className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                <span>{createTeamSuccessMsg}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleCreateTeamFromClass} className="space-y-4 text-xs">
+              <div>
+                <label className="font-semibold text-gray-700 block mb-1.5">Loại Lớp Học</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSyncType('CLASS')}
+                    className={`py-2 px-3 rounded-xl border text-center font-semibold transition cursor-pointer ${
+                      syncType === 'CLASS'
+                        ? 'border-[#464775] bg-violet-50 text-[#464775]'
+                        : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+                    }`}
+                  >
+                    Lớp Học Phần
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSyncType('HOMEROOM')}
+                    className={`py-2 px-3 rounded-xl border text-center font-semibold transition cursor-pointer ${
+                      syncType === 'HOMEROOM'
+                        ? 'border-[#464775] bg-violet-50 text-[#464775]'
+                        : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+                    }`}
+                  >
+                    Lớp Sinh Hoạt
+                  </button>
+                </div>
               </div>
 
               {syncType === 'CLASS' ? (
                 <div>
-                  <label className="font-semibold text-gray-700 block mb-1">Chọn Lớp Học Phần ERP</label>
-                  <select
-                    value={selectedClassToSync}
-                    onChange={(e) => setSelectedClassToSync(e.target.value)}
-                    className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-violet-500"
-                  >
-                    {erpClasses.map((cls) => {
-                      const teacherName =
-                        cls.teacher?.user?.profile?.fullName || (cls.teacher as any)?.name;
-                      return (
+                  <label className="font-semibold text-gray-700 block mb-1">
+                    Chọn Lớp Học Phần *
+                  </label>
+                  {erpClasses.length === 0 ? (
+                    <p className="text-gray-400 italic">Chưa tải được danh sách lớp học phần.</p>
+                  ) : (
+                    <select
+                      value={selectedClassId}
+                      onChange={(e) => setSelectedClassId(e.target.value)}
+                      className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-[#464775]"
+                      required
+                    >
+                      <option value="">-- Chọn lớp học phần --</option>
+                      {erpClasses.map((cls) => (
                         <option key={cls.id} value={cls.id}>
-                          {teacherName
-                            ? `✅ ${cls.code} - ${cls.course?.name || 'Lớp Học Phần'} (GV: ${teacherName})`
-                            : `⚡ ${cls.code} - ${cls.course?.name || 'Lớp Học Phần'} (Khởi tạo nhanh với quyền GV hiện tại)`}
+                          {cls.code} - {cls.course?.name || 'Học phần'}{' '}
+                          {cls.teacher
+                            ? `(GV: ${cls.teacher.user?.profile?.fullName || cls.teacher.name || 'Chưa gán'})`
+                            : ''}
                         </option>
-                      );
-                    })}
-                  </select>
+                      ))}
+                    </select>
+                  )}
                 </div>
               ) : (
                 <div>
-                  <label className="font-semibold text-gray-700 block mb-1">Chọn Lớp Sinh Hoạt ERP</label>
-                  <select
-                    value={selectedHomeroomToSync}
-                    onChange={(e) => setSelectedHomeroomToSync(e.target.value)}
-                    className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-violet-500"
-                  >
-                    {erpHomerooms.map((hr) => (
-                      <option key={hr.id} value={hr.id}>
-                        {hr.code} - {hr.name}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="font-semibold text-gray-700 block mb-1">
+                    Chọn Lớp Sinh Hoạt *
+                  </label>
+                  {erpHomerooms.length === 0 ? (
+                    <p className="text-gray-400 italic">Chưa tải được danh sách lớp sinh hoạt.</p>
+                  ) : (
+                    <select
+                      value={selectedHomeroomId}
+                      onChange={(e) => setSelectedHomeroomId(e.target.value)}
+                      className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-[#464775]"
+                      required
+                    >
+                      <option value="">-- Chọn lớp sinh hoạt --</option>
+                      {erpHomerooms.map((hr) => (
+                        <option key={hr.id} value={hr.id}>
+                          {hr.code} - {hr.name}{' '}
+                          {hr.advisor
+                            ? `(CVHT: ${hr.advisor.user?.profile?.fullName || 'Chưa gán'})`
+                            : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
               )}
 
-              <div className="rounded-2xl bg-violet-50 border border-violet-200 p-3.5 text-violet-900 space-y-1">
-                <p className="font-bold">Quy trình tự động hóa của Backend:</p>
-                <ul className="text-[11px] list-disc list-inside space-y-0.5 text-violet-800">
-                  <li>Tạo bản ghi <code>Team</code> thực sự trong PostgreSQL.</li>
-                  <li>Khởi tạo sẵn 2 kênh chuẩn: <code>#general</code> và <code>#q-and-a</code>.</li>
-                  <li>Tự động liên kết Giảng viên làm <strong>OWNER</strong> và Sinh viên làm <strong>MEMBER</strong>.</li>
-                </ul>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
                 <button
                   type="button"
-                  onClick={() => setShowSyncModal(false)}
+                  onClick={() => setShowCreateFromClassModal(false)}
                   className="rounded-xl border border-gray-200 px-4 py-2 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
                 >
-                  Hủy
+                  Đóng
                 </button>
                 <button
                   type="submit"
-                  disabled={syncing}
-                  className="rounded-xl bg-violet-600 px-5 py-2 font-bold text-white hover:bg-violet-700 disabled:opacity-50 transition cursor-pointer"
+                  disabled={creatingTeamFromClass}
+                  className="rounded-xl bg-[#464775] px-4 py-2 font-bold text-white hover:bg-[#3b3c63] disabled:opacity-50 transition cursor-pointer"
                 >
-                  {syncing ? 'Đang Đồng Bộ...' : 'Bắt Đầu Đồng Bộ'}
+                  {creatingTeamFromClass ? 'Đang tạo...' : 'Tạo Nhóm'}
                 </button>
               </div>
             </form>
@@ -1349,96 +996,57 @@ export default function TeamsTab({ user }: { user: any }) {
         </div>
       )}
 
-      {/* MODAL: TẠO NHÓM MỚI (CUSTOM TEAM) */}
-      {showCustomTeamModal && (
+      {/* ============================================================ */}
+      {/* MODAL: TẠO KÊNH MỚI */}
+      {/* ============================================================ */}
+      {showCreateChannelModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl animate-in fade-in space-y-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="text-base font-bold text-gray-900">Tạo Nhóm Mới (Custom Team)</h3>
-              <button onClick={() => setShowCustomTeamModal(false)} className="text-gray-400 hover:text-gray-600">✕</button>
+              <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                <Hash className="h-4 w-4 text-[#464775]" />
+                <span>Tạo Kênh Mới Trong Nhóm</span>
+              </h3>
+              <button
+                onClick={() => setShowCreateChannelModal(false)}
+                className="text-gray-400 hover:text-gray-600 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
 
-            {customTeamError && (
-              <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800">
-                {customTeamError}
+            {createChannelError && (
+              <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{createChannelError}</span>
               </div>
             )}
 
-            <form onSubmit={handleCreateCustomTeam} className="space-y-4 text-xs">
-              <div>
-                <label className="font-semibold text-gray-700 block mb-1">Tên Nhóm *</label>
-                <input
-                  type="text"
-                  placeholder="Ví dụ: CLB Tin Học & Nghiên Cứu..."
-                  value={customTeamName}
-                  onChange={(e) => setCustomTeamName(e.target.value)}
-                  className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-violet-500"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="font-semibold text-gray-700 block mb-1">Mô Tả Mục Tiêu Nhóm</label>
-                <textarea
-                  rows={3}
-                  value={customTeamDesc}
-                  onChange={(e) => setCustomTeamDesc(e.target.value)}
-                  placeholder="Mô tả về hoạt động của nhóm..."
-                  className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-violet-500"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCustomTeamModal(false)}
-                  className="rounded-xl border border-gray-200 px-4 py-2 font-semibold text-gray-600"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  disabled={creatingCustomTeam}
-                  className="rounded-xl bg-violet-600 px-5 py-2 font-bold text-white hover:bg-violet-700 disabled:opacity-50"
-                >
-                  {creatingCustomTeam ? 'Đang Tạo...' : 'Tạo Nhóm'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: TẠO KÊNH MỚI */}
-      {showCreateChannelModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl animate-in fade-in space-y-4">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="text-base font-bold text-gray-900">Tạo Kênh Mới Trong Nhóm</h3>
-              <button onClick={() => setShowCreateChannelModal(false)} className="text-gray-400 hover:text-gray-600">✕</button>
-            </div>
-
             <form onSubmit={handleCreateChannel} className="space-y-4 text-xs">
               <div>
-                <label className="font-semibold text-gray-700 block mb-1">Tên Hiển Thị Của Kênh *</label>
+                <label className="font-semibold text-gray-700 block mb-1">
+                  Tên Hiển Thị Của Kênh *
+                </label>
                 <input
                   type="text"
-                  placeholder="Ví dụ: 🔬 Thảo Luận Đề Tài 2..."
+                  placeholder="Ví dụ: 🔬 Thảo Luận Đề Tài 1..."
                   value={newChannelDisplayName}
                   onChange={(e) => setNewChannelDisplayName(e.target.value)}
-                  className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-violet-500"
+                  className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-[#464775]"
                   required
                 />
               </div>
 
               <div>
-                <label className="font-semibold text-gray-700 block mb-1">Mã Định Danh Kênh (Slug)</label>
+                <label className="font-semibold text-gray-700 block mb-1">
+                  Mã Định Danh Kênh (Slug)
+                </label>
                 <input
                   type="text"
-                  placeholder="nhom-2-research (chữ thường, không dấu)"
+                  placeholder="thao-luan-de-tai-1 (chữ thường, không dấu)"
                   value={newChannelName}
                   onChange={(e) => setNewChannelName(e.target.value)}
-                  className="w-full rounded-xl border border-gray-200 p-2.5 outline-none font-mono"
+                  className="w-full rounded-xl border border-gray-200 p-2.5 outline-none font-mono text-[11px]"
                 />
               </div>
 
@@ -1446,8 +1054,8 @@ export default function TeamsTab({ user }: { user: any }) {
                 <label className="font-semibold text-gray-700 block mb-1">Loại Kênh</label>
                 <select
                   value={newChannelType}
-                  onChange={(e: any) => setNewChannelType(e.target.value)}
-                  className="w-full rounded-xl border border-gray-200 p-2.5 outline-none"
+                  onChange={(e) => setNewChannelType(e.target.value as 'PUBLIC' | 'PRIVATE')}
+                  className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-[#464775]"
                 >
                   <option value="PUBLIC">Công khai (Mọi thành viên nhóm đều thấy)</option>
                   <option value="PRIVATE">Riêng tư (Chỉ thành viên được chỉ định)</option>
@@ -1460,23 +1068,25 @@ export default function TeamsTab({ user }: { user: any }) {
                   rows={2}
                   value={newChannelDesc}
                   onChange={(e) => setNewChannelDesc(e.target.value)}
-                  className="w-full rounded-xl border border-gray-200 p-2.5 outline-none"
+                  placeholder="Mô tả mục đích của kênh..."
+                  className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-[#464775]"
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
                 <button
                   type="button"
                   onClick={() => setShowCreateChannelModal(false)}
-                  className="rounded-xl border border-gray-200 px-4 py-2 font-semibold text-gray-600"
+                  className="rounded-xl border border-gray-200 px-4 py-2 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-violet-600 px-5 py-2 font-bold text-white hover:bg-violet-700"
+                  disabled={creatingChannel}
+                  className="rounded-xl bg-[#464775] px-4 py-2 font-bold text-white hover:bg-[#3b3c63] disabled:opacity-50 transition cursor-pointer"
                 >
-                  Tạo Kênh
+                  {creatingChannel ? 'Đang tạo...' : 'Tạo Kênh'}
                 </button>
               </div>
             </form>

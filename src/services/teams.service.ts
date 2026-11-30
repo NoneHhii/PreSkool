@@ -38,6 +38,7 @@ export interface TeamChannel {
   displayName: string;
   description?: string;
   type: 'PUBLIC' | 'PRIVATE';
+  isAnnouncementOnly?: boolean;
   assignmentGroupId?: string;
   memberIds?: string[];
   unreadCount?: number;
@@ -51,7 +52,7 @@ export interface TeamData {
   avatarUrl?: string;
   classId?: string;
   homeroomClassId?: string;
-  role?: 'OWNER' | 'MEMBER';
+  role?: 'OWNER' | 'MEMBER' | 'AUDITOR';
   membersCount?: number;
   channelsCount?: number;
   channels?: TeamChannel[];
@@ -63,6 +64,7 @@ export interface ChannelCreateData {
   displayName: string;
   description?: string;
   type: 'PUBLIC' | 'PRIVATE';
+  isAnnouncementOnly?: boolean;
   assignmentGroupId?: string;
   memberIds?: string[];
 }
@@ -140,6 +142,8 @@ export interface MeetingData {
   passcode?: string;
   roomCode?: string;
   isLive?: boolean;
+  status?: 'SCHEDULED' | 'LIVE' | 'ENDED';
+  isChatLocked?: boolean;
   hostId?: string;
   hostName?: string;
   isMuteForced?: boolean;
@@ -347,6 +351,10 @@ export const teamsService = {
     return api.post('/v1/teams/meetings', data);
   },
 
+  getMeetingDetail: (meetingId: string) => {
+    return api.get(`/v1/teams/meetings/${meetingId}`);
+  },
+
   joinMeeting: (meetingId: string) => {
     return api.post(`/v1/teams/meetings/${meetingId}/join`);
   },
@@ -391,8 +399,8 @@ export const teamsService = {
   },
 
   // 3. Recording & Auto-Attendance
-  endMeeting: (meetingId: string, data: { recordingUrl: string; targetLmsWeek: number }) => {
-    return api.post(`/v1/teams/meetings/${meetingId}/end`, data);
+  endMeeting: (meetingId: string, data?: { recordingUrl?: string; targetLmsWeek?: number }) => {
+    return api.post(`/v1/teams/meetings/${meetingId}/end`, data || {});
   },
 
   getAttendanceReport: (meetingId: string) => {

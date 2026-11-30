@@ -20,12 +20,13 @@ import {
 interface LmsQuizzesProps {
   classId: string;
   user: any;
+  isAdminAuditor?: boolean;
 }
 
-export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user }) => {
-  const isAdmin = user?.role === 'ADMIN';
-  const isTeacher = user?.role === 'TEACHER';
-  const isStudent = user?.role === 'STUDENT';
+export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAuditor = false }) => {
+  const isAdmin = user?.role === 'ADMIN' || isAdminAuditor;
+  const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
+  const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
 
   const [subTab, setSubTab] = useState<'quizzes' | 'question_bank' | 'monitoring'>('quizzes');
 
@@ -692,7 +693,12 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user }) => {
         </div>
 
         {/* Action Button */}
-        {(isAdmin || isTeacher) && (
+        {isAdminAuditor ? (
+          <span className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-1.5 text-xs font-semibold text-indigo-700 shadow-2xs">
+            <Award className="h-4 w-4 text-indigo-600" />
+            <span>Thanh Tra Khảo Thí (Auditor Mode)</span>
+          </span>
+        ) : isTeacher ? (
           <div>
             {subTab === 'quizzes' && (
               <button
@@ -713,7 +719,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user }) => {
               </button>
             )}
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* 1. QUIZZES LIST */}
