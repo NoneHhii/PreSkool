@@ -127,6 +127,15 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
     );
   }
 
+  const visibleInvoices = isStudent
+    ? invoices.filter(
+        (inv) =>
+          inv.id === 'inv-001' ||
+          (user?.studentCode && inv.studentCode === user.studentCode) ||
+          (user?.code && inv.studentCode === user.code)
+      )
+    : invoices;
+
   // Format currency VND
   const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(amount);
@@ -231,7 +240,7 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
             activeSubTab === 'invoices' ? 'bg-blue-600 text-white shadow-sm' : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'
           }`}
         >
-          {isStudent ? 'Hóa Đơn Học Phí Cá Nhân' : `Phiếu Báo Học Phí (${invoices.length})`}
+          {isStudent ? 'Hóa Đơn Học Phí Cá Nhân' : `Phiếu Báo Học Phí (${visibleInvoices.length})`}
         </button>
 
         {isAdmin && (
@@ -263,7 +272,7 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {invoices.map((inv) => (
+              {visibleInvoices.map((inv) => (
                 <tr key={inv.id} className="hover:bg-gray-50/50 transition">
                   <td className="py-3.5 px-4 font-mono font-bold text-gray-900">{inv.invoiceNumber}</td>
                   <td className="py-3.5 px-4">

@@ -467,15 +467,17 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
 
                 {/* Actions */}
                 <div className="flex flex-row lg:flex-col gap-2 shrink-0 self-end lg:self-center">
-                  <button
-                    onClick={() => handleOpenSubmit(ass)}
-                    className={`flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white transition shadow-xs cursor-pointer ${
-                      ass.isSubmitted ? 'bg-amber-600 hover:bg-amber-700' : 'bg-blue-600 hover:bg-blue-700'
-                    }`}
-                  >
-                    <UploadCloud className="h-4 w-4" />
-                    <span>{ass.isSubmitted ? 'Nộp Lại (Resubmit)' : 'Nộp Bài Tập'}</span>
-                  </button>
+                  {isStudent && (
+                    <button
+                      onClick={() => handleOpenSubmit(ass)}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white transition shadow-xs cursor-pointer ${
+                        ass.isSubmitted ? 'bg-amber-600 hover:bg-amber-700' : 'bg-blue-600 hover:bg-blue-700'
+                      }`}
+                    >
+                      <UploadCloud className="h-4 w-4" />
+                      <span>{ass.isSubmitted ? 'Nộp Lại (Resubmit)' : 'Nộp Bài Tập'}</span>
+                    </button>
+                  )}
 
                   {isAdminAuditor ? (
                     <button

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   teamsService,
   type MeetingData,
@@ -85,8 +85,11 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
   const [submittingSchedule, setSubmittingSchedule] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
 
-  // Load virtual classrooms for all classes
+  const loadSeqRef = useRef(0);
+
+  // Load virtual classrooms for selected/all classes in parallel batches
   const loadClassrooms = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     const results: VirtualClassroomItem[] = [];
 
@@ -95,49 +98,63 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
       : classes.filter((c) => c.id === filterClassId);
 
     const endedList: string[] = JSON.parse(localStorage.getItem('preskool_ended_meetings') || '[]');
+    const BATCH_SIZE = 10;
 
-    for (const cls of targetClasses) {
-      try {
-        const res = await teamsService.getVirtualClassrooms(cls.id);
-        if (res.data?.data && Array.isArray(res.data.data)) {
-          const list: VirtualClassroomItem[] = await Promise.all(
-            res.data.data.map(async (item: any) => {
-              const code = extractRoomCode(item.meetingUrl);
-              let teamMeetingId: string | undefined = UUID_REGEX.test(code) ? code : undefined;
-              let meetingStatus: 'SCHEDULED' | 'LIVE' | 'ENDED' | undefined = undefined;
+    for (let i = 0; i < targetClasses.length; i += BATCH_SIZE) {
+      if (loadSeqRef.current !== seq || !localStorage.getItem('token')) {
+        return;
+      }
+      const batch = targetClasses.slice(i, i + BATCH_SIZE);
+      const batchResults = await Promise.all(
+        batch.map(async (cls) => {
+          try {
+            const res = await teamsService.getVirtualClassrooms(cls.id);
+            if (!res.data?.data || !Array.isArray(res.data.data)) return [];
+            const list: VirtualClassroomItem[] = await Promise.all(
+              res.data.data.map(async (item: any) => {
+                const code = extractRoomCode(item.meetingUrl);
+                let teamMeetingId: string | undefined = UUID_REGEX.test(code) ? code : undefined;
+                let meetingStatus: 'SCHEDULED' | 'LIVE' | 'ENDED' | undefined = undefined;
 
-              if (endedList.includes(code) || endedList.includes(item.id)) {
-                meetingStatus = 'ENDED';
-              } else if (UUID_REGEX.test(code)) {
-                try {
-                  const mRes = await teamsService.getMeetingDetail(code);
-                  const detail = mRes.data?.data;
-                  if (detail) {
-                    teamMeetingId = detail.id;
-                    meetingStatus = detail.status;
+                if (endedList.includes(code) || endedList.includes(item.id)) {
+                  meetingStatus = 'ENDED';
+                } else if (UUID_REGEX.test(code)) {
+                  try {
+                    const mRes = await teamsService.getMeetingDetail(code);
+                    const detail = mRes.data?.data;
+                    if (detail) {
+                      teamMeetingId = detail.id;
+                      meetingStatus = detail.status;
+                    }
+                  } catch {
+                    // Ignore
                   }
-                } catch {
-                  // Ignore
                 }
-              }
 
-              return {
-                ...item,
-                teamMeetingId,
-                meetingStatus,
-                classInfo: {
-                  code: cls.code,
-                  courseName: cls.course?.name || 'Môn học',
-                },
-              };
-            })
-          );
-          results.push(...list);
-        }
-      } catch {
-        // Class may not have virtual rooms yet
+                return {
+                  ...item,
+                  teamMeetingId,
+                  meetingStatus,
+                  classInfo: {
+                    code: cls.code,
+                    courseName: cls.course?.name || 'Môn học',
+                  },
+                };
+              })
+            );
+            return list;
+          } catch {
+            // Class may not have virtual rooms yet
+            return [];
+          }
+        })
+      );
+      for (const list of batchResults) {
+        results.push(...list);
       }
     }
+
+    if (loadSeqRef.current !== seq) return;
 
     // Sort by startTime descending
     results.sort(
@@ -154,6 +171,9 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
       if (!instantClassId) setInstantClassId(classes[0].id);
       if (!scheduleClassId) setScheduleClassId(classes[0].id);
     }
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [classes, filterClassId]);
 
   const handleCopyLink = (url: string, id: string) => {

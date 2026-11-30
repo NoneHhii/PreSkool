@@ -91,27 +91,52 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
     },
   ]);
 
+  const formatSafeDate = (raw?: string | null) => {
+    if (!raw) return 'Chưa rõ thời gian';
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? String(raw) : d.toLocaleString('vi-VN');
+  };
+
   useEffect(() => {
     const fetchCalendarAndAnnouncements = async () => {
       try {
         const [calRes, annRes] = await Promise.all([
-          lmsService.getMyCalendar().catch(() => null),
+          user?.role === 'STUDENT' ? lmsService.getMyCalendar().catch(() => null) : Promise.resolve(null),
           lmsService.getAnnouncements(classId).catch(() => null),
         ]);
         const calData = calRes?.data?.data || calRes?.data;
         if (Array.isArray(calData) && calData.length > 0) {
-          setCalendarItems(calData);
+          setCalendarItems(
+            calData.map((item: any, idx: number) => ({
+              ...item,
+              id: item.id || `cal-api-${idx}`,
+              title: String(item.title || item.name || item.courseName || 'Lịch học / Nhắc hạn').replace(
+                /\bPhòng\s+Phòng\b/gi,
+                'Phòng'
+              ),
+              courseName: item.courseName || item.class?.course?.name || item.classCode || '',
+              dueDate: item.dueDate || item.deadline || item.startTime || item.date || item.createdAt || '',
+              isCompleted: Boolean(item.isCompleted),
+              priority: item.priority || 'NORMAL',
+              type: item.type || 'CLASS',
+            }))
+          );
         }
         const annData = annRes?.data?.data || annRes?.data;
         if (Array.isArray(annData) && annData.length > 0) {
-          setAnnouncements(annData);
+          setAnnouncements(
+            annData.map((ann: any, idx: number) => ({
+              ...ann,
+              id: ann.id || `ann-api-${idx}`,
+            }))
+          );
         }
       } catch {
         // fallback demo data
       }
     };
     fetchCalendarAndAnnouncements();
-  }, [classId]);
+  }, [classId, user?.role]);
 
   // Modals
   const [showAnnounceModal, setShowAnnounceModal] = useState(false);
@@ -280,9 +305,9 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
           </div>
 
           <div className="divide-y divide-gray-100 rounded-2xl border border-gray-100 bg-white shadow-xs overflow-hidden">
-            {filteredCalendarItems.map((item) => (
+            {filteredCalendarItems.map((item, idx) => (
               <div
-                key={item.id}
+                key={`${item.id || 'cal'}-${idx}`}
                 onClick={() => handleToggleComplete(item.id)}
                 className={`p-4 flex items-center justify-between gap-4 cursor-pointer transition ${
                   item.isCompleted ? 'bg-gray-50/60 opacity-60' : 'hover:bg-gray-50'
@@ -314,7 +339,7 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
                   <div className="text-right">
                     <span className="flex items-center gap-1 font-semibold text-gray-700">
                       <Clock className="h-3 w-3 text-gray-400" />
-                      {new Date(item.dueDate).toLocaleString('vi-VN')}
+                      {formatSafeDate(item.dueDate)}
                     </span>
                     <span
                       className={`text-[10px] font-bold ${
@@ -334,9 +359,9 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
       {/* 2. ANNOUNCEMENTS LIST */}
       {activeTab === 'announcements' && (
         <div className="space-y-4">
-          {announcements.map((ann) => (
+          {announcements.map((ann, idx) => (
             <div
-              key={ann.id}
+              key={`${ann.id || 'ann'}-${idx}`}
               className="rounded-2xl border border-gray-100 bg-white p-6 shadow-xs space-y-3 hover:border-gray-200 transition"
             >
               <div className="flex items-start justify-between gap-3">

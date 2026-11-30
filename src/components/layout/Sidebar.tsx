@@ -127,45 +127,47 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Scrollable Navigation Menu */}
         <div className="flex-1 overflow-y-auto px-4 py-2 space-y-5 scrollbar-thin">
-          {/* Main Section */}
-          <div>
-            <p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-wider text-gray-400">Tổng Quan</p>
-            <div className="space-y-1">
-              {isAdmin && (
-                <button
-                  onClick={() => handleTabClick('overview')}
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
-                    activeTab === 'overview'
-                      ? 'bg-blue-50 text-blue-700 font-semibold shadow-2xs'
-                      : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <LayoutDashboard className="h-4 w-4 text-blue-600" />
-                    <span>Admin Dashboard</span>
-                  </div>
-                  <span className="rounded bg-blue-100 px-1.5 py-0.2 text-[9px] font-bold text-blue-700">Admin</span>
-                </button>
-              )}
+          {/* Main Section (Admin & Teacher) */}
+          {(isAdmin || isTeacher) && (
+            <div>
+              <p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-wider text-gray-400">Tổng Quan</p>
+              <div className="space-y-1">
+                {isAdmin && (
+                  <button
+                    onClick={() => handleTabClick('overview')}
+                    className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                      activeTab === 'overview'
+                        ? 'bg-blue-50 text-blue-700 font-semibold shadow-2xs'
+                        : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <LayoutDashboard className="h-4 w-4 text-blue-600" />
+                      <span>Admin Dashboard</span>
+                    </div>
+                    <span className="rounded bg-blue-100 px-1.5 py-0.2 text-[9px] font-bold text-blue-700">Admin</span>
+                  </button>
+                )}
 
-              {isTeacher && (
-                <button
-                  onClick={() => handleTabClick('teacher-overview')}
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
-                    activeTab === 'teacher-overview'
-                      ? 'bg-blue-50 text-blue-700 font-semibold shadow-2xs'
-                      : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <LayoutDashboard className="h-4 w-4 text-emerald-600" />
-                    <span>Teacher Dashboard</span>
-                  </div>
-                  <span className="rounded bg-emerald-100 px-1.5 py-0.2 text-[9px] font-bold text-emerald-700">Giảng Viên</span>
-                </button>
-              )}
+                {isTeacher && (
+                  <button
+                    onClick={() => handleTabClick('teacher-overview')}
+                    className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                      activeTab === 'teacher-overview'
+                        ? 'bg-blue-50 text-blue-700 font-semibold shadow-2xs'
+                        : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <LayoutDashboard className="h-4 w-4 text-emerald-600" />
+                      <span>Teacher Dashboard</span>
+                    </div>
+                    <span className="rounded bg-emerald-100 px-1.5 py-0.2 text-[9px] font-bold text-emerald-700">Giảng Viên</span>
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Peoples Section (Admin only) */}
           {isAdmin && (
