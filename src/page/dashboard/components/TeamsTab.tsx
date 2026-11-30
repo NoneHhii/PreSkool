@@ -24,8 +24,9 @@ import {
   Wifi,
   WifiOff,
   X,
+  Search,
 } from 'lucide-react';
-import TeamsChannelChat from './teams/TeamsChannelChat';
+import TeamsChannelChat, { getUserInitials, getAvatarTone } from './teams/TeamsChannelChat';
 import TeamsMeetingsHub from './teams/TeamsMeetingsHub';
 import TeamsMeetingRoom from './teams/TeamsMeetingRoom';
 import { showTeamsToast, TeamsToastContainer } from './teams/TeamsToast';
@@ -158,6 +159,8 @@ export default function TeamsTab({ user }: { user: any }) {
   const [newChannelName, setNewChannelName] = useState('');
   const [newChannelType, setNewChannelType] = useState<'PUBLIC' | 'PRIVATE'>('PUBLIC');
   const [newChannelDesc, setNewChannelDesc] = useState('');
+  const [selectedChannelMemberIds, setSelectedChannelMemberIds] = useState<string[]>([]);
+  const [memberSearchQuery, setMemberSearchQuery] = useState('');
   const [creatingChannel, setCreatingChannel] = useState(false);
   const [createChannelError, setCreateChannelError] = useState<string | null>(null);
 
@@ -340,6 +343,7 @@ export default function TeamsTab({ user }: { user: any }) {
       name: t.name,
       description: t.description || '',
       avatarUrl: t.avatarUrl,
+      ownerId: t.ownerId || t.owner?.id,
       classId: t.classId || undefined,
       homeroomClassId: t.homeroomClassId || undefined,
       role: t.ownerId === currentUser?.id ? 'OWNER' : 'MEMBER',
@@ -364,18 +368,42 @@ export default function TeamsTab({ user }: { user: any }) {
       const detail = res.data?.data;
       if (!detail) return;
 
+      const existingTeam = teamList.find((t) => t.id === teamId);
+      let cachedPrivateMap: Record<string, string[]> = {};
+      try {
+        cachedPrivateMap = JSON.parse(
+          localStorage.getItem('preskool_private_channel_members') || '{}'
+        );
+      } catch {}
       const mappedChannels: TeamChannel[] = Array.isArray(detail.channels)
-        ? detail.channels.map((ch: any) => ({
-            id: ch.id,
-            teamId: ch.teamId || detail.id,
-            name: ch.name,
-            displayName: ch.displayName || ch.name,
-            description: ch.description || '',
-            type: ch.type === 'PRIVATE' ? 'PRIVATE' : 'PUBLIC',
-            isAnnouncementOnly: Boolean(ch.isAnnouncementOnly),
-            isGeneral: Boolean(ch.isAnnouncementOnly) || ch.name === 'general',
-            assignmentGroupId: ch.assignmentGroupId || undefined,
-          }))
+        ? detail.channels.map((ch: any) => {
+            const prevCh = existingTeam?.channels?.find((p) => p.id === ch.id);
+            const rawChMembers = Array.isArray(ch.members) ? ch.members : [];
+            const mergedChMembers =
+              prevCh?.members && prevCh.members.length > rawChMembers.length
+                ? prevCh.members
+                : rawChMembers;
+            const mergedMemberIds = Array.from(
+              new Set([
+                ...(prevCh?.memberIds || []),
+                ...(cachedPrivateMap[ch.id] || []),
+                ...mergedChMembers.map((m: any) => m.userId || m.user?.id).filter(Boolean),
+              ])
+            );
+            return {
+              id: ch.id,
+              teamId: ch.teamId || detail.id,
+              name: ch.name,
+              displayName: ch.displayName || ch.name,
+              description: ch.description || '',
+              type: ch.type === 'PRIVATE' ? 'PRIVATE' : 'PUBLIC',
+              isAnnouncementOnly: Boolean(ch.isAnnouncementOnly),
+              isGeneral: Boolean(ch.isAnnouncementOnly) || ch.name === 'general',
+              assignmentGroupId: ch.assignmentGroupId || undefined,
+              members: mergedChMembers,
+              memberIds: mergedMemberIds,
+            };
+          })
         : [];
 
       const mappedMembers = Array.isArray(detail.members)
@@ -387,6 +415,8 @@ export default function TeamsTab({ user }: { user: any }) {
             avatarUrl: m.user?.profile?.avatarUrl,
             email: m.user?.email,
             presence: m.user?.presenceStatus || 'OFFLINE',
+            joinedAt: m.joinedAt,
+            user: m.user,
           }))
         : [];
 
@@ -397,6 +427,7 @@ export default function TeamsTab({ user }: { user: any }) {
                 ...item,
                 name: detail.name || item.name,
                 description: detail.description ?? item.description,
+                ownerId: detail.ownerId || detail.owner?.id || item.ownerId,
                 classId: detail.classId || item.classId,
                 homeroomClassId: detail.homeroomClassId || item.homeroomClassId,
                 channels: mappedChannels,
@@ -471,18 +502,35 @@ export default function TeamsTab({ user }: { user: any }) {
         const resItem = detailResults[idx];
         if (resItem.status === 'fulfilled' && resItem.value?.data?.data) {
           const detail = resItem.value.data.data;
+          let cachedPrivateMap: Record<string, string[]> = {};
+          try {
+            cachedPrivateMap = JSON.parse(
+              localStorage.getItem('preskool_private_channel_members') || '{}'
+            );
+          } catch {}
           const mappedChannels: TeamChannel[] = Array.isArray(detail.channels)
-            ? detail.channels.map((ch: any) => ({
-                id: ch.id,
-                teamId: ch.teamId || detail.id,
-                name: ch.name,
-                displayName: ch.displayName || ch.name,
-                description: ch.description || '',
-                type: ch.type === 'PRIVATE' ? 'PRIVATE' : 'PUBLIC',
-                isAnnouncementOnly: Boolean(ch.isAnnouncementOnly),
-                isGeneral: Boolean(ch.isAnnouncementOnly) || ch.name === 'general',
-                assignmentGroupId: ch.assignmentGroupId || undefined,
-              }))
+            ? detail.channels.map((ch: any) => {
+                const rawChMembers = Array.isArray(ch.members) ? ch.members : [];
+                const mergedMemberIds = Array.from(
+                  new Set([
+                    ...(cachedPrivateMap[ch.id] || []),
+                    ...rawChMembers.map((m: any) => m.userId || m.user?.id).filter(Boolean),
+                  ])
+                );
+                return {
+                  id: ch.id,
+                  teamId: ch.teamId || detail.id,
+                  name: ch.name,
+                  displayName: ch.displayName || ch.name,
+                  description: ch.description || '',
+                  type: ch.type === 'PRIVATE' ? 'PRIVATE' : 'PUBLIC',
+                  isAnnouncementOnly: Boolean(ch.isAnnouncementOnly),
+                  isGeneral: Boolean(ch.isAnnouncementOnly) || ch.name === 'general',
+                  assignmentGroupId: ch.assignmentGroupId || undefined,
+                  members: rawChMembers,
+                  memberIds: mergedMemberIds,
+                };
+              })
             : [];
 
           const mappedMembers = Array.isArray(detail.members)
@@ -503,6 +551,7 @@ export default function TeamsTab({ user }: { user: any }) {
             ...teamItem,
             name: detail.name || teamItem.name,
             description: detail.description ?? teamItem.description,
+            ownerId: detail.ownerId || detail.owner?.id || teamItem.ownerId,
             classId: detail.classId || teamItem.classId,
             homeroomClassId: detail.homeroomClassId || teamItem.homeroomClassId,
             channels: mappedChannels,
@@ -883,6 +932,11 @@ export default function TeamsTab({ user }: { user: any }) {
     e.preventDefault();
     if (!newChannelDisplayName.trim() || !selectedTeamId) return;
 
+    if (newChannelType === 'PRIVATE' && selectedChannelMemberIds.length === 0) {
+      showTeamsToast('warning', 'Vui lòng chọn ít nhất 1 sinh viên cho kênh riêng tư.');
+      return;
+    }
+
     const cleanName = newChannelName.trim()
       ? newChannelName.trim().toLowerCase().replace(/\s+/g, '-')
       : newChannelDisplayName
@@ -900,12 +954,49 @@ export default function TeamsTab({ user }: { user: any }) {
         displayName: newChannelDisplayName.trim(),
         description: newChannelDesc.trim() || undefined,
         type: newChannelType,
+        ...(newChannelType === 'PRIVATE' ? { memberIds: selectedChannelMemberIds } : {}),
       });
 
       const created = res.data?.data;
       bumpTeamActivity(selectedTeamId, Date.now());
       await fetchTeamDetail(selectedTeamId);
+
+      // Bảo toàn toàn bộ danh sách thành viên kênh vừa tạo từ response createChannel
       if (created?.id) {
+        const createdMembers = Array.isArray(created.members) ? created.members : [];
+        const createdMemberIds = Array.from(
+          new Set([
+            ...selectedChannelMemberIds,
+            ...createdMembers.map((m: any) => m.userId || m.user?.id).filter(Boolean),
+          ])
+        );
+        if (newChannelType === 'PRIVATE' && createdMemberIds.length > 0) {
+          try {
+            const cache = JSON.parse(
+              localStorage.getItem('preskool_private_channel_members') || '{}'
+            );
+            cache[created.id] = createdMemberIds;
+            localStorage.setItem('preskool_private_channel_members', JSON.stringify(cache));
+          } catch {}
+        }
+        setTeams((prev) =>
+          prev.map((t) =>
+            t.id === selectedTeamId
+              ? {
+                  ...t,
+                  channels: (t.channels || []).map((c) =>
+                    c.id === created.id
+                      ? {
+                          ...c,
+                          members: createdMembers.length > 0 ? createdMembers : c.members,
+                          memberIds: createdMemberIds,
+                        }
+                      : c
+                  ),
+                }
+              : t
+          )
+        );
         setSelectedChannelId(created.id);
         clearChannelUnread(created.id);
       }
@@ -913,7 +1004,11 @@ export default function TeamsTab({ user }: { user: any }) {
       setNewChannelName('');
       setNewChannelDisplayName('');
       setNewChannelDesc('');
+      setNewChannelType('PUBLIC');
+      setSelectedChannelMemberIds([]);
+      setMemberSearchQuery('');
       setShowCreateChannelModal(false);
+      showTeamsToast('success', 'Đã tạo kênh mới thành công!');
     } catch (err: any) {
       setCreateChannelError(
         err.response?.data?.message || err.message || 'Không thể tạo kênh mới.'
@@ -975,6 +1070,40 @@ export default function TeamsTab({ user }: { user: any }) {
       return (a.fullName || '').localeCompare(b.fullName || '', 'vi');
     });
   }, [activeTeam?.members, directoryUsers, presenceMap]);
+
+  // Danh sách sinh viên có thể chọn vào kênh riêng tư (loại bỏ OWNER/Giảng viên, ownerId của nhóm và currentUser)
+  const selectablePrivateChannelStudents = useMemo(() => {
+    const teamOwnerId = String(activeTeam?.ownerId || '');
+    return activeTeamMembers.filter((m) => {
+      const uid = String(m.user?.id || m.userId || '');
+      if (!uid) return false;
+      if (uid === currentUserId) return false;
+      if (teamOwnerId && uid === teamOwnerId) return false;
+      const isOwnerOrTeacher =
+        m.role === 'OWNER' ||
+        m.user?.role === 'TEACHER' ||
+        m.user?.role === 'ADMIN' ||
+        Boolean(m.teacherCode);
+      return !isOwnerOrTeacher;
+    });
+  }, [activeTeamMembers, activeTeam?.ownerId, currentUserId]);
+
+  const filteredPrivateChannelStudents = useMemo(() => {
+    const q = memberSearchQuery.trim().toLowerCase();
+    if (!q) return selectablePrivateChannelStudents;
+    return selectablePrivateChannelStudents.filter((m) => {
+      const fullName = (m.fullName || m.user?.profile?.fullName || '').toLowerCase();
+      const email = (m.email || m.user?.email || '').toLowerCase();
+      const studentCode = (m.studentCode || '').toLowerCase();
+      return fullName.includes(q) || email.includes(q) || studentCode.includes(q);
+    });
+  }, [selectablePrivateChannelStudents, memberSearchQuery]);
+
+  const togglePrivateChannelMember = (uid: string) => {
+    setSelectedChannelMemberIds((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]
+    );
+  };
 
   return (
     <div className="w-full h-[calc(100vh-5.5rem)] flex flex-col bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden text-slate-800">
@@ -1222,6 +1351,9 @@ export default function TeamsTab({ user }: { user: any }) {
                                     e.stopPropagation();
                                     setCreateChannelError(null);
                                     setSelectedTeamId(t.id);
+                                    setSelectedChannelMemberIds([]);
+                                    setMemberSearchQuery('');
+                                    setNewChannelType('PUBLIC');
                                     setShowCreateChannelModal(true);
                                   }}
                                   className="flex items-center gap-1.5 w-full px-2.5 py-1.5 text-[11px] font-semibold text-[#5B5FC7] hover:bg-[#E8EBFA]/50 rounded-lg transition cursor-pointer mt-1"
@@ -1561,8 +1693,123 @@ export default function TeamsTab({ user }: { user: any }) {
                   className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-[#464775]"
                 >
                   <option value="PUBLIC">Công khai (Mọi thành viên nhóm đều thấy)</option>
-                  <option value="PRIVATE">Riêng tư (Chỉ thành viên được chỉ định)</option>
+                  <option value="PRIVATE">Riêng tư (Chỉ sinh viên được chỉ thị)</option>
                 </select>
+
+                {newChannelType === 'PRIVATE' && (
+                  <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-700 text-xs">
+                        Chọn sinh viên được tham gia kênh *
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-full bg-[#EEF0FF] px-2 py-0.5 text-[11px] font-bold text-[#5B5FC7]">
+                          Đã chọn: {selectedChannelMemberIds.length}
+                        </span>
+                        {selectablePrivateChannelStudents.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const allIds = selectablePrivateChannelStudents
+                                .map((m) => m.user?.id || m.userId)
+                                .filter(Boolean);
+                              if (selectedChannelMemberIds.length === allIds.length) {
+                                setSelectedChannelMemberIds([]);
+                              } else {
+                                setSelectedChannelMemberIds(allIds);
+                              }
+                            }}
+                            className="text-[11px] font-semibold text-[#5B5FC7] hover:underline cursor-pointer"
+                          >
+                            {selectedChannelMemberIds.length ===
+                            selectablePrivateChannelStudents.length
+                              ? 'Bỏ chọn'
+                              : 'Chọn tất cả'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="relative">
+                      <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={memberSearchQuery}
+                        onChange={(e) => setMemberSearchQuery(e.target.value)}
+                        placeholder="Tìm sinh viên theo tên, email hoặc MSSV..."
+                        className="w-full rounded-lg border border-slate-200 bg-white pl-8 pr-7 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#5B5FC7]"
+                      />
+                      {memberSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setMemberSearchQuery('')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 bg-white rounded-lg border border-slate-200 mt-2">
+                      {filteredPrivateChannelStudents.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-slate-400">
+                          {selectablePrivateChannelStudents.length === 0
+                            ? 'Chưa có sinh viên nào trong nhóm này.'
+                            : 'Không tìm thấy sinh viên phù hợp.'}
+                        </div>
+                      ) : (
+                        filteredPrivateChannelStudents.map((m) => {
+                          const uid = m.user?.id || m.userId;
+                          const isChecked = selectedChannelMemberIds.includes(uid);
+                          const displayName =
+                            m.fullName ||
+                            m.user?.profile?.fullName ||
+                            m.email ||
+                            m.user?.email ||
+                            'Sinh viên';
+                          const displayEmail = m.email || m.user?.email || '';
+
+                          return (
+                            <label
+                              key={uid}
+                              className={`flex items-center gap-2.5 px-3 py-2 cursor-pointer transition ${
+                                isChecked ? 'bg-indigo-50/60' : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                value={uid}
+                                checked={isChecked}
+                                onChange={() => togglePrivateChannelMember(uid)}
+                                className="h-3.5 w-3.5 rounded border-slate-300 text-[#5B5FC7] focus:ring-[#5B5FC7] cursor-pointer shrink-0"
+                              />
+                              <div
+                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${getAvatarTone(
+                                  displayName
+                                )}`}
+                              >
+                                {getUserInitials(displayName)}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-semibold text-slate-800 truncate">
+                                  {displayName}
+                                </p>
+                                <p className="text-[11px] text-slate-500 truncate">
+                                  {m.studentCode ? `${m.studentCode} • ` : ''}
+                                  {displayEmail}
+                                </p>
+                              </div>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-slate-500">
+                      * Danh sách thành viên kênh riêng tư được chốt cố định tại thời điểm tạo kênh. (Giảng viên / Chủ nhóm luôn tự động có mặt trong kênh).
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div>

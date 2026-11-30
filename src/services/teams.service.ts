@@ -42,6 +42,21 @@ export interface DirectoryUser {
   teacherProfileId?: string;
 }
 
+export interface ChannelMemberRecord {
+  id: string;
+  channelId: string;
+  userId: string;
+  joinedAt?: string;
+  user?: {
+    id: string;
+    email?: string;
+    profile?: {
+      fullName?: string;
+      avatarUrl?: string;
+    };
+  };
+}
+
 export interface TeamChannel {
   id: string;
   teamId: string;
@@ -52,6 +67,7 @@ export interface TeamChannel {
   isAnnouncementOnly?: boolean;
   assignmentGroupId?: string;
   memberIds?: string[];
+  members?: ChannelMemberRecord[];
   unreadCount?: number;
   isGeneral?: boolean;
 }
@@ -61,6 +77,7 @@ export interface TeamData {
   name: string;
   description?: string;
   avatarUrl?: string;
+  ownerId?: string;
   classId?: string;
   homeroomClassId?: string;
   role?: 'OWNER' | 'MEMBER' | 'AUDITOR';

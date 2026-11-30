@@ -408,15 +408,61 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     });
   }, [members, team?.members]);
 
+  // Lọc danh sách thành viên theo loại kênh (PUBLIC: cả lớp | PRIVATE: chỉ Giảng viên + thành viên kênh)
+  const displayedMembers = useMemo(() => {
+    if (channel.type !== 'PRIVATE') {
+      return sortedMembers;
+    }
+
+    const fromChannelMembers = Array.isArray(channel.members)
+      ? channel.members.map((m: any) => String(m.userId || m.user?.id || '')).filter(Boolean)
+      : [];
+    const fromChannelMemberIds = Array.isArray(channel.memberIds)
+      ? channel.memberIds.map((id) => String(id)).filter(Boolean)
+      : [];
+
+    let fromCachedIds: string[] = [];
+    try {
+      const cache = JSON.parse(
+        localStorage.getItem('preskool_private_channel_members') || '{}'
+      );
+      if (Array.isArray(cache[channel.id])) {
+        fromCachedIds = cache[channel.id].map((id: any) => String(id)).filter(Boolean);
+      }
+    } catch {}
+
+    const allowedUserIds = new Set<string>([
+      ...fromChannelMembers,
+      ...fromChannelMemberIds,
+      ...fromCachedIds,
+    ]);
+
+    if (allowedUserIds.size === 0) {
+      return sortedMembers;
+    }
+
+    return sortedMembers.filter((m) => {
+      const uid = String(m.user?.id || m.userId || '');
+      const isOwnerOrTeacher =
+        m.role === 'OWNER' ||
+        (team?.ownerId && uid === String(team.ownerId)) ||
+        m.user?.role === 'TEACHER' ||
+        m.user?.role === 'ADMIN' ||
+        Boolean(m.teacherCode);
+      if (isOwnerOrTeacher) return true;
+      return Boolean(uid && allowedUserIds.has(uid));
+    });
+  }, [sortedMembers, team?.ownerId, channel.id, channel.type, channel.members, channel.memberIds]);
+
   const filteredMembers = useMemo(() => {
     const q = memberSearchQuery.trim().toLowerCase();
-    if (!q) return sortedMembers;
-    return sortedMembers.filter((m) => {
+    if (!q) return displayedMembers;
+    return displayedMembers.filter((m) => {
       const fullName = (m.fullName || m.user?.profile?.fullName || '').toLowerCase();
       const studentCode = (m.studentCode || '').toLowerCase();
       return fullName.includes(q) || studentCode.includes(q);
     });
-  }, [sortedMembers, memberSearchQuery]);
+  }, [displayedMembers, memberSearchQuery]);
 
   const ownerMembers = useMemo(
     () =>
@@ -1170,7 +1216,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
-          {/* Nút Thành viên lớp học (hiển thị cho tất cả role) */}
+          {/* Nút Thành viên lớp học / kênh riêng tư (hiển thị cho tất cả role) */}
           <button
             onClick={() => setShowMembersPanel((prev) => !prev)}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
@@ -1178,10 +1224,18 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                 ? 'border-[#5B5FC7] bg-indigo-50 text-[#5B5FC7]'
                 : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
             }`}
-            title="Xem danh sách thành viên lớp"
+            title={
+              channel.type === 'PRIVATE'
+                ? 'Xem danh sách thành viên kênh riêng tư'
+                : 'Xem danh sách thành viên lớp'
+            }
           >
             <Users className="w-3.5 h-3.5 text-[#5B5FC7]" />
-            <span>Thành viên ({sortedMembers.length})</span>
+            <span>
+              {channel.type === 'PRIVATE'
+                ? `Thành viên kênh (${displayedMembers.length})`
+                : `Thành viên (${displayedMembers.length})`}
+            </span>
           </button>
 
           {/* Quick Meet in Channel button */}
@@ -2494,26 +2548,37 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       )}
         </div>
 
-        {/* Ngăn trượt danh sách Thành viên lớp học bên phải */}
+        {/* Ngăn trượt danh sách Thành viên lớp học / kênh bên phải */}
         {showMembersPanel && (
           <div className="w-80 shrink-0 border-l border-slate-200 bg-white flex flex-col h-full">
             {/* Header */}
-            <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
-              <div className="flex items-center gap-2">
-                <Users className="h-4 w-4 text-[#5B5FC7]" />
-                <h4 className="text-xs font-bold text-slate-800">Thành viên lớp học</h4>
-                <span className="inline-flex items-center justify-center rounded-full bg-[#EEF0FF] px-2 py-0.5 text-[11px] font-bold text-[#5B5FC7]">
-                  {sortedMembers.length}
-                </span>
+            <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50/70">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Users className="h-4 w-4 text-[#5B5FC7]" />
+                  <h4 className="text-xs font-bold text-slate-800">
+                    {channel.type === 'PRIVATE'
+                      ? 'Thành viên kênh riêng tư'
+                      : 'Thành viên lớp học'}
+                  </h4>
+                  <span className="inline-flex items-center justify-center rounded-full bg-[#EEF0FF] px-2 py-0.5 text-[11px] font-bold text-[#5B5FC7]">
+                    {displayedMembers.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowMembersPanel(false)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition cursor-pointer"
+                  title="Đóng danh sách thành viên"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowMembersPanel(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition cursor-pointer"
-                title="Đóng danh sách thành viên"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              {channel.type === 'PRIVATE' && (
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Chỉ giảng viên và các sinh viên được chỉ định mới thấy kênh này.
+                </p>
+              )}
             </div>
 
             {/* Ô tìm kiếm nhanh */}
