@@ -15,6 +15,8 @@ import {
   Lock,
   Award,
   Timer,
+  Edit2,
+  Trash2,
 } from 'lucide-react';
 
 interface LmsQuizzesProps {
@@ -140,17 +142,53 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
     },
   ]);
 
+  const updateQuizzesState = (updater: (prev: QuizData[]) => QuizData[]) => {
+    setQuizzes((prev) => {
+      const next = updater(prev);
+      if (classId) {
+        localStorage.setItem(`lms_quizzes_${classId}`, JSON.stringify(next));
+      }
+      return next;
+    });
+  };
+
+  const updateQuestionsState = (updater: (prev: QuestionBankData[]) => QuestionBankData[]) => {
+    setQuestions((prev) => {
+      const next = updater(prev);
+      if (classId) {
+        localStorage.setItem(`lms_questions_${classId}`, JSON.stringify(next));
+      }
+      return next;
+    });
+  };
+
   useEffect(() => {
     if (!classId) return;
+    try {
+      const storedQuizzes = localStorage.getItem(`lms_quizzes_${classId}`);
+      if (storedQuizzes) {
+        const parsed = JSON.parse(storedQuizzes);
+        if (Array.isArray(parsed)) setQuizzes(parsed);
+      }
+      const storedQuestions = localStorage.getItem(`lms_questions_${classId}`);
+      if (storedQuestions) {
+        const parsed = JSON.parse(storedQuestions);
+        if (Array.isArray(parsed)) setQuestions(parsed);
+      }
+    } catch {
+      // Ignore parse errors
+    }
+
     lmsService
       .getQuizzes(classId)
       .then((res) => {
         if (Array.isArray(res?.data) && res.data.length > 0) {
           setQuizzes(res.data);
+          localStorage.setItem(`lms_quizzes_${classId}`, JSON.stringify(res.data));
         }
       })
       .catch(() => {
-        // Fallback to demo quizzes
+        // Fallback to demo / localStorage quizzes
       });
   }, [classId]);
 
@@ -169,8 +207,11 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
 
   // Teacher Modals
   const [showCreateQuizModal, setShowCreateQuizModal] = useState(false);
+  const [editingQuizId, setEditingQuizId] = useState<string | null>(null);
   const [showAddQuestionModal, setShowAddQuestionModal] = useState(false);
-  const [newQuizForm, setNewQuizForm] = useState<QuizData>({
+  const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
+
+  const defaultQuizForm = (): QuizData => ({
     classId,
     title: '',
     description: '',
@@ -184,7 +225,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
     shuffleOptions: true,
   });
 
-  const [newQuestionForm, setNewQuestionForm] = useState<QuestionBankData>({
+  const defaultQuestionForm = (): QuestionBankData => ({
     courseId: 'course-it-01',
     title: '',
     chapter: 'Chương 1',
@@ -193,6 +234,9 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
     options: ['', '', '', ''],
     answer: '',
   });
+
+  const [newQuizForm, setNewQuizForm] = useState<QuizData>(defaultQuizForm);
+  const [newQuestionForm, setNewQuestionForm] = useState<QuestionBankData>(defaultQuestionForm);
   const [correctOptionIdx, setCorrectOptionIdx] = useState<number>(0);
 
   const handleSubmitExam = useCallback(
@@ -356,8 +400,58 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
     alert('Đã mở lại lượt thi thành công cho sinh viên!');
   };
 
+  const handleOpenCreateQuizModal = () => {
+    setEditingQuizId(null);
+    setNewQuizForm(defaultQuizForm());
+    setShowCreateQuizModal(true);
+  };
+
+  const handleOpenEditQuiz = (quiz: QuizData) => {
+    setEditingQuizId(quiz.id || null);
+    setNewQuizForm({
+      classId,
+      title: quiz.title || '',
+      description: quiz.description || '',
+      durationMinutes: quiz.durationMinutes || 15,
+      openTime: quiz.openTime || '',
+      closeTime: quiz.closeTime || '',
+      password: quiz.password || '',
+      maxAttempts: quiz.maxAttempts || 1,
+      passingScore: quiz.passingScore || 5.0,
+      shuffleQuestions: quiz.shuffleQuestions ?? true,
+      shuffleOptions: quiz.shuffleOptions ?? true,
+    });
+    setShowCreateQuizModal(true);
+  };
+
+  const handleDeleteQuiz = async (quizId?: string) => {
+    if (!quizId) return;
+    if (!window.confirm('Bạn có chắc chắn muốn xóa đề thi này?')) return;
+    try {
+      await lmsService.deleteQuiz(quizId);
+    } catch {
+      // fallback
+    }
+    updateQuizzesState((prev) => prev.filter((q) => q.id !== quizId));
+  };
+
   const handleCreateQuizSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingQuizId) {
+      try {
+        await lmsService.updateQuiz(editingQuizId, newQuizForm);
+      } catch {
+        // fallback
+      }
+      updateQuizzesState((prev) =>
+        prev.map((q) => (q.id === editingQuizId ? { ...q, ...newQuizForm, classId } : q))
+      );
+      setEditingQuizId(null);
+      setNewQuizForm(defaultQuizForm());
+      setShowCreateQuizModal(false);
+      return;
+    }
+
     const created: QuizData = {
       ...newQuizForm,
       classId,
@@ -369,33 +463,76 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
     } catch {
       // fallback
     }
-    setQuizzes((prev) => [created, ...prev]);
-    setNewQuizForm({
-      classId,
-      title: '',
-      description: '',
-      durationMinutes: 15,
-      openTime: '',
-      closeTime: '',
-      password: '',
-      maxAttempts: 1,
-      passingScore: 5.0,
-      shuffleQuestions: true,
-      shuffleOptions: true,
-    });
+    updateQuizzesState((prev) => [created, ...prev]);
+    setNewQuizForm(defaultQuizForm());
     setShowCreateQuizModal(false);
+  };
+
+  const handleOpenAddQuestionModal = () => {
+    setEditingQuestionId(null);
+    setNewQuestionForm(defaultQuestionForm());
+    setCorrectOptionIdx(0);
+    setShowAddQuestionModal(true);
+  };
+
+  const handleOpenEditQuestion = (q: QuestionBankData) => {
+    setEditingQuestionId(q.id || null);
+    const paddedOpts = [0, 1, 2, 3].map((i) => q.options?.[i] || '');
+    const foundIdx = paddedOpts.findIndex((o) => o === q.answer);
+    setCorrectOptionIdx(foundIdx >= 0 ? foundIdx : 0);
+    setNewQuestionForm({
+      courseId: q.courseId || 'course-it-01',
+      title: q.title || '',
+      chapter: q.chapter || 'Chương 1',
+      difficulty: q.difficulty || 'MEDIUM',
+      content: q.content || '',
+      options: paddedOpts,
+      answer: q.answer || paddedOpts[0] || '',
+    });
+    setShowAddQuestionModal(true);
+  };
+
+  const handleDeleteQuestion = async (questionId?: string) => {
+    if (!questionId) return;
+    if (!window.confirm('Bạn có chắc chắn muốn xóa câu hỏi này khỏi ngân hàng?')) return;
+    try {
+      await lmsService.deleteQuestionBank(questionId);
+    } catch {
+      // fallback
+    }
+    updateQuestionsState((prev) => prev.filter((q) => q.id !== questionId));
   };
 
   const handleAddQuestionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const opts = newQuestionForm.options || ['', '', '', ''];
     const selectedAnswer = opts[correctOptionIdx]?.trim() || newQuestionForm.answer.trim();
-    const created: QuestionBankData = {
+    const payload: QuestionBankData = {
       ...newQuestionForm,
-      id: `qb-${Date.now()}`,
       title: newQuestionForm.title || newQuestionForm.content.slice(0, 40),
       options: opts,
       answer: selectedAnswer,
+    };
+
+    if (editingQuestionId) {
+      try {
+        await lmsService.updateQuestionBank(editingQuestionId, payload);
+      } catch {
+        // fallback
+      }
+      updateQuestionsState((prev) =>
+        prev.map((q) => (q.id === editingQuestionId ? { ...q, ...payload } : q))
+      );
+      setEditingQuestionId(null);
+      setNewQuestionForm(defaultQuestionForm());
+      setCorrectOptionIdx(0);
+      setShowAddQuestionModal(false);
+      return;
+    }
+
+    const created: QuestionBankData = {
+      ...payload,
+      id: `qb-${Date.now()}`,
     };
     try {
       const res = await lmsService.addQuestionBank(created);
@@ -403,16 +540,8 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
     } catch {
       // fallback
     }
-    setQuestions((prev) => [...prev, created]);
-    setNewQuestionForm({
-      courseId: 'course-it-01',
-      title: '',
-      chapter: 'Chương 1',
-      difficulty: 'MEDIUM',
-      content: '',
-      options: ['', '', '', ''],
-      answer: '',
-    });
+    updateQuestionsState((prev) => [...prev, created]);
+    setNewQuestionForm(defaultQuestionForm());
     setCorrectOptionIdx(0);
     setShowAddQuestionModal(false);
   };
@@ -702,7 +831,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
           <div>
             {subTab === 'quizzes' && (
               <button
-                onClick={() => setShowCreateQuizModal(true)}
+                onClick={handleOpenCreateQuizModal}
                 className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition shadow-xs cursor-pointer"
               >
                 <Plus className="h-4 w-4" />
@@ -711,7 +840,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
             )}
             {subTab === 'question_bank' && (
               <button
-                onClick={() => setShowAddQuestionModal(true)}
+                onClick={handleOpenAddQuestionModal}
                 className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition shadow-xs cursor-pointer"
               >
                 <Plus className="h-4 w-4" />
@@ -756,16 +885,38 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
                 </div>
               </div>
 
-              <div className="flex items-center justify-between pt-1">
+              <div className="flex items-center justify-between gap-2 pt-1">
                 <span className="text-[11px] text-gray-400">Đảo đề ngẫu nhiên ✓</span>
 
-                <button
-                  onClick={() => handleStartExamPrompt(quiz)}
-                  className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 transition cursor-pointer shadow-xs"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  <span>{isStudent ? 'Bắt Đầu Làm Bài' : 'Thi Thử / Xem Trước'}</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  {isTeacher && (
+                    <>
+                      <button
+                        onClick={() => handleOpenEditQuiz(quiz)}
+                        className="flex items-center gap-1 rounded-xl border border-gray-200 bg-white px-2.5 py-2 text-xs font-semibold text-gray-700 hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200 transition cursor-pointer"
+                        title="Sửa đề thi"
+                      >
+                        <Edit2 className="h-3.5 w-3.5" />
+                        <span>Sửa</span>
+                      </button>
+                      <button
+                        onClick={() => handleDeleteQuiz(quiz.id)}
+                        className="flex items-center gap-1 rounded-xl border border-gray-200 bg-white px-2.5 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 hover:border-rose-200 transition cursor-pointer"
+                        title="Xóa đề thi"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Xóa</span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    onClick={() => handleStartExamPrompt(quiz)}
+                    className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 transition cursor-pointer shadow-xs"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    <span>{isStudent ? 'Bắt Đầu Làm Bài' : 'Thi Thử / Xem Trước'}</span>
+                  </button>
+                </div>
               </div>
             </div>
           ))}
@@ -795,7 +946,27 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
                     {q.difficulty}
                   </span>
                 </div>
-                <span className="text-xs font-bold text-emerald-600">Đáp án: {q.answer}</span>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-emerald-600">Đáp án: {q.answer}</span>
+                  {isTeacher && (
+                    <>
+                      <button
+                        onClick={() => handleOpenEditQuestion(q)}
+                        className="rounded-lg border border-gray-200 p-1.5 text-gray-500 hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200 transition cursor-pointer"
+                        title="Sửa câu hỏi"
+                      >
+                        <Edit2 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        onClick={() => handleDeleteQuestion(q.id)}
+                        className="rounded-lg border border-gray-200 p-1.5 text-rose-500 hover:bg-rose-50 hover:border-rose-200 transition cursor-pointer"
+                        title="Xóa câu hỏi"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
 
               <p className="text-xs font-semibold text-gray-800">{q.content}</p>
@@ -930,9 +1101,14 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
           <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl animate-in fade-in max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="text-base font-bold text-gray-900">Thiết Lập Đề Thi Trắc Nghiệm Mới</h3>
+              <h3 className="text-base font-bold text-gray-900">
+                {editingQuizId ? 'Chỉnh Sửa Đề Thi / Quiz' : 'Thiết Lập Đề Thi Trắc Nghiệm Mới'}
+              </h3>
               <button
-                onClick={() => setShowCreateQuizModal(false)}
+                onClick={() => {
+                  setShowCreateQuizModal(false);
+                  setEditingQuizId(null);
+                }}
                 className="text-gray-400 hover:text-gray-600 cursor-pointer"
               >
                 <X className="h-5 w-5" />
@@ -1021,7 +1197,10 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
               <div className="flex justify-end gap-2 pt-3 border-t border-gray-100">
                 <button
                   type="button"
-                  onClick={() => setShowCreateQuizModal(false)}
+                  onClick={() => {
+                    setShowCreateQuizModal(false);
+                    setEditingQuizId(null);
+                  }}
                   className="rounded-lg border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
                 >
                   Hủy
@@ -1030,7 +1209,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
                   type="submit"
                   className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
                 >
-                  Tạo Đề Thi
+                  {editingQuizId ? 'Lưu Thay Đổi' : 'Tạo Đề Thi'}
                 </button>
               </div>
             </form>
@@ -1043,9 +1222,14 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
           <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl animate-in fade-in max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="text-base font-bold text-gray-900">Thêm Câu Hỏi Vào Ngân Hàng</h3>
+              <h3 className="text-base font-bold text-gray-900">
+                {editingQuestionId ? 'Chỉnh Sửa Câu Hỏi' : 'Thêm Câu Hỏi Vào Ngân Hàng'}
+              </h3>
               <button
-                onClick={() => setShowAddQuestionModal(false)}
+                onClick={() => {
+                  setShowAddQuestionModal(false);
+                  setEditingQuestionId(null);
+                }}
                 className="text-gray-400 hover:text-gray-600 cursor-pointer"
               >
                 <X className="h-5 w-5" />
@@ -1129,7 +1313,10 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
               <div className="flex justify-end gap-2 pt-3 border-t border-gray-100">
                 <button
                   type="button"
-                  onClick={() => setShowAddQuestionModal(false)}
+                  onClick={() => {
+                    setShowAddQuestionModal(false);
+                    setEditingQuestionId(null);
+                  }}
                   className="rounded-lg border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
                 >
                   Hủy
@@ -1138,7 +1325,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
                   type="submit"
                   className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                 >
-                  Lưu Câu Hỏi
+                  {editingQuestionId ? 'Lưu Thay Đổi' : 'Lưu Câu Hỏi'}
                 </button>
               </div>
             </form>
