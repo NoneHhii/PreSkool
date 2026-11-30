@@ -19,6 +19,7 @@ import {
   Award,
   ExternalLink,
   Trash2,
+  Edit2,
   Shield,
 } from 'lucide-react';
 
@@ -107,38 +108,18 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
 
   // Grading Modal (Teacher)
   const [showGradingModal, setShowGradingModal] = useState(false);
-  const [submissionsList, setSubmissionsList] = useState<any[]>([
-    {
-      id: 'sub-1',
-      studentName: 'Nhóm Đồ Án 01 (Nguyễn Văn An)',
-      studentCode: '26107002',
-      submittedAt: '2026-11-10T09:15:00Z',
-      fileUrl: 'https://storage.preskool.edu.vn/submissions/report_project_v1.pdf',
-      linkUrl: 'https://github.com/preskool/backend-project',
-      onlineText: 'Dự án đã hoàn thành các module cơ bản, tích hợp JWT và kết nối PostgreSQL thành công.',
-      score: 8.5,
-    },
-    {
-      id: 'sub-2',
-      studentName: 'Nhóm Đồ Án 02 (Phạm Minh Đức)',
-      studentCode: '26107005',
-      submittedAt: '2026-11-10T10:30:00Z',
-      fileUrl: 'https://storage.preskool.edu.vn/submissions/report_group2.pdf',
-      linkUrl: 'https://github.com/preskool/group2-api',
-      onlineText: 'Đã hoàn thành 90% endpoints và viết tài liệu Swagger.',
-      score: null,
-    },
-  ]);
-  const [selectedSubmissionId, setSelectedSubmissionId] = useState<string>('sub-1');
+  const [submissionsList, setSubmissionsList] = useState<any[]>([]);
+  const [selectedSubmissionId, setSelectedSubmissionId] = useState<string>('');
   const [gradingForm, setGradingForm] = useState<GradeSubmissionData>({
-    score: 8.5,
-    feedback: 'Code sạch sẽ, cấu trúc các tầng rất rõ ràng. Cần chú ý thêm trường hợp validation dữ liệu đầu vào.',
-    rubricScores: { '0': 2.5, '1': 4.5, '2': 1.5 },
+    score: 0,
+    feedback: '',
+    rubricScores: {},
   });
 
-  // Create Assignment Modal
+  // Create / Edit Assignment Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [createForm, setCreateForm] = useState<AssignmentData>({
+  const [editingAssignmentId, setEditingAssignmentId] = useState<string | null>(null);
+  const defaultCreateForm = (): AssignmentData => ({
     classId,
     title: '',
     description: '',
@@ -152,20 +133,39 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
       { criteria: 'Giao diện & Trải nghiệm người dùng', maxPoints: 5 },
     ],
   });
+  const [createForm, setCreateForm] = useState<AssignmentData>(defaultCreateForm);
 
   // Auto Split Modal
   const [showAutoSplitModal, setShowAutoSplitModal] = useState(false);
   const [splitSize, setSplitSize] = useState(4);
   const [splitPrefix, setSplitPrefix] = useState('Nhóm Đồ Án');
 
+  const formatDateTimeLocal = (raw?: string) => {
+    if (!raw) return '';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return raw.slice(0, 16);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const getLocalSubmissions = (assignmentId?: string): any[] => {
+    if (!assignmentId) return [];
+    try {
+      const parsed = JSON.parse(localStorage.getItem(`lms_submissions_${assignmentId}`) || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
   const handleOpenSubmit = (ass: AssignmentData) => {
     setSelectedAssignment(ass);
     setSubmitForm({
-      fileUrl: 'https://storage.preskool.edu.vn/submissions/report_project_v1.pdf',
-      onlineText: 'Dự án đã hoàn thành các module cơ bản và kết nối CSDL thành công.',
-      linkUrl: 'https://github.com/preskool/backend-project',
+      fileUrl: '',
+      onlineText: '',
+      linkUrl: '',
       submissionType: 'HYBRID',
-      comments: 'Phiên bản nộp bài lần 1',
+      comments: '',
     });
     setShowSubmitModal(true);
   };
@@ -173,34 +173,37 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   const handleOpenGrading = async (ass: AssignmentData) => {
     setSelectedAssignment(ass);
     const initialRubricScores: Record<string, number> = {};
-    let total = 0;
     if (ass.rubric && ass.rubric.length > 0) {
-      ass.rubric.forEach((r, idx) => {
-        const pts = Math.round(r.maxPoints * 0.85 * 10) / 10;
-        initialRubricScores[idx.toString()] = pts;
-        total += pts;
+      ass.rubric.forEach((_, idx) => {
+        initialRubricScores[idx.toString()] = 0;
       });
-    } else {
-      total = 8.5;
     }
 
-    setGradingForm({
-      score: Math.round(total * 10) / 10,
-      feedback: 'Code sạch sẽ, cấu trúc các tầng rất rõ ràng. Cần chú ý thêm trường hợp validation dữ liệu đầu vào.',
-      rubricScores: initialRubricScores,
-    });
-
+    let loadedSubmissions: any[] = [];
     try {
       if (ass.id) {
         const res = await lmsService.getSubmissions(ass.id);
-        if (Array.isArray(res?.data) && res.data.length > 0) {
-          setSubmissionsList(res.data);
-          setSelectedSubmissionId(res.data[0].id);
+        const list = Array.isArray(res?.data) ? res.data : Array.isArray(res?.data?.data) ? res.data.data : [];
+        if (list.length > 0) {
+          loadedSubmissions = list;
         }
       }
     } catch {
-      // Fallback to demo submissionsList
+      // Fallback to local session submissions if backend has none
     }
+
+    if (loadedSubmissions.length === 0) {
+      loadedSubmissions = getLocalSubmissions(ass.id);
+    }
+
+    setSubmissionsList(loadedSubmissions);
+    const first = loadedSubmissions[0];
+    setSelectedSubmissionId(first?.id || '');
+    setGradingForm({
+      score: typeof first?.score === 'number' ? first.score : 0,
+      feedback: first?.feedback || '',
+      rubricScores: first?.rubricScores || initialRubricScores,
+    });
 
     setShowGradingModal(true);
   };
@@ -215,6 +218,25 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
       // Demo fallback
     }
 
+    if (selectedAssignment.id) {
+      const existing = getLocalSubmissions(selectedAssignment.id);
+      const studentCode = user?.studentCode || user?.code || user?.username || 'SV';
+      const studentName = user?.profile?.fullName || user?.fullName || user?.username || 'Sinh viên';
+      const newSub = {
+        id: `sub-${user?.id || Date.now()}`,
+        studentName,
+        studentCode,
+        submittedAt: new Date().toISOString(),
+        fileUrl: submitForm.fileUrl,
+        linkUrl: submitForm.linkUrl,
+        onlineText: submitForm.onlineText,
+        comments: submitForm.comments,
+        score: null,
+      };
+      const updatedSubs = [newSub, ...existing.filter((s) => s.id !== newSub.id)];
+      localStorage.setItem(`lms_submissions_${selectedAssignment.id}`, JSON.stringify(updatedSubs));
+    }
+
     updateAssignmentsState((prev) =>
       prev.map((a) => (a.id === selectedAssignment.id ? { ...a, isSubmitted: true } : a))
     );
@@ -224,20 +246,82 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
 
   const handleGradeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedSubmissionId) return;
     try {
-      await lmsService.gradeSubmission(selectedSubmissionId || 'sub-demo', gradingForm);
+      await lmsService.gradeSubmission(selectedSubmissionId, gradingForm);
     } catch {
       // fallback
     }
-    setSubmissionsList((prev) =>
-      prev.map((s) => (s.id === selectedSubmissionId ? { ...s, score: gradingForm.score } : s))
+    const updatedSubs = submissionsList.map((s) =>
+      s.id === selectedSubmissionId
+        ? { ...s, score: gradingForm.score, feedback: gradingForm.feedback, rubricScores: gradingForm.rubricScores }
+        : s
     );
-    alert(`Đã lưu điểm thành công: ${gradingForm.score}/10!`);
+    setSubmissionsList(updatedSubs);
+    if (selectedAssignment?.id) {
+      localStorage.setItem(`lms_submissions_${selectedAssignment.id}`, JSON.stringify(updatedSubs));
+    }
+    alert(`Đã lưu điểm thành công: ${gradingForm.score}/${selectedAssignment?.maxScore || 10}!`);
     setShowGradingModal(false);
   };
 
-  const handleCreateAssignment = async (e: React.FormEvent) => {
+  const handleOpenCreateModal = () => {
+    setEditingAssignmentId(null);
+    setCreateForm(defaultCreateForm());
+    setShowCreateModal(true);
+  };
+
+  const handleOpenEditAssignment = (ass: AssignmentData) => {
+    setEditingAssignmentId(ass.id || null);
+    setCreateForm({
+      classId,
+      title: ass.title || '',
+      description: ass.description || '',
+      deadline: formatDateTimeLocal(ass.deadline),
+      cutOffDate: formatDateTimeLocal(ass.cutOffDate),
+      allowLate: ass.allowLate ?? true,
+      isGroup: ass.isGroup ?? false,
+      maxScore: ass.maxScore || 10,
+      rubric:
+        ass.rubric && ass.rubric.length > 0
+          ? ass.rubric.map((r) => ({ ...r }))
+          : [
+              { criteria: 'Yêu cầu kỹ thuật & Kiến trúc', maxPoints: 5 },
+              { criteria: 'Giao diện & Trải nghiệm người dùng', maxPoints: 5 },
+            ],
+    });
+    setShowCreateModal(true);
+  };
+
+  const handleDeleteAssignment = async (assId?: string) => {
+    if (!assId) return;
+    if (!window.confirm('Bạn có chắc chắn muốn xóa bài tập này?')) return;
+    try {
+      await lmsService.deleteAssignment(assId);
+    } catch {
+      // fallback
+    }
+    updateAssignmentsState((prev) => prev.filter((a) => a.id !== assId));
+  };
+
+  const handleSaveAssignment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingAssignmentId) {
+      try {
+        await lmsService.updateAssignment(editingAssignmentId, createForm);
+      } catch {
+        // fallback
+      }
+      updateAssignmentsState((prev) =>
+        prev.map((a) => (a.id === editingAssignmentId ? { ...a, ...createForm, classId } : a))
+      );
+      setEditingAssignmentId(null);
+      setCreateForm(defaultCreateForm());
+      setShowCreateModal(false);
+      onRefresh?.();
+      return;
+    }
+
     const newAss: AssignmentData = {
       ...createForm,
       classId,
@@ -251,20 +335,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
       // fallback
     }
     updateAssignmentsState((prev) => [newAss, ...prev]);
-    setCreateForm({
-      classId,
-      title: '',
-      description: '',
-      deadline: '',
-      cutOffDate: '',
-      allowLate: true,
-      isGroup: false,
-      maxScore: 10,
-      rubric: [
-        { criteria: 'Yêu cầu kỹ thuật & Kiến trúc', maxPoints: 5 },
-        { criteria: 'Giao diện & Trải nghiệm người dùng', maxPoints: 5 },
-      ],
-    });
+    setCreateForm(defaultCreateForm());
     setShowCreateModal(false);
     onRefresh?.();
   };
@@ -377,7 +448,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
           <div className="flex items-center gap-2">
             {activeTab === 'assignments' ? (
               <button
-                onClick={() => setShowCreateModal(true)}
+                onClick={handleOpenCreateModal}
                 className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition shadow-xs cursor-pointer"
               >
                 <Plus className="h-4 w-4" />
@@ -491,13 +562,31 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                       <span>Thanh Tra Bài Nộp</span>
                     </button>
                   ) : isTeacher ? (
-                    <button
-                      onClick={() => handleOpenGrading(ass)}
-                      className="flex items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition cursor-pointer"
-                    >
-                      <Award className="h-4 w-4 text-blue-600" />
-                      <span>Chấm Điểm & Phản Hồi</span>
-                    </button>
+                    <div className="flex flex-col gap-2">
+                      <button
+                        onClick={() => handleOpenGrading(ass)}
+                        className="flex items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition cursor-pointer"
+                      >
+                        <Award className="h-4 w-4 text-blue-600" />
+                        <span>Chấm Điểm & Phản Hồi</span>
+                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => handleOpenEditAssignment(ass)}
+                          className="flex-1 flex items-center justify-center gap-1 rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200 transition cursor-pointer"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                          <span>Sửa</span>
+                        </button>
+                        <button
+                          onClick={() => handleDeleteAssignment(ass.id)}
+                          className="flex-1 flex items-center justify-center gap-1 rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 hover:border-rose-200 transition cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Xóa</span>
+                        </button>
+                      </div>
+                    </div>
                   ) : null}
                 </div>
               </div>
@@ -668,18 +757,45 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
               </div>
             )}
 
+            {submissionsList.length === 0 ? (
+              <div className="mt-4 rounded-xl border border-dashed border-gray-200 bg-gray-50 p-6 text-center text-xs text-gray-500">
+                <p className="font-semibold text-gray-700 mb-1">Chưa có bài nộp nào cho bài tập này</p>
+                <p>Khi sinh viên nộp bài, danh sách bài nộp và bảng chấm Rubric sẽ hiển thị tại đây.</p>
+                <div className="mt-4">
+                  <button
+                    type="button"
+                    onClick={() => setShowGradingModal(false)}
+                    className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+            ) : (
             <form onSubmit={handleGradeSubmit} className="mt-4 space-y-4 text-xs">
               {/* Chọn bài nộp của sinh viên/nhóm */}
               <div>
                 <label className="font-semibold text-gray-700 block mb-1">Chọn bài nộp cần chấm:</label>
                 <select
                   value={selectedSubmissionId}
-                  onChange={(e) => setSelectedSubmissionId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedSubmissionId(nextId);
+                    const found = submissionsList.find((s) => s.id === nextId);
+                    if (found) {
+                      setGradingForm((prev) => ({
+                        ...prev,
+                        score: typeof found.score === 'number' ? found.score : 0,
+                        feedback: found.feedback || '',
+                        rubricScores: found.rubricScores || prev.rubricScores,
+                      }));
+                    }
+                  }}
                   className="w-full rounded-lg border border-gray-200 bg-gray-50/70 p-2.5 outline-none focus:border-blue-500 font-medium"
                 >
                   {submissionsList.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.studentName} ({s.studentCode}) {s.score !== null ? `- Đã chấm: ${s.score}đ` : '- Chưa chấm'}
+                      {s.studentName} ({s.studentCode}) {s.score !== null && s.score !== undefined ? `- Đã chấm: ${s.score}đ` : '- Chưa chấm'}
                     </option>
                   ))}
                 </select>
@@ -795,25 +911,31 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                 )}
               </div>
             </form>
+            )}
           </div>
         </div>
       )}
 
-      {/* MODAL: Tạo bài tập mới (Giảng viên / Admin) */}
+      {/* MODAL: Tạo / Sửa bài tập (Giảng viên / Admin) */}
       {showCreateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
           <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl animate-in fade-in max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="text-base font-bold text-gray-900">Giao Bài Tập / Đồ Án Mới</h3>
+              <h3 className="text-base font-bold text-gray-900">
+                {editingAssignmentId ? 'Chỉnh Sửa Bài Tập / Đồ Án' : 'Giao Bài Tập / Đồ Án Mới'}
+              </h3>
               <button
-                onClick={() => setShowCreateModal(false)}
+                onClick={() => {
+                  setShowCreateModal(false);
+                  setEditingAssignmentId(null);
+                }}
                 className="text-gray-400 hover:text-gray-600 cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateAssignment} className="mt-4 space-y-4 text-xs">
+            <form onSubmit={handleSaveAssignment} className="mt-4 space-y-4 text-xs">
               <div>
                 <label className="font-semibold text-gray-700 block mb-1">Tiêu Đề Bài Tập</label>
                 <input
@@ -945,7 +1067,10 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
               <div className="flex justify-end gap-2 pt-3 border-t border-gray-100">
                 <button
                   type="button"
-                  onClick={() => setShowCreateModal(false)}
+                  onClick={() => {
+                    setShowCreateModal(false);
+                    setEditingAssignmentId(null);
+                  }}
                   className="rounded-lg border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
                 >
                   Hủy
@@ -954,7 +1079,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                   type="submit"
                   className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
                 >
-                  Tạo Bài Tập
+                  {editingAssignmentId ? 'Lưu Thay Đổi' : 'Tạo Bài Tập'}
                 </button>
               </div>
             </form>
