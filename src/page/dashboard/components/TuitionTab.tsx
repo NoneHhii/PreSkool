@@ -23,20 +23,6 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
   const isTeacher = user?.role === 'TEACHER';
   const isStudent = user?.role === 'STUDENT';
 
-  if (isTeacher) {
-    return (
-      <div className="bg-white p-8 rounded-2xl border border-gray-100 shadow-sm text-center max-w-xl mx-auto my-12">
-        <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-full flex items-center justify-center mx-auto mb-4">
-          <Banknote className="w-8 h-8" />
-        </div>
-        <h3 className="text-xl font-bold text-gray-900 mb-2">Phân Hệ Học Phí & Tài Chính</h3>
-        <p className="text-gray-500 text-sm">
-          Phân hệ này không áp dụng cho Giảng viên. Vui lòng chuyển sang phân hệ <strong className="text-gray-700">Lịch Giảng Dạy (Schedule)</strong> hoặc <strong className="text-gray-700">Điểm Danh & Lớp Học Phần</strong>.
-        </p>
-      </div>
-    );
-  }
-
   const [activeSubTab, setActiveSubTab] = useState<'invoices' | 'configs' | 'generate'>('invoices');
 
   const enrolledClassIds: string[] = React.useMemo(() => {
@@ -126,6 +112,20 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
   });
 
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  if (isTeacher) {
+    return (
+      <div className="bg-white p-8 rounded-2xl border border-gray-100 shadow-sm text-center max-w-xl mx-auto my-12">
+        <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-full flex items-center justify-center mx-auto mb-4">
+          <Banknote className="w-8 h-8" />
+        </div>
+        <h3 className="text-xl font-bold text-gray-900 mb-2">Phân Hệ Học Phí & Tài Chính</h3>
+        <p className="text-gray-500 text-sm">
+          Phân hệ này không áp dụng cho Giảng viên. Vui lòng chuyển sang phân hệ <strong className="text-gray-700">Lịch Giảng Dạy (Schedule)</strong> hoặc <strong className="text-gray-700">Điểm Danh & Lớp Học Phần</strong>.
+        </p>
+      </div>
+    );
+  }
 
   // Format currency VND
   const formatCurrency = (amount: number) => {

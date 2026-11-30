@@ -14,20 +14,6 @@ import {
 } from 'lucide-react';
 
 export default function AdvisorTab({ user }: { user: any }) {
-  if (user?.role === 'STUDENT') {
-    return (
-      <div className="bg-white p-8 rounded-2xl border border-gray-100 shadow-sm text-center max-w-xl mx-auto my-12">
-        <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-full flex items-center justify-center mx-auto mb-4">
-          <Users className="w-8 h-8" />
-        </div>
-        <h3 className="text-xl font-bold text-gray-900 mb-2">Quyền Truy Cập Bị Giới Hạn</h3>
-        <p className="text-gray-500 text-sm">
-          Phân hệ Cố vấn học tập chỉ dành cho Giảng viên chủ nhiệm và Ban Giám hiệu / Quản trị viên.
-        </p>
-      </div>
-    );
-  }
-
   const [selectedClass, setSelectedClass] = useState('cntt-k18a');
 
   // Demo stats
@@ -76,6 +62,20 @@ export default function AdvisorTab({ user }: { user: any }) {
   ]);
 
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  if (user?.role === 'STUDENT') {
+    return (
+      <div className="bg-white p-8 rounded-2xl border border-gray-100 shadow-sm text-center max-w-xl mx-auto my-12">
+        <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-full flex items-center justify-center mx-auto mb-4">
+          <Users className="w-8 h-8" />
+        </div>
+        <h3 className="text-xl font-bold text-gray-900 mb-2">Quyền Truy Cập Bị Giới Hạn</h3>
+        <p className="text-gray-500 text-sm">
+          Phân hệ Cố vấn học tập chỉ dành cho Giảng viên chủ nhiệm và Ban Giám hiệu / Quản trị viên.
+        </p>
+      </div>
+    );
+  }
 
   const handleApprovePoint = async (st: any) => {
     try {

@@ -68,20 +68,6 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
 
   const isAdmin = user?.role === 'ADMIN';
 
-  if (user?.role === 'STUDENT') {
-    return (
-      <div className="bg-white p-8 rounded-2xl border border-gray-100 shadow-sm text-center max-w-xl mx-auto my-12">
-        <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-full flex items-center justify-center mx-auto mb-4">
-          <User className="w-8 h-8" />
-        </div>
-        <h3 className="text-xl font-bold text-gray-900 mb-2">Quyền Truy Cập Bị Giới Hạn</h3>
-        <p className="text-gray-500 text-sm">
-          Sinh viên không có quyền tra cứu danh bạ toàn trường để đảm bảo an toàn thông tin cá nhân.
-        </p>
-      </div>
-    );
-  }
-
   const [students, setStudents] = useState<StudentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -112,8 +98,9 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
+    if (user?.role === 'STUDENT') return;
     loadLookups();
-  }, []);
+  }, [user?.role]);
 
   const loadLookups = async () => {
     try {
@@ -129,8 +116,23 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
   };
 
   useEffect(() => {
+    if (user?.role === 'STUDENT') return;
     fetchStudents();
-  }, [statusFilter, cohortFilter, majorFilter, homeroomFilter]);
+  }, [statusFilter, cohortFilter, majorFilter, homeroomFilter, user?.role]);
+
+  if (user?.role === 'STUDENT') {
+    return (
+      <div className="bg-white p-8 rounded-2xl border border-gray-100 shadow-sm text-center max-w-xl mx-auto my-12">
+        <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-full flex items-center justify-center mx-auto mb-4">
+          <User className="w-8 h-8" />
+        </div>
+        <h3 className="text-xl font-bold text-gray-900 mb-2">Quyền Truy Cập Bị Giới Hạn</h3>
+        <p className="text-gray-500 text-sm">
+          Sinh viên không có quyền tra cứu danh bạ toàn trường để đảm bảo an toàn thông tin cá nhân.
+        </p>
+      </div>
+    );
+  }
 
   const fetchStudents = async () => {
     setLoading(true);
