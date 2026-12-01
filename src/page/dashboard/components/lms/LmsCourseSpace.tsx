@@ -22,8 +22,9 @@ import {
   FileSpreadsheet,
   FileCode,
   Shield,
+  Upload,
 } from 'lucide-react';
-import { LmsConfirmModal, LmsToast, useLmsToast } from './LmsFeedback';
+import { LmsConfirmModal, LmsToast, useEscapeKey, useLmsToast } from './LmsFeedback';
 
 interface LmsCourseSpaceProps {
   classId: string;
@@ -52,6 +53,8 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const isStudent = user?.role === 'STUDENT';
   const { toast, showToast, clearToast } = useLmsToast();
+  const [submitting, setSubmitting] = useState(false);
+  const [selectedFileName, setSelectedFileName] = useState('');
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
     title: string;
@@ -114,20 +117,33 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
   const [showSyllabusModal, setShowSyllabusModal] = useState(false);
   const [syllabusForm, setSyllabusForm] = useState<SyllabusData>(syllabus);
 
-  // New Module Modal
+  // Create / Edit Module Modal
   const [showModuleModal, setShowModuleModal] = useState(false);
+  const [editingModuleId, setEditingModuleId] = useState<string | null>(null);
   const [moduleTitle, setModuleTitle] = useState('');
   const [moduleDesc, setModuleDesc] = useState('');
 
-  // New Material Modal
+  // Create / Edit Material Modal
   const [showMaterialModal, setShowMaterialModal] = useState(false);
   const [selectedModuleId, setSelectedModuleId] = useState<string>('');
-  const [materialForm, setMaterialForm] = useState<MaterialData>({
+  const [editingMaterialId, setEditingMaterialId] = useState<string | null>(null);
+  const defaultMaterialForm = (): MaterialData => ({
     title: '',
     type: 'PDF',
     url: '',
     description: '',
     unlockAt: '',
+  });
+  const [materialForm, setMaterialForm] = useState<MaterialData>(defaultMaterialForm);
+
+  useEscapeKey(showSyllabusModal, () => setShowSyllabusModal(false));
+  useEscapeKey(showModuleModal, () => {
+    setShowModuleModal(false);
+    setEditingModuleId(null);
+  });
+  useEscapeKey(showMaterialModal, () => {
+    setShowMaterialModal(false);
+    setEditingMaterialId(null);
   });
 
   const toggleModule = (id: string) => {
@@ -199,10 +215,14 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
 
   const handleSaveSyllabus = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     try {
       await lmsService.updateSyllabus(classId, syllabusForm);
     } catch {
       // Demo fallback
+    } finally {
+      setSubmitting(false);
     }
     setSyllabus(syllabusForm);
     onUpdateSyllabus?.(syllabusForm);
@@ -210,69 +230,219 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     showToast('Đã cập nhật đề cương chi tiết học phần.');
   };
 
-  const handleCreateModule = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!moduleTitle.trim()) return;
-
-    const newMod: LmsModuleData = {
-      id: `mod-${Date.now()}`,
-      classId,
-      title: moduleTitle,
-      description: moduleDesc,
-      week: modules.length + 1,
-      materials: [],
-    };
-
-    try {
-      const res = await lmsService.createModule(newMod);
-      if (res?.data?.id) newMod.id = res.data.id;
-    } catch {
-      // Demo fallback
-    }
-
-    updateModulesState((prev) => [...prev, newMod]);
-    setExpandedModules((prev) => ({ ...prev, [newMod.id!]: true }));
+  const handleOpenCreateModuleModal = () => {
+    setEditingModuleId(null);
     setModuleTitle('');
     setModuleDesc('');
-    setShowModuleModal(false);
-    showToast('Đã thêm tuần học mới thành công.');
-    onRefresh?.();
+    setShowModuleModal(true);
+  };
+
+  const handleOpenEditModule = (mod: LmsModuleData) => {
+    setEditingModuleId(mod.id || null);
+    setModuleTitle(mod.title || '');
+    setModuleDesc(mod.description || '');
+    setShowModuleModal(true);
+  };
+
+  const handleCreateModule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    if (!moduleTitle.trim()) {
+      showToast('Vui lòng nhập tiêu đề tuần học.', 'error');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      if (editingModuleId) {
+        const payload: Partial<LmsModuleData> = {
+          title: moduleTitle.trim(),
+          description: moduleDesc.trim(),
+        };
+        try {
+          await lmsService.updateModule(editingModuleId, payload);
+        } catch {
+          // Demo fallback
+        }
+        updateModulesState((prev) =>
+          prev.map((m) => (m.id === editingModuleId ? { ...m, ...payload } : m))
+        );
+        setEditingModuleId(null);
+        setModuleTitle('');
+        setModuleDesc('');
+        setShowModuleModal(false);
+        showToast('Đã cập nhật tuần học thành công.');
+        return;
+      }
+
+      const newMod: LmsModuleData = {
+        id: `mod-${Date.now()}`,
+        classId,
+        title: moduleTitle.trim(),
+        description: moduleDesc.trim(),
+        week: modules.length + 1,
+        materials: [],
+      };
+
+      try {
+        const res = await lmsService.createModule(newMod);
+        if (res?.data?.id) newMod.id = res.data.id;
+      } catch {
+        // Demo fallback
+      }
+
+      updateModulesState((prev) => [...prev, newMod]);
+      setExpandedModules((prev) => ({ ...prev, [newMod.id!]: true }));
+      setModuleTitle('');
+      setModuleDesc('');
+      setShowModuleModal(false);
+      showToast('Đã thêm tuần học mới thành công.');
+      onRefresh?.();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleOpenCreateMaterialModal = (moduleId: string) => {
+    setSelectedModuleId(moduleId);
+    setEditingMaterialId(null);
+    setSelectedFileName('');
+    setMaterialForm(defaultMaterialForm());
+    setShowMaterialModal(true);
+  };
+
+  const handleOpenEditMaterial = (moduleId: string, mat: MaterialData) => {
+    setSelectedModuleId(moduleId);
+    setEditingMaterialId(mat.id || null);
+    setSelectedFileName('');
+    setMaterialForm({
+      title: mat.title || '',
+      type: mat.type || 'PDF',
+      url: mat.url || '',
+      description: mat.description || '',
+      unlockAt: mat.unlockAt || '',
+    });
+    setShowMaterialModal(true);
+  };
+
+  const handleSelectDeviceFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSelectedFileName(file.name);
+
+    const ext = file.name.split('.').pop()?.toUpperCase();
+    const detectedType: MaterialData['type'] =
+      ext === 'PPTX' || ext === 'PPT'
+        ? 'PPTX'
+        : ext === 'DOCX' || ext === 'DOC'
+        ? 'DOCX'
+        : ext === 'MP4' || ext === 'MOV' || ext === 'WEBM'
+        ? 'VIDEO'
+        : 'PDF';
+
+    const baseTitle = file.name.replace(/\.[^/.]+$/, '');
+    if (file.size <= 2 * 1024 * 1024) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+        setMaterialForm((prev) => ({
+          ...prev,
+          title: prev.title.trim() ? prev.title : baseTitle,
+          type: detectedType,
+          url: dataUrl,
+        }));
+      };
+      reader.readAsDataURL(file);
+    } else {
+      const objectUrl = URL.createObjectURL(file);
+      setMaterialForm((prev) => ({
+        ...prev,
+        title: prev.title.trim() ? prev.title : baseTitle,
+        type: detectedType,
+        url: objectUrl,
+      }));
+      showToast('File > 2MB được gắn tạm trong phiên hiện tại (lưu vĩnh viễn cần API upload Backend).', 'info');
+    }
   };
 
   const handleCreateMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!materialForm.title.trim()) return;
-
-    const newMat: MaterialData = {
-      ...materialForm,
-      id: `mat-${Date.now()}`,
-      moduleId: selectedModuleId,
-      isCompleted: false,
-      progressPercent: 0,
-    };
-
-    try {
-      const res = await lmsService.createMaterial(selectedModuleId, newMat);
-      if (res?.data?.id) newMat.id = res.data.id;
-    } catch {
-      // Demo fallback
+    if (submitting) return;
+    if (!materialForm.title.trim() || !materialForm.url.trim()) {
+      showToast('Vui lòng nhập tên học liệu và chọn file hoặc nhập URL.', 'error');
+      return;
     }
 
-    updateModulesState((prev) =>
-      prev.map((m) => {
-        if (m.id === selectedModuleId) {
-          return {
-            ...m,
-            materials: [...(m.materials || []), newMat],
-          };
+    setSubmitting(true);
+    try {
+      if (editingMaterialId) {
+        const payload: Partial<MaterialData> = {
+          ...materialForm,
+          title: materialForm.title.trim(),
+          url: materialForm.url.trim(),
+        };
+        try {
+          await lmsService.updateMaterial(editingMaterialId, payload);
+        } catch {
+          // Demo fallback
         }
-        return m;
-      })
-    );
+        updateModulesState((prev) =>
+          prev.map((m) => {
+            if (m.id === selectedModuleId) {
+              return {
+                ...m,
+                materials: (m.materials || []).map((mat) =>
+                  mat.id === editingMaterialId ? { ...mat, ...payload } : mat
+                ),
+              };
+            }
+            return m;
+          })
+        );
+        setEditingMaterialId(null);
+        setSelectedFileName('');
+        setMaterialForm(defaultMaterialForm());
+        setShowMaterialModal(false);
+        showToast('Đã cập nhật học liệu thành công.');
+        return;
+      }
 
-    setMaterialForm({ title: '', type: 'PDF', url: '', description: '', unlockAt: '' });
-    setShowMaterialModal(false);
-    showToast('Đã thêm học liệu mới thành công.');
+      const newMat: MaterialData = {
+        ...materialForm,
+        title: materialForm.title.trim(),
+        url: materialForm.url.trim(),
+        id: `mat-${Date.now()}`,
+        moduleId: selectedModuleId,
+        isCompleted: false,
+        progressPercent: 0,
+      };
+
+      try {
+        const res = await lmsService.createMaterial(selectedModuleId, newMat);
+        if (res?.data?.id) newMat.id = res.data.id;
+      } catch {
+        // Demo fallback
+      }
+
+      updateModulesState((prev) =>
+        prev.map((m) => {
+          if (m.id === selectedModuleId) {
+            return {
+              ...m,
+              materials: [...(m.materials || []), newMat],
+            };
+          }
+          return m;
+        })
+      );
+
+      setSelectedFileName('');
+      setMaterialForm(defaultMaterialForm());
+      setShowMaterialModal(false);
+      showToast('Đã thêm học liệu mới thành công.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleDeleteModule = (moduleId: string) => {
@@ -343,7 +513,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                   <span>Sửa Đề Cương</span>
                 </button>
                 <button
-                  onClick={() => setShowModuleModal(true)}
+                  onClick={handleOpenCreateModuleModal}
                   className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition shadow-xs cursor-pointer"
                 >
                   <Plus className="h-4 w-4" />
@@ -464,13 +634,18 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                   {isTeacher && !isAdminAuditor && (
                     <>
                       <button
-                        onClick={() => {
-                          setSelectedModuleId(mod.id!);
-                          setShowMaterialModal(true);
-                        }}
+                        onClick={() => handleOpenCreateMaterialModal(mod.id!)}
                         className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100 transition cursor-pointer"
                       >
                         + Thêm học liệu
+                      </button>
+                      <button
+                        onClick={() => handleOpenEditModule(mod)}
+                        className="flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200 transition cursor-pointer"
+                        title="Sửa tuần học"
+                      >
+                        <Edit3 className="h-3 w-3" />
+                        <span>Sửa</span>
                       </button>
                       <button
                         onClick={() => handleDeleteModule(mod.id!)}
@@ -550,6 +725,17 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                           >
                             <CheckCircle className="h-3 w-3" />
                             {isStudent ? 'Đánh dấu xong' : 'Hoàn thành'}
+                          </button>
+                        )}
+
+                        {isTeacher && (
+                          <button
+                            onClick={() => handleOpenEditMaterial(mod.id!, mat)}
+                            className="flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-semibold text-gray-700 hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200 transition cursor-pointer"
+                            title="Sửa học liệu"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            <span>Sửa</span>
                           </button>
                         )}
 
@@ -722,9 +908,10 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                  disabled={submitting}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Lưu Đề Cương
+                  {submitting ? 'Đang lưu...' : 'Lưu Đề Cương'}
                 </button>
               </div>
             </form>
@@ -732,14 +919,19 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         </div>
       )}
 
-      {/* MODAL: Thêm Tuần Học */}
+      {/* MODAL: Thêm / Sửa Tuần Học */}
       {showModuleModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl animate-in fade-in">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="text-base font-bold text-gray-900">Thêm Tuần / Chương Học Mới</h3>
+              <h3 className="text-base font-bold text-gray-900">
+                {editingModuleId ? 'Chỉnh Sửa Tuần / Chương Học' : 'Thêm Tuần / Chương Học Mới'}
+              </h3>
               <button
-                onClick={() => setShowModuleModal(false)}
+                onClick={() => {
+                  setShowModuleModal(false);
+                  setEditingModuleId(null);
+                }}
                 className="text-gray-400 hover:text-gray-600 cursor-pointer"
               >
                 <X className="h-5 w-5" />
@@ -773,16 +965,20 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowModuleModal(false)}
+                  onClick={() => {
+                    setShowModuleModal(false);
+                    setEditingModuleId(null);
+                  }}
                   className="rounded-lg border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                  disabled={submitting}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Tạo Tuần Học
+                  {submitting ? 'Đang lưu...' : editingModuleId ? 'Lưu Thay Đổi' : 'Tạo Tuần Học'}
                 </button>
               </div>
             </form>
@@ -790,14 +986,19 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         </div>
       )}
 
-      {/* MODAL: Thêm Học Liệu */}
+      {/* MODAL: Thêm / Sửa Học Liệu */}
       {showMaterialModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl animate-in fade-in">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="text-base font-bold text-gray-900">Thêm Học Liệu Vào Tuần Học</h3>
+              <h3 className="text-base font-bold text-gray-900">
+                {editingMaterialId ? 'Chỉnh Sửa Học Liệu' : 'Thêm Học Liệu Vào Tuần Học'}
+              </h3>
               <button
-                onClick={() => setShowMaterialModal(false)}
+                onClick={() => {
+                  setShowMaterialModal(false);
+                  setEditingMaterialId(null);
+                }}
                 className="text-gray-400 hover:text-gray-600 cursor-pointer"
               >
                 <X className="h-5 w-5" />
@@ -836,14 +1037,35 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                 <div>
                   <label className="font-semibold text-gray-700 block mb-1">Đường Dẫn / URL</label>
                   <input
-                    type="url"
-                    placeholder="https://..."
+                    type="text"
+                    placeholder="https://... hoặc chọn file bên dưới"
                     value={materialForm.url}
                     onChange={(e) => setMaterialForm({ ...materialForm, url: e.target.value })}
                     className="w-full rounded-lg border border-gray-200 p-2.5 outline-none focus:border-blue-500"
                     required
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="font-semibold text-gray-700 block mb-1">Hoặc Chọn File Từ Thiết Bị</label>
+                <label className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-gray-300 bg-gray-50/70 px-3 py-2.5 cursor-pointer hover:border-blue-400 hover:bg-blue-50/40 transition">
+                  <div className="flex items-center gap-2 text-gray-600 truncate">
+                    <Upload className="h-4 w-4 text-blue-600 shrink-0" />
+                    <span className="truncate">
+                      {selectedFileName || 'Chọn file PDF, DOCX, PPTX, Video từ máy...'}
+                    </span>
+                  </div>
+                  <span className="rounded-lg bg-white border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-700 shrink-0">
+                    Chọn file
+                  </span>
+                  <input
+                    type="file"
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.mp4,.webm,.zip"
+                    onChange={handleSelectDeviceFile}
+                    className="hidden"
+                  />
+                </label>
               </div>
 
               <div>
@@ -860,16 +1082,20 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowMaterialModal(false)}
+                  onClick={() => {
+                    setShowMaterialModal(false);
+                    setEditingMaterialId(null);
+                  }}
                   className="rounded-lg border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                  disabled={submitting}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Lưu Học Liệu
+                  {submitting ? 'Đang lưu...' : editingMaterialId ? 'Lưu Thay Đổi' : 'Lưu Học Liệu'}
                 </button>
               </div>
             </form>

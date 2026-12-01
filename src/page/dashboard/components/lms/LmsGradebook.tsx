@@ -15,7 +15,7 @@ import {
   X,
   Sparkles,
 } from 'lucide-react';
-import { LmsToast, useLmsToast } from './LmsFeedback';
+import { LmsSubmitButton, LmsToast, useEscapeKey, useLmsToast } from './LmsFeedback';
 
 interface LmsGradebookProps {
   classId: string;
@@ -39,6 +39,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
   const { toast, showToast, clearToast } = useLmsToast();
+  const [submitting, setSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'gradebook' | 'analytics'>('gradebook');
 
@@ -172,6 +173,8 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
 
   // Modals
   const [showWeightModal, setShowWeightModal] = useState(false);
+
+  useEscapeKey(showWeightModal, () => setShowWeightModal(false));
   const [weightForm, setWeightForm] = useState<GradeWeightsData>(weights);
   const [weightError, setWeightError] = useState<string | null>(null);
 
@@ -240,6 +243,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
 
   const handleSaveWeights = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const totalPct = Math.round(
       (weightForm.quizWeight + weightForm.assignmentWeight + weightForm.midtermWeight) * 100
     );
@@ -248,14 +252,20 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
       return;
     }
     setWeightError(null);
+    setSubmitting(true);
 
     try {
-      await lmsService.updateGradeWeights(classId, weightForm);
-    } catch {
-      // fallback
+      try {
+        await lmsService.updateGradeWeights(classId, weightForm);
+      } catch {
+        // fallback
+      }
+      setWeights(weightForm);
+      setShowWeightModal(false);
+      showToast('Đã lưu cấu hình trọng số điểm quá trình.');
+    } finally {
+      setSubmitting(false);
     }
-    setWeights(weightForm);
-    setShowWeightModal(false);
   };
 
   // Student specific record (An)
@@ -621,12 +631,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
                 >
                   Hủy
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
-                >
-                  Lưu Trọng Số
-                </button>
+                <LmsSubmitButton loading={submitting} label="Lưu Trọng Số" loadingLabel="Đang lưu..." />
               </div>
             </form>
           </div>

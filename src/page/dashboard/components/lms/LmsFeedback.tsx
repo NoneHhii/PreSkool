@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect } from 'react';
-import { CheckCircle, AlertCircle, Info, X, AlertTriangle } from 'lucide-react';
+import { CheckCircle, AlertCircle, Info, X, AlertTriangle, Loader2 } from 'lucide-react';
 
 export interface LmsToastState {
   id: number;
@@ -33,6 +33,23 @@ export function useLmsToast(durationMs = 3500) {
   }, [toast, durationMs]);
 
   return { toast, showToast, clearToast };
+}
+
+/**
+ * Hook lắng nghe phím Escape để đóng modal in-page.
+ */
+export function useEscapeKey(isOpen: boolean, onClose: () => void) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 }
 
 export const LmsToast: React.FC<{
@@ -104,6 +121,8 @@ export const LmsConfirmModal: React.FC<LmsConfirmModalProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  useEscapeKey(open, onCancel);
+
   if (!open) return null;
 
   return (
@@ -145,3 +164,27 @@ export const LmsConfirmModal: React.FC<LmsConfirmModalProps> = ({
     </div>
   );
 };
+
+/**
+ * Nút Submit kèm spinner loading + khóa chống spam khi đang gọi API.
+ */
+export const LmsSubmitButton: React.FC<{
+  loading: boolean;
+  label: string;
+  loadingLabel?: string;
+  className?: string;
+}> = ({
+  loading,
+  label,
+  loadingLabel = 'Đang xử lý...',
+  className = 'bg-blue-600 hover:bg-blue-700 text-white',
+}) => (
+  <button
+    type="submit"
+    disabled={loading}
+    className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${className}`}
+  >
+    {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+    <span>{loading ? loadingLabel : label}</span>
+  </button>
+);

@@ -13,7 +13,7 @@ import {
   Video,
   Timer,
 } from 'lucide-react';
-import { LmsToast, useLmsToast } from './LmsFeedback';
+import { LmsToast, LmsSubmitButton, useEscapeKey, useLmsToast } from './LmsFeedback';
 
 interface LmsCalendarAnnouncementsProps {
   classId: string;
@@ -25,6 +25,7 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const { toast, showToast, clearToast } = useLmsToast();
+  const [submitting, setSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'calendar' | 'announcements'>('calendar');
   const [calendarFilter, setCalendarFilter] = useState<'ALL' | 'PENDING' | 'COMPLETED'>('ALL');
@@ -146,6 +147,9 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
   const [annContent, setAnnContent] = useState('');
 
   const [showAddTaskModal, setShowAddTaskModal] = useState(false);
+
+  useEscapeKey(showAnnounceModal, () => setShowAnnounceModal(false));
+  useEscapeKey(showAddTaskModal, () => setShowAddTaskModal(false));
   const [taskForm, setTaskForm] = useState({
     title: '',
     type: 'ASSIGNMENT',
@@ -188,29 +192,34 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
 
   const handleCreateAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!annTitle.trim()) return;
+    if (!annTitle.trim() || submitting) return;
 
-    const newAnn = {
-      id: `ann-${Date.now()}`,
-      title: annTitle,
-      content: annContent,
-      authorName: user?.fullName || 'Giảng viên phụ trách',
-      authorRole: user?.role === 'TEACHER' ? 'Giảng viên' : 'Quản trị viên',
-      createdAt: new Date().toISOString(),
-      isPinned: true,
-    };
-
+    setSubmitting(true);
     try {
-      await lmsService.createAnnouncement(classId, { title: annTitle, content: annContent });
-    } catch {
-      // fallback
-    }
+      const newAnn = {
+        id: `ann-${Date.now()}`,
+        title: annTitle,
+        content: annContent,
+        authorName: user?.fullName || 'Giảng viên phụ trách',
+        authorRole: user?.role === 'TEACHER' ? 'Giảng viên' : 'Quản trị viên',
+        createdAt: new Date().toISOString(),
+        isPinned: true,
+      };
 
-    setAnnouncements((prev) => [newAnn, ...prev]);
-    setAnnTitle('');
-    setAnnContent('');
-    setShowAnnounceModal(false);
-    showToast('Đã gửi thông báo thành công! Toàn bộ sinh viên trong lớp đã nhận được In-app Notification.');
+      try {
+        await lmsService.createAnnouncement(classId, { title: annTitle, content: annContent });
+      } catch {
+        // fallback
+      }
+
+      setAnnouncements((prev) => [newAnn, ...prev]);
+      setAnnTitle('');
+      setAnnContent('');
+      setShowAnnounceModal(false);
+      showToast('Đã gửi thông báo thành công! Toàn bộ sinh viên trong lớp đã nhận được In-app Notification.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const getItemIcon = (type: string) => {
@@ -530,12 +539,7 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
                 >
                   Hủy
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
-                >
-                  Bắn Thông Báo
-                </button>
+                <LmsSubmitButton loading={submitting} label="Bắn Thông Báo" loadingLabel="Đang gửi..." />
               </div>
             </form>
           </div>

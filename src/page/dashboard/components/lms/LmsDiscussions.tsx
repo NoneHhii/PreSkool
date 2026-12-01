@@ -18,7 +18,7 @@ import {
   Clock,
   X,
 } from 'lucide-react';
-import { LmsToast, useLmsToast } from './LmsFeedback';
+import { LmsSubmitButton, LmsToast, useEscapeKey, useLmsToast } from './LmsFeedback';
 
 interface LmsDiscussionsProps {
   classId: string;
@@ -30,6 +30,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
   const isAdmin = user?.role === 'ADMIN' || isAdminAuditor;
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const { toast, showToast, clearToast } = useLmsToast();
+  const [submitting, setSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'forum' | 'virtual'>('forum');
 
@@ -174,6 +175,10 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
   const [recordingRoomId, setRecordingRoomId] = useState<string | null>(null);
   const [recForm, setRecForm] = useState({ title: '', url: '', duration: '1h 30m' });
 
+  useEscapeKey(showNewThreadModal, () => setShowNewThreadModal(false));
+  useEscapeKey(showCreateRoomModal, () => setShowCreateRoomModal(false));
+  useEscapeKey(Boolean(recordingRoomId), () => setRecordingRoomId(null));
+
   const handleVoteThread = async (threadId: string) => {
     setThreads((prev) =>
       prev.map((t) => {
@@ -254,58 +259,70 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
 
   const handleCreateThread = async (e: React.FormEvent) => {
     e.preventDefault();
-    const newTh: ForumThread = {
-      id: `th-${Date.now()}`,
-      classId,
-      title: threadTitle,
-      content: threadContent,
-      authorName: user?.fullName || 'Sinh viên hiện tại',
-      authorRole: user?.role || 'STUDENT',
-      isPinned: false,
-      isResolved: false,
-      votes: 1,
-      commentCount: 0,
-      createdAt: new Date().toISOString(),
-    };
-
+    if (submitting) return;
+    setSubmitting(true);
     try {
-      await lmsService.createForumThread(classId, { title: threadTitle, content: threadContent });
-    } catch {
-      // fallback
-    }
+      const newTh: ForumThread = {
+        id: `th-${Date.now()}`,
+        classId,
+        title: threadTitle,
+        content: threadContent,
+        authorName: user?.fullName || 'Sinh viên hiện tại',
+        authorRole: user?.role || 'STUDENT',
+        isPinned: false,
+        isResolved: false,
+        votes: 1,
+        commentCount: 0,
+        createdAt: new Date().toISOString(),
+      };
 
-    setThreads((prev) => [newTh, ...prev]);
-    setThreadTitle('');
-    setThreadContent('');
-    setShowNewThreadModal(false);
-    showToast('Đã đăng câu hỏi thảo luận mới.');
+      try {
+        await lmsService.createForumThread(classId, { title: threadTitle, content: threadContent });
+      } catch {
+        // fallback
+      }
+
+      setThreads((prev) => [newTh, ...prev]);
+      setThreadTitle('');
+      setThreadContent('');
+      setShowNewThreadModal(false);
+      showToast('Đã đăng câu hỏi thảo luận mới.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
-    const newR: VirtualClassroomData = {
-      ...roomForm,
-      id: `room-${Date.now()}`,
-      recordings: [],
-    };
-
+    if (submitting) return;
+    setSubmitting(true);
     try {
-      await lmsService.createVirtualClassroom(classId, newR);
-    } catch {
-      // fallback
-    }
+      const newR: VirtualClassroomData = {
+        ...roomForm,
+        id: `room-${Date.now()}`,
+        recordings: [],
+      };
 
-    setRooms((prev) => [...prev, newR]);
-    setRoomForm({
-      classId,
-      title: '',
-      platform: 'JITSI',
-      meetingUrl: '',
-      startTime: '',
-      endTime: '',
-    });
-    setShowCreateRoomModal(false);
-    showToast('Đã tạo phòng học trực tuyến mới.');
+      try {
+        await lmsService.createVirtualClassroom(classId, newR);
+      } catch {
+        // fallback
+      }
+
+      setRooms((prev) => [...prev, newR]);
+      setRoomForm({
+        classId,
+        title: '',
+        platform: 'JITSI',
+        meetingUrl: '',
+        startTime: '',
+        endTime: '',
+      });
+      setShowCreateRoomModal(false);
+      showToast('Đã tạo phòng học trực tuyến mới.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleAddRecording = async (e: React.FormEvent) => {
@@ -718,12 +735,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                 >
                   Hủy
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
-                >
-                  Đăng Câu Hỏi
-                </button>
+                <LmsSubmitButton loading={submitting} label="Đăng Câu Hỏi" loadingLabel="Đang đăng..." />
               </div>
             </form>
           </div>
@@ -814,12 +826,12 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                 >
                   Hủy
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
-                >
-                  Lưu & Lên Lịch
-                </button>
+                <LmsSubmitButton
+                  loading={submitting}
+                  label="Lưu & Lên Lịch"
+                  loadingLabel="Đang tạo phòng..."
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                />
               </div>
             </form>
           </div>
@@ -884,12 +896,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                 >
                   Hủy
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
-                >
-                  Lưu Video
-                </button>
+                <LmsSubmitButton loading={submitting} label="Lưu Video" loadingLabel="Đang lưu..." />
               </div>
             </form>
           </div>

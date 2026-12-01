@@ -18,7 +18,7 @@ import {
   Edit2,
   Trash2,
 } from 'lucide-react';
-import { LmsConfirmModal, LmsToast, useLmsToast } from './LmsFeedback';
+import { LmsConfirmModal, LmsToast, useEscapeKey, useLmsToast } from './LmsFeedback';
 
 interface LmsQuizzesProps {
   classId: string;
@@ -31,6 +31,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
   const { toast, showToast, clearToast } = useLmsToast();
+  const [submitting, setSubmitting] = useState(false);
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
     title: string;
@@ -249,6 +250,21 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
   const [newQuizForm, setNewQuizForm] = useState<QuizData>(defaultQuizForm);
   const [newQuestionForm, setNewQuestionForm] = useState<QuestionBankData>(defaultQuestionForm);
   const [correctOptionIdx, setCorrectOptionIdx] = useState<number>(0);
+
+  useEscapeKey(showPasswordModal, () => setShowPasswordModal(false));
+  useEscapeKey(showCreateQuizModal, () => {
+    setShowCreateQuizModal(false);
+    setEditingQuizId(null);
+  });
+  useEscapeKey(showAddQuestionModal, () => {
+    setShowAddQuestionModal(false);
+    setEditingQuestionId(null);
+  });
+  useEscapeKey(Boolean(examResult), () => {
+    setExamResult(null);
+    setActiveQuiz(null);
+    setShowAnswerReview(false);
+  });
 
   const executeSubmitExam = useCallback(async () => {
     setIsExamRunning(false);
@@ -473,37 +489,43 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
 
   const handleCreateQuizSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (editingQuizId) {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      if (editingQuizId) {
+        try {
+          await lmsService.updateQuiz(editingQuizId, newQuizForm);
+        } catch {
+          // fallback
+        }
+        updateQuizzesState((prev) =>
+          prev.map((q) => (q.id === editingQuizId ? { ...q, ...newQuizForm, classId } : q))
+        );
+        setEditingQuizId(null);
+        setNewQuizForm(defaultQuizForm());
+        setShowCreateQuizModal(false);
+        showToast('Đã cập nhật đề thi thành công.');
+        return;
+      }
+
+      const created: QuizData = {
+        ...newQuizForm,
+        classId,
+        id: `quiz-${Date.now()}`,
+      };
       try {
-        await lmsService.updateQuiz(editingQuizId, newQuizForm);
+        const res = await lmsService.createQuiz(created);
+        if (res?.data?.id) created.id = res.data.id;
       } catch {
         // fallback
       }
-      updateQuizzesState((prev) =>
-        prev.map((q) => (q.id === editingQuizId ? { ...q, ...newQuizForm, classId } : q))
-      );
-      setEditingQuizId(null);
+      updateQuizzesState((prev) => [created, ...prev]);
       setNewQuizForm(defaultQuizForm());
       setShowCreateQuizModal(false);
-      showToast('Đã cập nhật đề thi thành công.');
-      return;
+      showToast('Đã tạo đề thi mới thành công.');
+    } finally {
+      setSubmitting(false);
     }
-
-    const created: QuizData = {
-      ...newQuizForm,
-      classId,
-      id: `quiz-${Date.now()}`,
-    };
-    try {
-      const res = await lmsService.createQuiz(created);
-      if (res?.data?.id) created.id = res.data.id;
-    } catch {
-      // fallback
-    }
-    updateQuizzesState((prev) => [created, ...prev]);
-    setNewQuizForm(defaultQuizForm());
-    setShowCreateQuizModal(false);
-    showToast('Đã tạo đề thi mới thành công.');
   };
 
   const handleOpenAddQuestionModal = () => {
@@ -553,47 +575,53 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
 
   const handleAddQuestionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const opts = newQuestionForm.options || ['', '', '', ''];
-    const selectedAnswer = opts[correctOptionIdx]?.trim() || newQuestionForm.answer.trim();
-    const payload: QuestionBankData = {
-      ...newQuestionForm,
-      title: newQuestionForm.title || newQuestionForm.content.slice(0, 40),
-      options: opts,
-      answer: selectedAnswer,
-    };
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const opts = newQuestionForm.options || ['', '', '', ''];
+      const selectedAnswer = opts[correctOptionIdx]?.trim() || newQuestionForm.answer.trim();
+      const payload: QuestionBankData = {
+        ...newQuestionForm,
+        title: newQuestionForm.title || newQuestionForm.content.slice(0, 40),
+        options: opts,
+        answer: selectedAnswer,
+      };
 
-    if (editingQuestionId) {
+      if (editingQuestionId) {
+        try {
+          await lmsService.updateQuestionBank(editingQuestionId, payload);
+        } catch {
+          // fallback
+        }
+        updateQuestionsState((prev) =>
+          prev.map((q) => (q.id === editingQuestionId ? { ...q, ...payload } : q))
+        );
+        setEditingQuestionId(null);
+        setNewQuestionForm(defaultQuestionForm());
+        setCorrectOptionIdx(0);
+        setShowAddQuestionModal(false);
+        showToast('Đã cập nhật câu hỏi thành công.');
+        return;
+      }
+
+      const created: QuestionBankData = {
+        ...payload,
+        id: `qb-${Date.now()}`,
+      };
       try {
-        await lmsService.updateQuestionBank(editingQuestionId, payload);
+        const res = await lmsService.addQuestionBank(created);
+        if (res?.data?.id) created.id = res.data.id;
       } catch {
         // fallback
       }
-      updateQuestionsState((prev) =>
-        prev.map((q) => (q.id === editingQuestionId ? { ...q, ...payload } : q))
-      );
-      setEditingQuestionId(null);
+      updateQuestionsState((prev) => [...prev, created]);
       setNewQuestionForm(defaultQuestionForm());
       setCorrectOptionIdx(0);
       setShowAddQuestionModal(false);
-      showToast('Đã cập nhật câu hỏi thành công.');
-      return;
+      showToast('Đã thêm câu hỏi mới vào ngân hàng.');
+    } finally {
+      setSubmitting(false);
     }
-
-    const created: QuestionBankData = {
-      ...payload,
-      id: `qb-${Date.now()}`,
-    };
-    try {
-      const res = await lmsService.addQuestionBank(created);
-      if (res?.data?.id) created.id = res.data.id;
-    } catch {
-      // fallback
-    }
-    updateQuestionsState((prev) => [...prev, created]);
-    setNewQuestionForm(defaultQuestionForm());
-    setCorrectOptionIdx(0);
-    setShowAddQuestionModal(false);
-    showToast('Đã thêm câu hỏi mới vào ngân hàng.');
   };
 
   const formatTimer = (seconds: number) => {
@@ -1316,9 +1344,10 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                  disabled={submitting}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  {editingQuizId ? 'Lưu Thay Đổi' : 'Tạo Đề Thi'}
+                  {submitting ? 'Đang lưu...' : editingQuizId ? 'Lưu Thay Đổi' : 'Tạo Đề Thi'}
                 </button>
               </div>
             </form>
@@ -1432,9 +1461,10 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                  disabled={submitting}
+                  className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  {editingQuestionId ? 'Lưu Thay Đổi' : 'Lưu Câu Hỏi'}
+                  {submitting ? 'Đang lưu...' : editingQuestionId ? 'Lưu Thay Đổi' : 'Lưu Câu Hỏi'}
                 </button>
               </div>
             </form>
