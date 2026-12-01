@@ -18,10 +18,10 @@
 - Bỏ bài nộp demo NestJS cứng; liên thông luồng Sinh viên nộp → Giảng viên chấm Rubric; thêm **Xuất CSV Sổ điểm**, **Xem chi tiết đáp án sau khi nộp Quiz**, và **Chuông thông báo LMS**.
 - Thay thế toàn bộ hộp thoại mặc định của trình duyệt (`window.confirm` / `alert`) bằng **Modal xác nhận in-page** và **Toast thông báo in-page** ([LmsFeedback.tsx](file:///d:/WWW/PreSkool/src/page/dashboard/components/lms/LmsFeedback.tsx)) cho mọi thao tác CRUD.
 - **Task 1.1 (Đã xong):** Đã bổ sung nút **Sửa** và modal sửa in-page cho Tuần học (`updateModule`) & Học liệu (`updateMaterial`) trong [LmsCourseSpace.tsx](file:///d:/WWW/PreSkool/src/page/dashboard/components/lms/LmsCourseSpace.tsx), chỉ hiện với `TEACHER`.
+- **Task 1.2 (Đã xong):** Đã nối danh sách sinh viên thật của lớp (`classStudents` từ `academicService.getClasses()`) vào [LmsGradebook.tsx](file:///d:/WWW/PreSkool/src/page/dashboard/components/lms/LmsGradebook.tsx) và [LmsAssignments.tsx](file:///d:/WWW/PreSkool/src/page/dashboard/components/lms/LmsAssignments.tsx), bỏ danh sách 5 SV demo cứng và bổ sung empty state khi lớp chưa có SV.
 
 ### Đang dở dang / Còn thiếu
-- [LmsGradebook.tsx](file:///d:/WWW/PreSkool/src/page/dashboard/components/lms/LmsGradebook.tsx) (dòng 57–103) và [LmsAssignments.tsx](file:///d:/WWW/PreSkool/src/page/dashboard/components/lms/LmsAssignments.tsx) (dòng 70–90) vẫn dùng danh sách sinh viên/nhóm demo cứng khi API LMS chưa trả dữ liệu (Task 1.2).
-- Học liệu & Nộp bài tập hiện chỉ nhận URL/link và mô tả text, chưa có upload file trực tiếp từ máy.
+- Học liệu & Nộp bài tập hiện chỉ nhận URL/link và mô tả text (chọn file từ máy ở `LmsCourseSpace` là tạm trên FE), chưa có API upload file lên server (Task 1.3).
 
 ---
 
@@ -104,7 +104,7 @@
   - [x] Dùng `LmsConfirmModal` / modal in-page, không dùng `window.confirm` hay `alert`
   - [x] `oxlint` 0 errors, `npm run build` PASS
 
-#### Task 1.2: Nối danh sách Sinh viên thật theo lớp (`LmsGradebook.tsx` & `LmsAssignments.tsx`)
+#### Task 1.2: Nối danh sách Sinh viên thật theo lớp (`LmsGradebook.tsx` & `LmsAssignments.tsx`) — **Đã xong**
 - **Mục tiêu:** Thay danh sách sinh viên mẫu cứng bằng danh sách sinh viên thật thuộc lớp học phần đang chọn khi API LMS chưa trả dữ liệu.
 - **Chi tiết kỹ thuật:**
   - **Hàm lấy danh sách sinh viên theo lớp:** `academicService.getClasses(params?)` trong [academic.service.ts](file:///d:/WWW/PreSkool/src/services/academic.service.ts#L342-L351), gọi `GET /v1/academic/classes`, trả về `Promise<{ data: Class[] }>`. Trong interface `Class` (dòng 134–153), trường `students?: any[]` chứa danh sách sinh viên thuộc lớp đó.
@@ -113,9 +113,9 @@
     - [LmsAssignments.tsx](file:///d:/WWW/PreSkool/src/page/dashboard/components/lms/LmsAssignments.tsx#L70-L90): state `groups` (2 nhóm mẫu `Nhóm Đồ Án 01`, `Nhóm Đồ Án 02` với 5 SV mẫu).
   - **Cách truyền dữ liệu từ [LmsTab.tsx](file:///d:/WWW/PreSkool/src/page/dashboard/components/LmsTab.tsx#L1025-L1048):** `LmsTab.tsx` đã giữ `classes: Class[]` từ `academicService.getClasses()`. Tìm `selectedClass = classes.find((c) => c.id === selectedClassId)` và truyền prop `classStudents={selectedClass?.students || []}` xuống `<LmsGradebook />` và `<LmsAssignments />`.
 - **Tiêu chí hoàn thành:**
-  - [ ] Sổ điểm (`LmsGradebook`) và Chia nhóm (`LmsAssignments`) ưu tiên dữ liệu từ API LMS; nếu rỗng thì map từ `classStudents` thật của lớp đang chọn
-  - [ ] Khi lớp không có sinh viên (`classStudents.length === 0` và API rỗng): hiển thị empty state rõ ràng (`"Lớp học phần này chưa có sinh viên đăng ký"`), không hiện nhầm 5 SV mẫu của lớp khác, và vô hiệu hóa/ẩn nút không hợp lệ (như `Tự Động Chia Nhóm` hoặc xuất CSV rỗng)
-  - [ ] `oxlint` 0 errors, `npm run build` PASS
+  - [x] Sổ điểm (`LmsGradebook`) và Chia nhóm (`LmsAssignments`) ưu tiên dữ liệu từ API LMS; nếu rỗng thì map từ `classStudents` thật của lớp đang chọn
+  - [x] Khi lớp không có sinh viên (`classStudents.length === 0` và API rỗng): hiển thị empty state rõ ràng (`"Lớp học phần này chưa có sinh viên đăng ký"`), không hiện nhầm 5 SV mẫu của lớp khác, và vô hiệu hóa/ẩn nút không hợp lệ (như `Tự Động Chia Nhóm` hoặc xuất CSV rỗng)
+  - [x] `oxlint` 0 errors, `npm run build` PASS
 
 ---
 
@@ -129,9 +129,8 @@
 ## 9. Lộ trình
 | Giai đoạn | Task | Mục tiêu |
 |---|---|---|
-| Giai đoạn 1 (Đã xong) | Gộp nhánh, Fix Hooks, CRUD Phần A & B, In-page Feedback, Task 1.1 | Hoàn thiện khung LMS, Sửa Module/Material, 0 lỗi lint/build, không còn dialog native |
-| Giai đoạn 2 (Tiếp theo) | Task 1.2 | Dùng danh sách SV thật theo lớp (`LmsGradebook`, `LmsAssignments`) |
-| Giai đoạn 3 (Chờ BE) | Task 1.3 & Test tích hợp Backend thật | `[CHƯA RÕ]` Khớp toàn bộ API BE & chốt PR vào `main` |
+| Giai đoạn 1 (Đã xong) | Gộp nhánh, Fix Hooks, CRUD Phần A & B, In-page Feedback, Task 1.1, Task 1.2 | Hoàn thiện khung LMS, Sửa Module/Material, dùng danh sách SV thật theo lớp, 0 lỗi lint/build |
+| Giai đoạn 2 (Chờ BE) | Task 1.3 & Test tích hợp Backend thật | `[CHƯA RÕ]` Khớp toàn bộ API BE & chốt PR vào `main` |
 
 ---
 

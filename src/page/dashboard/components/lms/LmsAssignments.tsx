@@ -28,6 +28,7 @@ interface LmsAssignmentsProps {
   classId: string;
   user: any;
   assignments: AssignmentData[];
+  classStudents?: any[];
   onUpdateAssignments?: (assignments: AssignmentData[]) => void;
   onRefresh?: () => void;
   isAdminAuditor?: boolean;
@@ -37,6 +38,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   classId,
   user,
   assignments: initialAssignments,
+  classStudents = [],
   onUpdateAssignments,
   onRefresh,
   isAdminAuditor = false,
@@ -67,41 +69,50 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     });
   };
 
-  // Groups state
-  const [groups, setGroups] = useState<AssignmentGroup[]>([
-    {
-      id: 'grp-1',
-      name: 'Nhóm Đồ Án 01',
-      classId,
-      members: [
-        { id: 'st-1', studentCode: '26107002', fullName: 'Nguyễn Văn An', email: 'an.nv@preskool.edu.vn' },
-        { id: 'st-2', studentCode: '26107003', fullName: 'Trần Thị Mai', email: 'mai.tt@preskool.edu.vn' },
-        { id: 'st-3', studentCode: '26107004', fullName: 'Lê Hoàng Nam', email: 'nam.lh@preskool.edu.vn' },
-      ],
-    },
-    {
-      id: 'grp-2',
-      name: 'Nhóm Đồ Án 02',
-      classId,
-      members: [
-        { id: 'st-4', studentCode: '26107005', fullName: 'Phạm Minh Đức', email: 'duc.pm@preskool.edu.vn' },
-        { id: 'st-5', studentCode: '26107006', fullName: 'Đỗ Thảo Linh', email: 'linh.dt@preskool.edu.vn' },
-      ],
-    },
-  ]);
+  // Groups state (loaded from API or localStorage per classId, no hardcoded demo)
+  const [groups, setGroups] = useState<AssignmentGroup[]>([]);
+
+  const updateGroupsState = (updater: (prev: AssignmentGroup[]) => AssignmentGroup[]) => {
+    setGroups((prev) => {
+      const next = updater(prev);
+      if (classId) {
+        localStorage.setItem(`lms_groups_${classId}`, JSON.stringify(next));
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!classId) return;
+    let active = true;
+    try {
+      const stored = localStorage.getItem(`lms_groups_${classId}`);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) setGroups(parsed);
+      } else {
+        setGroups([]);
+      }
+    } catch {
+      setGroups([]);
+    }
+
     lmsService
       .getAssignmentGroups(classId)
       .then((res) => {
+        if (!active) return;
         if (Array.isArray(res?.data) && res.data.length > 0) {
           setGroups(res.data);
+          localStorage.setItem(`lms_groups_${classId}`, JSON.stringify(res.data));
         }
       })
       .catch(() => {
-        // Fallback to demo groups
+        // Fallback to localStorage / empty state
       });
+
+    return () => {
+      active = false;
+    };
   }, [classId]);
 
   // Submission Modal
@@ -385,46 +396,58 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
 
   const handleAutoSplit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     try {
-      const res = await lmsService.autoSplitGroups({
-        classId,
-        groupSize: splitSize,
-        prefix: splitPrefix,
-      });
-      if (Array.isArray(res?.data) && res.data.length > 0) {
-        setGroups(res.data);
-        setShowAutoSplitModal(false);
-        showToast(`Đã tự động chia thành ${res.data.length} nhóm thành công!`);
+      try {
+        const res = await lmsService.autoSplitGroups({
+          classId,
+          groupSize: splitSize,
+          prefix: splitPrefix,
+        });
+        if (Array.isArray(res?.data) && res.data.length > 0) {
+          updateGroupsState(() => res.data);
+          setShowAutoSplitModal(false);
+          showToast(`Đã tự động chia thành ${res.data.length} nhóm thành công!`);
+          return;
+        }
+      } catch {
+        // fallback to splitting real classStudents
+      }
+
+      if (!classStudents || classStudents.length === 0) {
+        showToast('Lớp học phần này chưa có sinh viên đăng ký để chia nhóm.', 'error');
         return;
       }
-    } catch {
-      // fallback
-    }
 
-    // Mock split groups
-    const newGroups: AssignmentGroup[] = [
-      {
-        id: `grp-${Date.now()}-1`,
-        name: `${splitPrefix} 01`,
-        classId,
-        members: [
-          { id: 'st-1', studentCode: '26107002', fullName: 'Nguyễn Văn An' },
-          { id: 'st-2', studentCode: '26107003', fullName: 'Trần Thị Mai' },
-        ],
-      },
-      {
-        id: `grp-${Date.now()}-2`,
-        name: `${splitPrefix} 02`,
-        classId,
-        members: [
-          { id: 'st-3', studentCode: '26107004', fullName: 'Lê Hoàng Nam' },
-          { id: 'st-4', studentCode: '26107005', fullName: 'Phạm Minh Đức' },
-        ],
-      },
-    ];
-    setGroups(newGroups);
-    setShowAutoSplitModal(false);
-    showToast(`Đã tự động chia thành ${newGroups.length} nhóm thành công!`);
+      const mappedStudents = classStudents.map((item: any, idx: number) => {
+        const s = item?.student || item;
+        return {
+          id: s?.id || item?.studentId || `st-${idx + 1}`,
+          studentCode: s?.studentCode || s?.code || `SV${String(idx + 1).padStart(3, '0')}`,
+          fullName: s?.user?.profile?.fullName || s?.profile?.fullName || s?.fullName || `Sinh viên ${idx + 1}`,
+          email: s?.user?.email || s?.email || '',
+        };
+      });
+
+      const size = Math.max(1, splitSize);
+      const newGroups: AssignmentGroup[] = [];
+      for (let i = 0; i < mappedStudents.length; i += size) {
+        const groupIdx = Math.floor(i / size) + 1;
+        newGroups.push({
+          id: `grp-${Date.now()}-${groupIdx}`,
+          name: `${splitPrefix} ${String(groupIdx).padStart(2, '0')}`,
+          classId,
+          members: mappedStudents.slice(i, i + size),
+        });
+      }
+
+      updateGroupsState(() => newGroups);
+      setShowAutoSplitModal(false);
+      showToast(`Đã tự động chia ${mappedStudents.length} sinh viên thành ${newGroups.length} nhóm!`);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleJoinGroup = async (groupId: string) => {
@@ -433,9 +456,9 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     } catch {
       // fallback
     }
-    const myCode = user?.studentCode || '26107002';
+    const myCode = user?.studentCode || user?.code || user?.username || 'SV';
     const myName = user?.profile?.fullName || user?.fullName || user?.username || 'Sinh viên hiện tại';
-    setGroups((prev) =>
+    updateGroupsState((prev) =>
       prev.map((g) => {
         if (g.id === groupId) {
           const already = g.members.some((m) => m.studentCode === myCode);
@@ -640,6 +663,16 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
 
       {/* 2. GROUPS TAB */}
       {activeTab === 'groups' && (
+        groups.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-8 text-center text-xs text-gray-500">
+            <p className="font-semibold text-gray-700 mb-1">Chưa có nhóm đồ án nào cho lớp học phần này</p>
+            <p>
+              {classStudents.length === 0
+                ? 'Lớp học phần hiện chưa có sinh viên đăng ký.'
+                : `Hiện có ${classStudents.length} sinh viên trong lớp — giảng viên có thể bấm "Tự Động Chia Nhóm (Auto-split)".`}
+            </p>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {groups.map((grp) => (
             <div key={grp.id} className="rounded-2xl border border-gray-100 bg-white p-5 shadow-xs space-y-3">
@@ -684,6 +717,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
             </div>
           ))}
         </div>
+        )
       )}
 
       {/* MODAL: Nộp bài tập (Sinh viên) */}

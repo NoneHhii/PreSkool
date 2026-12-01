@@ -20,8 +20,24 @@ import { LmsSubmitButton, LmsToast, useEscapeKey, useLmsToast } from './LmsFeedb
 interface LmsGradebookProps {
   classId: string;
   user: any;
+  classStudents?: any[];
   isAdminAuditor?: boolean;
 }
+
+const mapClassStudentsToRoster = (students: any[]) =>
+  students.map((item: any, idx: number) => {
+    const s = item?.student || item;
+    return {
+      studentId: s?.id || item?.studentId || `st-${idx + 1}`,
+      userId: s?.user?.id || s?.userId || '',
+      studentCode: s?.studentCode || s?.code || `SV${String(idx + 1).padStart(3, '0')}`,
+      fullName: s?.user?.profile?.fullName || s?.profile?.fullName || s?.fullName || `Sinh viên ${idx + 1}`,
+      quizAvg: 0,
+      assignmentAvg: 0,
+      midterm: 0,
+      riskReason: '',
+    };
+  });
 
 const getLetterGrade = (score: number): string => {
   if (score >= 9.0) return 'A+';
@@ -34,7 +50,12 @@ const getLetterGrade = (score: number): string => {
   return 'F';
 };
 
-export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdminAuditor = false }) => {
+export const LmsGradebook: React.FC<LmsGradebookProps> = ({
+  classId,
+  user,
+  classStudents = [],
+  isAdminAuditor = false,
+}) => {
   const isAdmin = user?.role === 'ADMIN' || isAdminAuditor;
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
@@ -54,73 +75,37 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
 
-  // Raw student list grades (Teacher view)
-  const [rawRoster, setRawRoster] = useState<any[]>([
-    {
-      studentId: 'st-01',
-      studentCode: '26107002',
-      fullName: 'Nguyễn Văn An',
-      quizAvg: 8.5,
-      assignmentAvg: 9.0,
-      midterm: 8.0,
-      riskReason: '',
-    },
-    {
-      studentId: 'st-02',
-      studentCode: '26107003',
-      fullName: 'Trần Thị Mai',
-      quizAvg: 9.5,
-      assignmentAvg: 9.2,
-      midterm: 9.0,
-      riskReason: '',
-    },
-    {
-      studentId: 'st-03',
-      studentCode: '26107004',
-      fullName: 'Lê Hoàng Nam',
-      quizAvg: 7.0,
-      assignmentAvg: 8.0,
-      midterm: 7.5,
-      riskReason: '',
-    },
-    {
-      studentId: 'st-04',
-      studentCode: '26107005',
-      fullName: 'Phạm Minh Đức',
-      quizAvg: 4.0,
-      assignmentAvg: 4.5,
-      midterm: 5.0,
-      riskReason: 'Nợ 2 bài tập, điểm Quiz dưới trung bình (<5.0)',
-    },
-    {
-      studentId: 'st-05',
-      studentCode: '26107006',
-      fullName: 'Đỗ Thảo Linh',
-      quizAvg: 4.5,
-      assignmentAvg: 5.0,
-      midterm: 4.0,
-      riskReason: 'Chưa nộp bài tập lớn, vắng 2 buổi học',
-    },
-  ]);
+  // Raw student list grades (mapped from API or real classStudents)
+  const [rawRoster, setRawRoster] = useState<any[]>(() =>
+    classStudents.length > 0 ? mapClassStudentsToRoster(classStudents) : []
+  );
 
   useEffect(() => {
+    let active = true;
     const fetchGradebook = async () => {
       try {
         const res = await lmsService.getGradebook(classId);
         const data = res?.data?.data || res?.data;
+        if (!active) return;
         if (data?.weights) {
           setWeights(data.weights);
           setWeightForm(data.weights);
         }
         if (Array.isArray(data?.roster) && data.roster.length > 0) {
           setRawRoster(data.roster);
+          return;
         }
       } catch {
-        // fallback demo data
+        // fallback to real classStudents below
       }
+      if (!active) return;
+      setRawRoster(classStudents.length > 0 ? mapClassStudentsToRoster(classStudents) : []);
     };
     fetchGradebook();
-  }, [classId]);
+    return () => {
+      active = false;
+    };
+  }, [classId, classStudents]);
 
   // Dynamically calculate processScore, letterGrade, isAtRisk, and rank whenever weights or rawRoster change
   const rosterGrades = useMemo(() => {
@@ -268,8 +253,18 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
     }
   };
 
-  // Student specific record (An)
-  const myRecord = rosterGrades[0];
+  // Student specific record matching logged-in student
+  const myRecord = useMemo(() => {
+    if (!isStudent || rosterGrades.length === 0) return undefined;
+    const myCode = user?.studentCode || user?.code || user?.username;
+    return (
+      rosterGrades.find(
+        (r) =>
+          (myCode && r.studentCode === myCode) ||
+          (user?.id && (r.userId === user.id || r.studentId === user.id))
+      ) || rosterGrades[0]
+    );
+  }, [isStudent, rosterGrades, user]);
 
   return (
     <div className="space-y-6">
@@ -298,7 +293,8 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
             {(isAdmin || isTeacher) && (
               <button
                 onClick={handleExportCsv}
-                className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition cursor-pointer"
+                disabled={rosterGrades.length === 0}
+                className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 title="Tải bảng điểm quá trình định dạng CSV (mở được bằng Excel)"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" />
@@ -325,8 +321,8 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
 
                 <button
                   onClick={handleSyncToErp}
-                  disabled={syncing}
-                  className="flex items-center gap-1.5 rounded-xl bg-linear-to-r from-emerald-600 to-teal-600 px-4 py-2 text-xs font-bold text-white hover:from-emerald-700 hover:to-teal-700 transition shadow-xs cursor-pointer disabled:opacity-60"
+                  disabled={syncing || rosterGrades.length === 0}
+                  className="flex items-center gap-1.5 rounded-xl bg-linear-to-r from-emerald-600 to-teal-600 px-4 py-2 text-xs font-bold text-white hover:from-emerald-700 hover:to-teal-700 transition shadow-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
                   <span>{syncing ? 'Đang Đồng Bộ...' : 'Chốt Điểm & Đồng Bộ Sang ERP'}</span>
@@ -344,7 +340,14 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
         )}
       </div>
 
-      {/* STUDENT VIEW: Personal Grade Card with Rank */}
+      {/* STUDENT VIEW: Personal Grade Card or Empty State */}
+      {isStudent && !myRecord && (
+        <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-8 text-center text-xs text-gray-500">
+          <p className="font-semibold text-gray-700 mb-1">Lớp học phần này chưa có sinh viên đăng ký hoặc chưa có dữ liệu điểm.</p>
+          <p>Vui lòng kiểm tra lại sau khi giảng viên cập nhật sổ điểm.</p>
+        </div>
+      )}
+
       {isStudent && myRecord && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="rounded-2xl border border-blue-100 bg-blue-50/50 p-6 text-center space-y-2">
@@ -431,7 +434,14 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {rosterGrades.map((st) => (
+                    {rosterGrades.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="py-10 px-4 text-center text-xs text-gray-500">
+                          Lớp học phần này chưa có sinh viên đăng ký.
+                        </td>
+                      </tr>
+                    ) : (
+                      rosterGrades.map((st) => (
                       <tr key={st.studentId} className="hover:bg-gray-50/50">
                         <td className="py-3 px-4 font-mono font-bold text-gray-600">#{st.rank}</td>
                         <td className="py-3 px-4 font-mono font-bold text-blue-600">{st.studentCode}</td>
@@ -465,7 +475,8 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
                           )}
                         </td>
                       </tr>
-                    ))}
+                    ))
+                    )}
                   </tbody>
                 </table>
               </div>

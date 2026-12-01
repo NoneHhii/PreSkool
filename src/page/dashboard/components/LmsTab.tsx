@@ -1028,6 +1028,7 @@ export default function LmsTab({ user }: { user: any }) {
             classId={selectedClassId}
             user={user}
             assignments={assignments}
+            classStudents={classes.find((c) => c.id === selectedClassId)?.students || []}
             onUpdateAssignments={handleUpdateAssignments}
             onRefresh={fetchClasses}
             isAdminAuditor={isAdmin}
@@ -1043,7 +1044,13 @@ export default function LmsTab({ user }: { user: any }) {
         )}
 
         {activeSubTab === 'gradebook' && (
-          <LmsGradebook key={selectedClassId} classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
+          <LmsGradebook
+            key={selectedClassId}
+            classId={selectedClassId}
+            user={user}
+            classStudents={classes.find((c) => c.id === selectedClassId)?.students || []}
+            isAdminAuditor={isAdmin}
+          />
         )}
 
         {activeSubTab === 'calendar' && (
