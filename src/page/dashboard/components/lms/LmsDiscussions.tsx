@@ -18,6 +18,7 @@ import {
   Clock,
   X,
 } from 'lucide-react';
+import { LmsToast, useLmsToast } from './LmsFeedback';
 
 interface LmsDiscussionsProps {
   classId: string;
@@ -28,6 +29,7 @@ interface LmsDiscussionsProps {
 export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, isAdminAuditor = false }) => {
   const isAdmin = user?.role === 'ADMIN' || isAdminAuditor;
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
+  const { toast, showToast, clearToast } = useLmsToast();
 
   const [activeTab, setActiveTab] = useState<'forum' | 'virtual'>('forum');
 
@@ -196,9 +198,11 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
     } catch {
       // fallback
     }
+    const target = threads.find((t) => t.id === threadId);
     setThreads((prev) =>
       prev.map((t) => (t.id === threadId ? { ...t, isPinned: !t.isPinned } : t))
     );
+    showToast(target?.isPinned ? 'Đã bỏ ghim bài thảo luận.' : 'Đã ghim bài thảo luận lên đầu.');
   };
 
   const handleAddComment = async (e: React.FormEvent) => {
@@ -226,6 +230,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
       prev.map((t) => (t.id === selectedThread.id ? { ...t, commentCount: t.commentCount + 1 } : t))
     );
     setNewCommentText('');
+    showToast('Đã gửi bình luận thành công.');
   };
 
   const handleMarkResolved = async (commentId: string) => {
@@ -244,6 +249,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
         prev.map((t) => (t.id === selectedThread.id ? { ...t, isResolved: true } : t))
       );
     }
+    showToast('Đã đánh dấu câu trả lời hữu ích.');
   };
 
   const handleCreateThread = async (e: React.FormEvent) => {
@@ -272,6 +278,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
     setThreadTitle('');
     setThreadContent('');
     setShowNewThreadModal(false);
+    showToast('Đã đăng câu hỏi thảo luận mới.');
   };
 
   const handleCreateRoom = async (e: React.FormEvent) => {
@@ -298,6 +305,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
       endTime: '',
     });
     setShowCreateRoomModal(false);
+    showToast('Đã tạo phòng học trực tuyến mới.');
   };
 
   const handleAddRecording = async (e: React.FormEvent) => {
@@ -887,6 +895,8 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
           </div>
         </div>
       )}
+
+      <LmsToast toast={toast} onClose={clearToast} />
     </div>
   );
 };

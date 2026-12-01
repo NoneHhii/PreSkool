@@ -23,6 +23,7 @@ import {
   FileCode,
   Shield,
 } from 'lucide-react';
+import { LmsConfirmModal, LmsToast, useLmsToast } from './LmsFeedback';
 
 interface LmsCourseSpaceProps {
   classId: string;
@@ -50,6 +51,13 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
   const isAdmin = user?.role === 'ADMIN' && !isAdminAuditor;
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const isStudent = user?.role === 'STUDENT';
+  const { toast, showToast, clearToast } = useLmsToast();
+  const [confirmState, setConfirmState] = useState<{
+    open: boolean;
+    title: string;
+    message: string;
+    onConfirm: () => void;
+  }>({ open: false, title: '', message: '', onConfirm: () => {} });
 
   // Fallback syllabus if none provided
   const [syllabus, setSyllabus] = useState<SyllabusData>(
@@ -157,27 +165,36 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         return mod;
       })
     );
+    showToast('Đã đánh dấu hoàn thành học liệu.');
   };
 
-  const handleDeleteMaterial = async (moduleId: string, materialId: string) => {
-    if (!window.confirm('Bạn có chắc chắn muốn xóa học liệu này?')) return;
-    try {
-      await lmsService.deleteMaterial(materialId);
-    } catch {
-      // Demo fallback
-    }
-
-    updateModulesState((prev) =>
-      prev.map((mod) => {
-        if (mod.id === moduleId && mod.materials) {
-          return {
-            ...mod,
-            materials: mod.materials.filter((mat) => mat.id !== materialId),
-          };
+  const handleDeleteMaterial = (moduleId: string, materialId: string) => {
+    setConfirmState({
+      open: true,
+      title: 'Xóa Học Liệu',
+      message: 'Bạn có chắc chắn muốn xóa học liệu này khỏi tuần học?',
+      onConfirm: async () => {
+        setConfirmState((prev) => ({ ...prev, open: false }));
+        try {
+          await lmsService.deleteMaterial(materialId);
+        } catch {
+          // Demo fallback
         }
-        return mod;
-      })
-    );
+
+        updateModulesState((prev) =>
+          prev.map((mod) => {
+            if (mod.id === moduleId && mod.materials) {
+              return {
+                ...mod,
+                materials: mod.materials.filter((mat) => mat.id !== materialId),
+              };
+            }
+            return mod;
+          })
+        );
+        showToast('Đã xóa học liệu thành công.');
+      },
+    });
   };
 
   const handleSaveSyllabus = async (e: React.FormEvent) => {
@@ -190,6 +207,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     setSyllabus(syllabusForm);
     onUpdateSyllabus?.(syllabusForm);
     setShowSyllabusModal(false);
+    showToast('Đã cập nhật đề cương chi tiết học phần.');
   };
 
   const handleCreateModule = async (e: React.FormEvent) => {
@@ -217,6 +235,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     setModuleTitle('');
     setModuleDesc('');
     setShowModuleModal(false);
+    showToast('Đã thêm tuần học mới thành công.');
     onRefresh?.();
   };
 
@@ -253,16 +272,25 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
 
     setMaterialForm({ title: '', type: 'PDF', url: '', description: '', unlockAt: '' });
     setShowMaterialModal(false);
+    showToast('Đã thêm học liệu mới thành công.');
   };
 
-  const handleDeleteModule = async (moduleId: string) => {
-    if (!window.confirm('Bạn có chắc chắn muốn xóa Tuần học này?')) return;
-    try {
-      await lmsService.deleteModule(moduleId);
-    } catch {
-      // fallback
-    }
-    updateModulesState((prev) => prev.filter((m) => m.id !== moduleId));
+  const handleDeleteModule = (moduleId: string) => {
+    setConfirmState({
+      open: true,
+      title: 'Xóa Tuần Học',
+      message: 'Bạn có chắc chắn muốn xóa Tuần học này và toàn bộ học liệu bên trong?',
+      onConfirm: async () => {
+        setConfirmState((prev) => ({ ...prev, open: false }));
+        try {
+          await lmsService.deleteModule(moduleId);
+        } catch {
+          // fallback
+        }
+        updateModulesState((prev) => prev.filter((m) => m.id !== moduleId));
+        showToast('Đã xóa tuần học thành công.');
+      },
+    });
   };
 
   const getMaterialIcon = (type: string) => {
@@ -848,6 +876,16 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
           </div>
         </div>
       )}
+
+      <LmsConfirmModal
+        open={confirmState.open}
+        title={confirmState.title}
+        message={confirmState.message}
+        confirmText="Xóa"
+        onConfirm={confirmState.onConfirm}
+        onCancel={() => setConfirmState((prev) => ({ ...prev, open: false }))}
+      />
+      <LmsToast toast={toast} onClose={clearToast} />
     </div>
   );
 };

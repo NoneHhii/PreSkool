@@ -13,6 +13,7 @@ import {
   Video,
   Timer,
 } from 'lucide-react';
+import { LmsToast, useLmsToast } from './LmsFeedback';
 
 interface LmsCalendarAnnouncementsProps {
   classId: string;
@@ -23,6 +24,7 @@ interface LmsCalendarAnnouncementsProps {
 export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> = ({ classId, user, isAdminAuditor = false }) => {
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
+  const { toast, showToast, clearToast } = useLmsToast();
 
   const [activeTab, setActiveTab] = useState<'calendar' | 'announcements'>('calendar');
   const [calendarFilter, setCalendarFilter] = useState<'ALL' | 'PENDING' | 'COMPLETED'>('ALL');
@@ -181,6 +183,7 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
       priority: 'HIGH',
     });
     setShowAddTaskModal(false);
+    showToast('Đã thêm lịch nhắc hạn cá nhân mới.');
   };
 
   const handleCreateAnnouncement = async (e: React.FormEvent) => {
@@ -207,7 +210,7 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
     setAnnTitle('');
     setAnnContent('');
     setShowAnnounceModal(false);
-    alert('Đã gửi thông báo thành công! Toàn bộ sinh viên trong lớp đã nhận được In-app Notification.');
+    showToast('Đã gửi thông báo thành công! Toàn bộ sinh viên trong lớp đã nhận được In-app Notification.');
   };
 
   const getItemIcon = (type: string) => {
@@ -538,6 +541,8 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
           </div>
         </div>
       )}
+
+      <LmsToast toast={toast} onClose={clearToast} />
     </div>
   );
 };

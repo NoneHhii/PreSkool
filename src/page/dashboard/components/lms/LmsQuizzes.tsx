@@ -18,6 +18,7 @@ import {
   Edit2,
   Trash2,
 } from 'lucide-react';
+import { LmsConfirmModal, LmsToast, useLmsToast } from './LmsFeedback';
 
 interface LmsQuizzesProps {
   classId: string;
@@ -29,6 +30,15 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
   const isAdmin = user?.role === 'ADMIN' || isAdminAuditor;
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
+  const { toast, showToast, clearToast } = useLmsToast();
+  const [confirmState, setConfirmState] = useState<{
+    open: boolean;
+    title: string;
+    message: string;
+    confirmText?: string;
+    danger?: boolean;
+    onConfirm: () => void;
+  }>({ open: false, title: '', message: '', onConfirm: () => {} });
 
   const [subTab, setSubTab] = useState<'quizzes' | 'question_bank' | 'monitoring'>('quizzes');
 
@@ -240,39 +250,54 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
   const [newQuestionForm, setNewQuestionForm] = useState<QuestionBankData>(defaultQuestionForm);
   const [correctOptionIdx, setCorrectOptionIdx] = useState<number>(0);
 
+  const executeSubmitExam = useCallback(async () => {
+    setIsExamRunning(false);
+
+    try {
+      if (examAttemptId) {
+        await lmsService.submitQuiz(examAttemptId);
+      }
+    } catch {
+      // fallback
+    }
+
+    let correctCount = 0;
+    questions.forEach((q) => {
+      if (studentAnswers[q.id!] === q.answer) {
+        correctCount++;
+      }
+    });
+
+    const score = questions.length > 0 ? Math.round((correctCount / questions.length) * 100) / 10 : 0;
+    setExamResult({
+      score,
+      totalQuestions: questions.length,
+      correctCount,
+      passed: score >= (activeQuiz?.passingScore || 5.0),
+      tabSwitches: tabSwitchAlert.count,
+    });
+    showToast(`Đã nộp bài thi thành công! Điểm số: ${score}/10.`);
+  }, [examAttemptId, questions, studentAnswers, activeQuiz, tabSwitchAlert.count, showToast]);
+
   const handleSubmitExam = useCallback(
-    async (isTimeOut = false) => {
-      if (!isTimeOut && !window.confirm('Bạn có chắc chắn muốn nộp bài thi? Không thể thay đổi đáp án sau khi nộp.')) {
+    (isTimeOut = false) => {
+      if (isTimeOut) {
+        void executeSubmitExam();
         return;
       }
-
-      setIsExamRunning(false);
-
-      try {
-        if (examAttemptId) {
-          await lmsService.submitQuiz(examAttemptId);
-        }
-      } catch {
-        // fallback
-      }
-
-      let correctCount = 0;
-      questions.forEach((q) => {
-        if (studentAnswers[q.id!] === q.answer) {
-          correctCount++;
-        }
-      });
-
-      const score = questions.length > 0 ? Math.round((correctCount / questions.length) * 100) / 10 : 0;
-      setExamResult({
-        score,
-        totalQuestions: questions.length,
-        correctCount,
-        passed: score >= (activeQuiz?.passingScore || 5.0),
-        tabSwitches: tabSwitchAlert.count,
+      setConfirmState({
+        open: true,
+        title: 'Xác Nhận Nộp Bài Thi',
+        message: 'Bạn có chắc chắn muốn nộp bài thi? Không thể thay đổi đáp án sau khi nộp.',
+        confirmText: 'Nộp Bài Thi',
+        danger: false,
+        onConfirm: () => {
+          setConfirmState((prev) => ({ ...prev, open: false }));
+          void executeSubmitExam();
+        },
       });
     },
-    [examAttemptId, questions, studentAnswers, activeQuiz, tabSwitchAlert.count]
+    [executeSubmitExam]
   );
 
   // Countdown timer effect
@@ -347,7 +372,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
 
   const handleConfirmPassword = () => {
     if (activeQuiz?.password && quizPasswordInput !== activeQuiz.password) {
-      alert('Mật khẩu ca thi không chính xác! Vui lòng kiểm tra lại với giám thị.');
+      showToast('Mật khẩu ca thi không chính xác! Vui lòng kiểm tra lại với giám thị.', 'error');
       return;
     }
     setShowPasswordModal(false);
@@ -398,7 +423,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
     setMonitoringList((prev) =>
       prev.map((s) => (s.studentId === studentId ? { ...s, status: 'REOPENED', tabSwitchCount: 0 } : s))
     );
-    alert('Đã mở lại lượt thi thành công cho sinh viên!');
+    showToast('Đã mở lại lượt thi thành công cho sinh viên!');
   };
 
   const handleOpenCreateQuizModal = () => {
@@ -425,15 +450,25 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
     setShowCreateQuizModal(true);
   };
 
-  const handleDeleteQuiz = async (quizId?: string) => {
+  const handleDeleteQuiz = (quizId?: string) => {
     if (!quizId) return;
-    if (!window.confirm('Bạn có chắc chắn muốn xóa đề thi này?')) return;
-    try {
-      await lmsService.deleteQuiz(quizId);
-    } catch {
-      // fallback
-    }
-    updateQuizzesState((prev) => prev.filter((q) => q.id !== quizId));
+    setConfirmState({
+      open: true,
+      title: 'Xóa Đề Thi / Quiz',
+      message: 'Bạn có chắc chắn muốn xóa đề thi này? Thao tác này không thể hoàn tác.',
+      confirmText: 'Xóa',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState((prev) => ({ ...prev, open: false }));
+        try {
+          await lmsService.deleteQuiz(quizId);
+        } catch {
+          // fallback
+        }
+        updateQuizzesState((prev) => prev.filter((q) => q.id !== quizId));
+        showToast('Đã xóa đề thi thành công.');
+      },
+    });
   };
 
   const handleCreateQuizSubmit = async (e: React.FormEvent) => {
@@ -450,6 +485,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
       setEditingQuizId(null);
       setNewQuizForm(defaultQuizForm());
       setShowCreateQuizModal(false);
+      showToast('Đã cập nhật đề thi thành công.');
       return;
     }
 
@@ -467,6 +503,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
     updateQuizzesState((prev) => [created, ...prev]);
     setNewQuizForm(defaultQuizForm());
     setShowCreateQuizModal(false);
+    showToast('Đã tạo đề thi mới thành công.');
   };
 
   const handleOpenAddQuestionModal = () => {
@@ -493,15 +530,25 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
     setShowAddQuestionModal(true);
   };
 
-  const handleDeleteQuestion = async (questionId?: string) => {
+  const handleDeleteQuestion = (questionId?: string) => {
     if (!questionId) return;
-    if (!window.confirm('Bạn có chắc chắn muốn xóa câu hỏi này khỏi ngân hàng?')) return;
-    try {
-      await lmsService.deleteQuestionBank(questionId);
-    } catch {
-      // fallback
-    }
-    updateQuestionsState((prev) => prev.filter((q) => q.id !== questionId));
+    setConfirmState({
+      open: true,
+      title: 'Xóa Câu Hỏi',
+      message: 'Bạn có chắc chắn muốn xóa câu hỏi này khỏi ngân hàng?',
+      confirmText: 'Xóa',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState((prev) => ({ ...prev, open: false }));
+        try {
+          await lmsService.deleteQuestionBank(questionId);
+        } catch {
+          // fallback
+        }
+        updateQuestionsState((prev) => prev.filter((q) => q.id !== questionId));
+        showToast('Đã xóa câu hỏi khỏi ngân hàng.');
+      },
+    });
   };
 
   const handleAddQuestionSubmit = async (e: React.FormEvent) => {
@@ -528,6 +575,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
       setNewQuestionForm(defaultQuestionForm());
       setCorrectOptionIdx(0);
       setShowAddQuestionModal(false);
+      showToast('Đã cập nhật câu hỏi thành công.');
       return;
     }
 
@@ -545,6 +593,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
     setNewQuestionForm(defaultQuestionForm());
     setCorrectOptionIdx(0);
     setShowAddQuestionModal(false);
+    showToast('Đã thêm câu hỏi mới vào ngân hàng.');
   };
 
   const formatTimer = (seconds: number) => {
@@ -1392,6 +1441,17 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
           </div>
         </div>
       )}
+
+      <LmsConfirmModal
+        open={confirmState.open}
+        title={confirmState.title}
+        message={confirmState.message}
+        confirmText={confirmState.confirmText || 'Xác Nhận'}
+        danger={confirmState.danger ?? true}
+        onConfirm={confirmState.onConfirm}
+        onCancel={() => setConfirmState((prev) => ({ ...prev, open: false }))}
+      />
+      <LmsToast toast={toast} onClose={clearToast} />
     </div>
   );
 };

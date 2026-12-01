@@ -15,6 +15,7 @@ import {
   X,
   Sparkles,
 } from 'lucide-react';
+import { LmsToast, useLmsToast } from './LmsFeedback';
 
 interface LmsGradebookProps {
   classId: string;
@@ -37,6 +38,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
   const isAdmin = user?.role === 'ADMIN' || isAdminAuditor;
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
+  const { toast, showToast, clearToast } = useLmsToast();
 
   const [activeTab, setActiveTab] = useState<'gradebook' | 'analytics'>('gradebook');
 
@@ -217,6 +219,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    showToast('Đã xuất file CSV bảng điểm quá trình.');
   };
 
   const handleSyncToErp = async () => {
@@ -516,7 +519,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
                         </div>
 
                         <button
-                          onClick={() => alert(`Đã gửi thông báo nhắc nhở đến sinh viên ${st.fullName} qua email và App!`)}
+                          onClick={() => showToast(`Đã gửi thông báo nhắc nhở đến sinh viên ${st.fullName} qua email và App!`)}
                           className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 transition cursor-pointer self-end sm:self-center shadow-2xs"
                         >
                           <Send className="h-3 w-3" />
@@ -629,6 +632,8 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
           </div>
         </div>
       )}
+
+      <LmsToast toast={toast} onClose={clearToast} />
     </div>
   );
 };

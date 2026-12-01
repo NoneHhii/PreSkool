@@ -22,6 +22,7 @@ import {
   Edit2,
   Shield,
 } from 'lucide-react';
+import { LmsConfirmModal, LmsToast, useLmsToast } from './LmsFeedback';
 
 interface LmsAssignmentsProps {
   classId: string;
@@ -42,6 +43,13 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
 }) => {
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
+  const { toast, showToast, clearToast } = useLmsToast();
+  const [confirmState, setConfirmState] = useState<{
+    open: boolean;
+    title: string;
+    message: string;
+    onConfirm: () => void;
+  }>({ open: false, title: '', message: '', onConfirm: () => {} });
 
   const [activeTab, setActiveTab] = useState<'assignments' | 'groups'>('assignments');
   const [assignments, setAssignments] = useState<AssignmentData[]>(initialAssignments);
@@ -240,7 +248,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     updateAssignmentsState((prev) =>
       prev.map((a) => (a.id === selectedAssignment.id ? { ...a, isSubmitted: true } : a))
     );
-    alert('Nộp bài tập thành công! Hệ thống đã ghi nhận bài nộp và cập nhật trạng thái.');
+    showToast('Nộp bài tập thành công! Hệ thống đã ghi nhận bài nộp và cập nhật trạng thái.');
     setShowSubmitModal(false);
   };
 
@@ -261,7 +269,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     if (selectedAssignment?.id) {
       localStorage.setItem(`lms_submissions_${selectedAssignment.id}`, JSON.stringify(updatedSubs));
     }
-    alert(`Đã lưu điểm thành công: ${gradingForm.score}/${selectedAssignment?.maxScore || 10}!`);
+    showToast(`Đã lưu điểm thành công: ${gradingForm.score}/${selectedAssignment?.maxScore || 10}!`);
     setShowGradingModal(false);
   };
 
@@ -293,15 +301,23 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     setShowCreateModal(true);
   };
 
-  const handleDeleteAssignment = async (assId?: string) => {
+  const handleDeleteAssignment = (assId?: string) => {
     if (!assId) return;
-    if (!window.confirm('Bạn có chắc chắn muốn xóa bài tập này?')) return;
-    try {
-      await lmsService.deleteAssignment(assId);
-    } catch {
-      // fallback
-    }
-    updateAssignmentsState((prev) => prev.filter((a) => a.id !== assId));
+    setConfirmState({
+      open: true,
+      title: 'Xóa Bài Tập',
+      message: 'Bạn có chắc chắn muốn xóa bài tập này? Thao tác này không thể hoàn tác.',
+      onConfirm: async () => {
+        setConfirmState((prev) => ({ ...prev, open: false }));
+        try {
+          await lmsService.deleteAssignment(assId);
+        } catch {
+          // fallback
+        }
+        updateAssignmentsState((prev) => prev.filter((a) => a.id !== assId));
+        showToast('Đã xóa bài tập thành công.');
+      },
+    });
   };
 
   const handleSaveAssignment = async (e: React.FormEvent) => {
@@ -318,6 +334,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
       setEditingAssignmentId(null);
       setCreateForm(defaultCreateForm());
       setShowCreateModal(false);
+      showToast('Đã cập nhật bài tập thành công.');
       onRefresh?.();
       return;
     }
@@ -337,6 +354,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     updateAssignmentsState((prev) => [newAss, ...prev]);
     setCreateForm(defaultCreateForm());
     setShowCreateModal(false);
+    showToast('Đã giao bài tập mới thành công.');
     onRefresh?.();
   };
 
@@ -351,7 +369,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
       if (Array.isArray(res?.data) && res.data.length > 0) {
         setGroups(res.data);
         setShowAutoSplitModal(false);
-        alert(`Đã tự động chia thành ${res.data.length} nhóm thành công!`);
+        showToast(`Đã tự động chia thành ${res.data.length} nhóm thành công!`);
         return;
       }
     } catch {
@@ -381,7 +399,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     ];
     setGroups(newGroups);
     setShowAutoSplitModal(false);
-    alert(`Đã tự động chia thành ${newGroups.length} nhóm thành công!`);
+    showToast(`Đã tự động chia thành ${newGroups.length} nhóm thành công!`);
   };
 
   const handleJoinGroup = async (groupId: string) => {
@@ -408,7 +426,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
         return g;
       })
     );
-    alert('Đã tham gia nhóm thành công!');
+    showToast('Đã tham gia nhóm thành công!');
   };
 
   const currentSubmission = submissionsList.find((s) => s.id === selectedSubmissionId) || submissionsList[0];
@@ -1145,6 +1163,16 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
           </div>
         </div>
       )}
+
+      <LmsConfirmModal
+        open={confirmState.open}
+        title={confirmState.title}
+        message={confirmState.message}
+        confirmText="Xóa"
+        onConfirm={confirmState.onConfirm}
+        onCancel={() => setConfirmState((prev) => ({ ...prev, open: false }))}
+      />
+      <LmsToast toast={toast} onClose={clearToast} />
     </div>
   );
 };
