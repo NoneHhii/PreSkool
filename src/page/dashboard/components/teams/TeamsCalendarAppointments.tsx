@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { buildMeetingRoomUrl } from './teamsSecurity';
 import {
   teamsService,
   type UnifiedCalendarEvent,
@@ -175,7 +176,7 @@ export const TeamsCalendarAppointments: React.FC<TeamsCalendarAppointmentsProps>
     const roomCode = `office-hours-${Math.floor(1000 + Math.random() * 9000)}`;
     const meetingUrl =
       status === 'CONFIRMED'
-        ? `https://meet.preskool.edu.vn/room/${roomCode}`
+        ? buildMeetingRoomUrl(roomCode)
         : undefined;
 
     try {

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { buildMeetingRoomUrl, extractRoomCode, getSafeHref } from './teamsSecurity';
 import {
   teamsService,
   type DirectConversation,
@@ -410,7 +411,7 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
       attachments: [
         {
           name: `Tham gia phòng họp: ${roomCode}`,
-          url: `https://meet.preskool.edu.vn/room/${roomCode}`,
+          url: buildMeetingRoomUrl(roomCode),
           type: 'MEETING_CARD',
         },
       ],
@@ -797,7 +798,7 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
                                 </div>
                                 <button
                                   onClick={() => {
-                                    const code = att.url.replace(/^https?:\/\/.*\/room\//, '');
+                                    const code = extractRoomCode(att.url);
                                     onStartVideoCall?.(code, `Phòng họp: ${code}`);
                                   }}
                                   className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white transition cursor-pointer shrink-0"
@@ -805,17 +806,27 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
                                   Tham Gia Ngay
                                 </button>
                               </div>
-                            ) : (
-                              <a
-                                href={att.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="flex items-center gap-1.5 rounded-lg bg-black/5 hover:bg-black/10 px-2.5 py-1.5 text-[11px] text-violet-700 underline font-medium"
-                              >
-                                <ExternalLink className="h-3 w-3 shrink-0" />
-                                <span className="truncate">{att.name}</span>
-                              </a>
-                            )}
+                            ) : (() => {
+                              const safeDirectUrl = getSafeHref(att.url);
+                              if (!safeDirectUrl) {
+                                return (
+                                  <span className="text-[11px] font-semibold text-rose-500">
+                                    Liên kết không hợp lệ
+                                  </span>
+                                );
+                              }
+                              return (
+                                <a
+                                  href={safeDirectUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="flex items-center gap-1.5 rounded-lg bg-black/5 hover:bg-black/10 px-2.5 py-1.5 text-[11px] text-violet-700 underline font-medium"
+                                >
+                                  <ExternalLink className="h-3 w-3 shrink-0" />
+                                  <span className="truncate">{att.name}</span>
+                                </a>
+                              );
+                            })()}
                           </div>
                         ))}
 
@@ -1286,7 +1297,7 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
             />
             <input
               type="text"
-              placeholder="https://storage.preskool.edu.vn/... hoặc URL"
+              placeholder="https://docs.google.com/... hoặc URL tài liệu"
               value={attachUrl}
               onChange={(e) => setAttachUrl(e.target.value)}
               className="w-full rounded-xl border border-gray-200 p-2 text-xs font-mono outline-none"

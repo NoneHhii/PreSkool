@@ -43,6 +43,14 @@ import {
   Search,
 } from 'lucide-react';
 import { showTeamsToast } from './TeamsToast';
+import {
+  getSafeHref,
+  buildMeetingRoomUrl,
+  extractRoomCode,
+  getScopedStorageKey,
+  getEndedMeetings,
+  addEndedMeetings,
+} from './teamsSecurity';
 
 // ============================================================
 // 1. HELPER FUNCTIONS AN TOÀN DỮ LIỆU (CHỐNG CRASH)
@@ -423,9 +431,8 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
 
     let fromCachedIds: string[] = [];
     try {
-      const cache = JSON.parse(
-        localStorage.getItem('preskool_private_channel_members') || '{}'
-      );
+      const cacheKey = getScopedStorageKey('preskool_private_channel_members', currentUserId);
+      const cache = JSON.parse(localStorage.getItem(cacheKey) || '{}');
       if (Array.isArray(cache[channel.id])) {
         fromCachedIds = cache[channel.id].map((id: any) => String(id)).filter(Boolean);
       }
@@ -436,10 +443,6 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       ...fromChannelMemberIds,
       ...fromCachedIds,
     ]);
-
-    if (allowedUserIds.size === 0) {
-      return sortedMembers;
-    }
 
     return sortedMembers.filter((m) => {
       const uid = String(m.user?.id || m.userId || '');
@@ -452,7 +455,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       if (isOwnerOrTeacher) return true;
       return Boolean(uid && allowedUserIds.has(uid));
     });
-  }, [sortedMembers, team?.ownerId, channel.id, channel.type, channel.members, channel.memberIds]);
+  }, [sortedMembers, team?.ownerId, currentUserId, channel.id, channel.type, channel.members, channel.memberIds]);
 
   const filteredMembers = useMemo(() => {
     const q = memberSearchQuery.trim().toLowerCase();
@@ -505,11 +508,9 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
   const [sendingMessage, setSendingMessage] = useState(false);
   const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
 
-  // Filtered messages (bỏ qua tin nhắn link ghi hình giả)
+  // Danh sách tin nhắn hiển thị
   const visibleMessages = useMemo(() => {
-    return messages.filter(
-      (m) => !(m.content && m.content.includes('storage.preskool.edu.vn/recordings/'))
-    );
+    return messages;
   }, [messages]);
 
   // Meeting status synchronization map
@@ -684,10 +685,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     let isCancelled = false;
 
     const syncMeetingStatuses = async () => {
-      let endedList: string[] = [];
-      try {
-        endedList = JSON.parse(localStorage.getItem('preskool_ended_meetings') || '[]');
-      } catch {}
+      const endedList: string[] = getEndedMeetings(currentUserId);
 
       const codesToFetch: string[] = [];
       const newStatusUpdates: Record<string, 'LIVE' | 'ENDED' | 'SCHEDULED'> = {};
@@ -695,7 +693,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       messages.forEach((m) => {
         m.attachments?.forEach((att) => {
           if (att.type === 'MEETING_CARD' && att.url) {
-            const code = att.url.replace(/^https?:\/\/.*\/room\//, '').split('?')[0].trim();
+            const code = extractRoomCode(att.url);
             if (!code) return;
             if (endedList.includes(code)) {
               newStatusUpdates[code] = 'ENDED';
@@ -723,17 +721,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
           const status = detail?.status || (detail?.isLive ? 'LIVE' : 'SCHEDULED');
           setMeetingStatusMap((prev) => ({ ...prev, [code]: status }));
           if (status === 'ENDED') {
-            try {
-              const currentEnded: string[] = JSON.parse(
-                localStorage.getItem('preskool_ended_meetings') || '[]'
-              );
-              if (!currentEnded.includes(code)) {
-                localStorage.setItem(
-                  'preskool_ended_meetings',
-                  JSON.stringify([...currentEnded, code])
-                );
-              }
-            } catch {}
+            addEndedMeetings([code], currentUserId);
           }
         } catch {}
       }
@@ -966,6 +954,10 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
   };
 
   const handleMeetNowInChannel = async () => {
+    if (!isTeacherOrAdmin) {
+      showTeamsToast('warning', 'Chỉ Giảng viên hoặc Quản trị viên mới có quyền mở phòng họp.');
+      return;
+    }
     const meetingTitle = `Họp trực tuyến trong kênh #${channel.displayName || channel.name}`;
     const startTime = new Date().toISOString();
     const endTime = new Date(Date.now() + 7200000).toISOString();
@@ -995,7 +987,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
         attachments: [
           {
             name: `Tham gia phòng họp: ${meetingTitle}`,
-            url: `https://meet.preskool.edu.vn/room/${realMeetingId}`,
+            url: buildMeetingRoomUrl(realMeetingId),
             type: 'MEETING_CARD',
           },
         ],
@@ -1149,22 +1141,38 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     }
   };
 
-  const handleUpdateTaskStatus = async (taskId: string, nextStatus: TaskStatus) => {
+  const canManageTask = (task: ChannelTask): boolean => {
+    if (isTeacherOrAdmin) return true;
+    const creatorId = String(
+      (task as any).creatorId || (task as any).createdById || (task as any).creator?.id || ''
+    );
+    return Boolean(currentUserId && creatorId && creatorId === currentUserId);
+  };
+
+  const handleUpdateTaskStatus = async (task: ChannelTask, nextStatus: TaskStatus) => {
+    if (!canManageTask(task)) {
+      showTeamsToast('warning', 'Bạn chỉ có thể cập nhật công việc do mình tạo.');
+      return;
+    }
     try {
-      await teamsService.updateTask(taskId, { status: nextStatus });
+      await teamsService.updateTask(task.id, { status: nextStatus });
       setTasks((prev) =>
-        prev.map((t) => (t.id === taskId ? { ...t, status: nextStatus } : t))
+        prev.map((t) => (t.id === task.id ? { ...t, status: nextStatus } : t))
       );
     } catch (err: any) {
       showTeamsToast('error', err.response?.data?.message || err.message || 'Không thể cập nhật trạng thái.');
     }
   };
 
-  const handleDeleteTask = async (taskId: string) => {
+  const handleDeleteTask = async (task: ChannelTask) => {
+    if (!canManageTask(task)) {
+      showTeamsToast('warning', 'Bạn chỉ có thể xóa công việc do mình tạo.');
+      return;
+    }
     if (!window.confirm('Bạn có chắc chắn muốn xóa công việc này?')) return;
     try {
-      await teamsService.deleteTask(taskId);
-      setTasks((prev) => prev.filter((t) => t.id !== taskId));
+      await teamsService.deleteTask(task.id);
+      setTasks((prev) => prev.filter((t) => t.id !== task.id));
     } catch (err: any) {
       showTeamsToast('error', err.response?.data?.message || err.message || 'Không thể xóa công việc.');
     }
@@ -1490,7 +1498,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
 
                   {/* Attachments / Meeting Card */}
                   {msg.attachments?.map((att: MessageAttachment, idx: number) => {
-                    const code = (att.url || '').replace(/^https?:\/\/.*\/room\//, '').split('?')[0].trim();
+                    const code = extractRoomCode(att.url);
                     const isMeetingEnded = meetingStatusMap[code] === 'ENDED';
 
                     return (
@@ -1530,16 +1538,12 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                               </div>
                               <button
                                 onClick={async () => {
-                                  try {
-                                    const endedList: string[] = JSON.parse(
-                                      localStorage.getItem('preskool_ended_meetings') || '[]'
-                                    );
-                                    if (code && endedList.includes(code)) {
-                                      setMeetingStatusMap((prev) => ({ ...prev, [code]: 'ENDED' }));
-                                      showTeamsToast('warning', 'Cuộc họp này đã kết thúc. Bạn không thể tham gia lại.');
-                                      return;
-                                    }
-                                  } catch {}
+                                  const endedList: string[] = getEndedMeetings(currentUserId);
+                                  if (code && endedList.includes(code)) {
+                                    setMeetingStatusMap((prev) => ({ ...prev, [code]: 'ENDED' }));
+                                    showTeamsToast('warning', 'Cuộc họp này đã kết thúc. Bạn không thể tham gia lại.');
+                                    return;
+                                  }
 
                                   const UUID_REGEX =
                                     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1549,18 +1553,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                                       const meetingData = detailRes.data?.data;
                                       if (meetingData?.status === 'ENDED') {
                                         setMeetingStatusMap((prev) => ({ ...prev, [code]: 'ENDED' }));
-                                        try {
-                                          const endedList: string[] = JSON.parse(
-                                            localStorage.getItem('preskool_ended_meetings') || '[]'
-                                          );
-                                          if (!endedList.includes(code)) {
-                                            endedList.push(code);
-                                            localStorage.setItem(
-                                              'preskool_ended_meetings',
-                                              JSON.stringify(endedList)
-                                            );
-                                          }
-                                        } catch {}
+                                        addEndedMeetings([code], currentUserId);
                                         showTeamsToast('warning', 'Cuộc họp này đã kết thúc. Bạn không thể tham gia lại.');
                                         return;
                                       }
@@ -1580,16 +1573,17 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                         ) : (
                           (() => {
                             const meta = getFileTypeMeta(att.name, att.type, att.url);
-                            const isDataUrl = Boolean(att.url && att.url.startsWith('data:'));
+                            const safeAttUrl = getSafeHref(att.url);
+                            const isDataUrl = Boolean(safeAttUrl && safeAttUrl.startsWith('data:'));
 
-                            if (meta.kind === 'IMAGE' && att.url) {
+                            if (meta.kind === 'IMAGE' && safeAttUrl) {
                               return (
                                 <div className="inline-block max-w-xs sm:max-w-sm rounded-xl border border-slate-200 bg-slate-50/70 p-2 space-y-1.5 shadow-2xs">
                                   <img
-                                    src={att.url}
+                                    src={safeAttUrl}
                                     alt={att.name}
                                     onClick={() =>
-                                      setPreviewImageModal({ name: att.name, url: att.url })
+                                      setPreviewImageModal({ name: att.name, url: safeAttUrl })
                                     }
                                     className="max-h-56 w-auto rounded-lg object-contain cursor-zoom-in mx-auto bg-white"
                                   />
@@ -1599,7 +1593,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                                       {att.size ? ` (${formatFileSize(att.size)})` : ''}
                                     </span>
                                     <a
-                                      href={att.url}
+                                      href={safeAttUrl}
                                       download={att.name || 'image.jpg'}
                                       target={isDataUrl ? undefined : '_blank'}
                                       rel={isDataUrl ? undefined : 'noreferrer'}
@@ -1647,25 +1641,31 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                                   </div>
                                 </div>
 
-                                <a
-                                  href={att.url}
-                                  download={isDataUrl ? att.name : undefined}
-                                  target={isDataUrl ? undefined : '_blank'}
-                                  rel={isDataUrl ? undefined : 'noreferrer'}
-                                  className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#5B5FC7] px-3 py-1.5 text-xs font-semibold text-[#5B5FC7] hover:bg-indigo-50 transition shrink-0 shadow-2xs"
-                                >
-                                  {isDataUrl ? (
-                                    <>
-                                      <Download className="h-3.5 w-3.5" />
-                                      <span>Tải xuống</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <ExternalLink className="h-3.5 w-3.5" />
-                                      <span>Mở tệp</span>
-                                    </>
-                                  )}
-                                </a>
+                                {safeAttUrl ? (
+                                  <a
+                                    href={safeAttUrl}
+                                    download={isDataUrl ? att.name : undefined}
+                                    target={isDataUrl ? undefined : '_blank'}
+                                    rel={isDataUrl ? undefined : 'noreferrer'}
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#5B5FC7] px-3 py-1.5 text-xs font-semibold text-[#5B5FC7] hover:bg-indigo-50 transition shrink-0 shadow-2xs"
+                                  >
+                                    {isDataUrl ? (
+                                      <>
+                                        <Download className="h-3.5 w-3.5" />
+                                        <span>Tải xuống</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <ExternalLink className="h-3.5 w-3.5" />
+                                        <span>Mở tệp</span>
+                                      </>
+                                    )}
+                                  </a>
+                                ) : (
+                                  <span className="text-[11px] font-semibold text-rose-500 shrink-0">
+                                    Link không hợp lệ
+                                  </span>
+                                )}
                               </div>
                             );
                           })()
@@ -2069,39 +2069,50 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                           <p className="text-[10px] text-slate-400">{dateStr}</p>
                         </td>
                         <td className="p-3.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            {meta.kind === 'IMAGE' && file.url && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPreviewImageModal({ name: file.name, url: file.url })
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 transition cursor-pointer"
-                              >
-                                <ImageIcon className="h-3 w-3" />
-                                <span>Xem</span>
-                              </button>
-                            )}
-                            <a
-                              href={file.url}
-                              download={isDataUrl ? file.name : undefined}
-                              target={isDataUrl ? undefined : '_blank'}
-                              rel={isDataUrl ? undefined : 'noreferrer'}
-                              className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-[#5B5FC7] hover:bg-indigo-100 transition"
-                            >
-                              {isDataUrl ? (
-                                <>
-                                  <Download className="h-3 w-3" />
-                                  <span>Tải xuống</span>
-                                </>
-                              ) : (
-                                <>
-                                  <ExternalLink className="h-3 w-3" />
-                                  <span>Mở / Tải về</span>
-                                </>
-                              )}
-                            </a>
-                          </div>
+                          {(() => {
+                            const safeFileHref = getSafeHref(file.url);
+                            return (
+                              <div className="inline-flex items-center gap-1.5">
+                                {meta.kind === 'IMAGE' && safeFileHref && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPreviewImageModal({ name: file.name, url: safeFileHref })
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 transition cursor-pointer"
+                                  >
+                                    <ImageIcon className="h-3 w-3" />
+                                    <span>Xem</span>
+                                  </button>
+                                )}
+                                {safeFileHref ? (
+                                  <a
+                                    href={safeFileHref}
+                                    download={isDataUrl ? file.name : undefined}
+                                    target={isDataUrl ? undefined : '_blank'}
+                                    rel={isDataUrl ? undefined : 'noreferrer'}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-[#5B5FC7] hover:bg-indigo-100 transition"
+                                  >
+                                    {isDataUrl ? (
+                                      <>
+                                        <Download className="h-3 w-3" />
+                                        <span>Tải xuống</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <ExternalLink className="h-3 w-3" />
+                                        <span>Mở / Tải về</span>
+                                      </>
+                                    )}
+                                  </a>
+                                ) : (
+                                  <span className="text-[11px] font-semibold text-rose-500">
+                                    Link không hợp lệ
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                       </tr>
                     );
@@ -2348,13 +2359,15 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                               <h4 className="font-bold text-xs text-gray-900 leading-snug">
                                 {task.title}
                               </h4>
-                              <button
-                                onClick={() => handleDeleteTask(task.id)}
-                                className="opacity-0 group-hover:opacity-100 text-gray-300 hover:text-rose-600 transition p-0.5 cursor-pointer"
-                                title="Xóa công việc này"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
+                              {canManageTask(task) && (
+                                <button
+                                  onClick={() => handleDeleteTask(task)}
+                                  className="opacity-0 group-hover:opacity-100 text-gray-300 hover:text-rose-600 transition p-0.5 cursor-pointer"
+                                  title="Xóa công việc này"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              )}
                             </div>
 
                             {task.description && (
@@ -2386,44 +2399,46 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                               )}
                             </div>
 
-                            {/* Move status buttons */}
-                            <div className="pt-2 border-t border-gray-100 flex items-center justify-between text-[10px]">
-                              <span className="text-gray-400">Chuyển:</span>
-                              <div className="flex items-center gap-1">
-                                {col.status !== 'TODO' && (
-                                  <button
-                                    onClick={() => handleUpdateTaskStatus(task.id, 'TODO')}
-                                    className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold cursor-pointer"
-                                  >
-                                    Cần làm
-                                  </button>
-                                )}
-                                {col.status !== 'IN_PROGRESS' && (
-                                  <button
-                                    onClick={() => handleUpdateTaskStatus(task.id, 'IN_PROGRESS')}
-                                    className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
-                                  >
-                                    Đang làm
-                                  </button>
-                                )}
-                                {col.status !== 'REVIEW' && (
-                                  <button
-                                    onClick={() => handleUpdateTaskStatus(task.id, 'REVIEW')}
-                                    className="px-1.5 py-0.5 rounded bg-purple-50 hover:bg-purple-100 text-purple-800 font-semibold cursor-pointer"
-                                  >
-                                    Duyệt
-                                  </button>
-                                )}
-                                {col.status !== 'DONE' && (
-                                  <button
-                                    onClick={() => handleUpdateTaskStatus(task.id, 'DONE')}
-                                    className="px-1.5 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold cursor-pointer"
-                                  >
-                                    Xong
-                                  </button>
-                                )}
+                            {/* Move status buttons (Chỉ hiển thị cho người tạo task hoặc Giảng viên/Admin) */}
+                            {canManageTask(task) && (
+                              <div className="pt-2 border-t border-gray-100 flex items-center justify-between text-[10px]">
+                                <span className="text-gray-400">Chuyển:</span>
+                                <div className="flex items-center gap-1">
+                                  {col.status !== 'TODO' && (
+                                    <button
+                                      onClick={() => handleUpdateTaskStatus(task, 'TODO')}
+                                      className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold cursor-pointer"
+                                    >
+                                      Cần làm
+                                    </button>
+                                  )}
+                                  {col.status !== 'IN_PROGRESS' && (
+                                    <button
+                                      onClick={() => handleUpdateTaskStatus(task, 'IN_PROGRESS')}
+                                      className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
+                                    >
+                                      Đang làm
+                                    </button>
+                                  )}
+                                  {col.status !== 'REVIEW' && (
+                                    <button
+                                      onClick={() => handleUpdateTaskStatus(task, 'REVIEW')}
+                                      className="px-1.5 py-0.5 rounded bg-purple-50 hover:bg-purple-100 text-purple-800 font-semibold cursor-pointer"
+                                    >
+                                      Duyệt
+                                    </button>
+                                  )}
+                                  {col.status !== 'DONE' && (
+                                    <button
+                                      onClick={() => handleUpdateTaskStatus(task, 'DONE')}
+                                      className="px-1.5 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold cursor-pointer"
+                                    >
+                                      Xong
+                                    </button>
+                                  )}
+                                </div>
                               </div>
-                            </div>
+                            )}
                           </div>
                         ))
                       )}
@@ -2752,14 +2767,16 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                 {previewImageModal.name}
               </span>
               <div className="flex items-center gap-2">
-                <a
-                  href={previewImageModal.url}
-                  download={previewImageModal.name || 'image.jpg'}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#5B5FC7] px-3 py-1.5 font-semibold text-white hover:bg-[#464775] transition"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Tải ảnh về</span>
-                </a>
+                {getSafeHref(previewImageModal.url) && (
+                  <a
+                    href={getSafeHref(previewImageModal.url)!}
+                    download={previewImageModal.name || 'image.jpg'}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#5B5FC7] px-3 py-1.5 font-semibold text-white hover:bg-[#464775] transition"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Tải ảnh về</span>
+                  </a>
+                )}
                 <button
                   type="button"
                   onClick={() => setPreviewImageModal(null)}

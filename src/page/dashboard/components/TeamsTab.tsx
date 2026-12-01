@@ -30,6 +30,7 @@ import TeamsChannelChat, { getUserInitials, getAvatarTone } from './teams/TeamsC
 import TeamsMeetingsHub from './teams/TeamsMeetingsHub';
 import TeamsMeetingRoom from './teams/TeamsMeetingRoom';
 import { showTeamsToast, TeamsToastContainer } from './teams/TeamsToast';
+import { getScopedStorageKey } from './teams/teamsSecurity';
 
 const TEAM_GRADIENTS = [
   'from-[#5B5FC7] to-[#464775]', // Indigo
@@ -90,10 +91,15 @@ export default function TeamsTab({ user }: { user: any }) {
   const [loadingTeams, setLoadingTeams] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
+  const initialUserId = String(user?.id || '');
+  const activityStorageKey = getScopedStorageKey('preskool_team_activity', currentUser?.id || initialUserId);
+  const unreadStorageKey = getScopedStorageKey('preskool_unread_channels', currentUser?.id || initialUserId);
+  const privateChannelStorageKey = getScopedStorageKey('preskool_private_channel_members', currentUser?.id || initialUserId);
+
   // Team activity timestamp map (teamId -> epoch ms) for auto-sorting most recent teams to top
   const [teamActivityMap, setTeamActivityMap] = useState<Record<string, number>>(() => {
     try {
-      const saved = localStorage.getItem('preskool_team_activity');
+      const saved = localStorage.getItem(getScopedStorageKey('preskool_team_activity', user?.id));
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
@@ -103,7 +109,7 @@ export default function TeamsTab({ user }: { user: any }) {
   // Unread messages count per channel (channelId -> count)
   const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>(() => {
     try {
-      const saved = localStorage.getItem('preskool_unread_channels');
+      const saved = localStorage.getItem(getScopedStorageKey('preskool_unread_channels', user?.id));
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
@@ -117,11 +123,11 @@ export default function TeamsTab({ user }: { user: any }) {
     setTeamActivityMap((prev) => {
       const next = { ...prev, [teamId]: Math.max(timestamp, prev[teamId] || 0) };
       try {
-        localStorage.setItem('preskool_team_activity', JSON.stringify(next));
+        localStorage.setItem(activityStorageKey, JSON.stringify(next));
       } catch {}
       return next;
     });
-  }, []);
+  }, [activityStorageKey]);
 
   const clearChannelUnread = useCallback((channelId: string) => {
     if (!channelId) return;
@@ -130,11 +136,11 @@ export default function TeamsTab({ user }: { user: any }) {
       const next = { ...prev };
       delete next[channelId];
       try {
-        localStorage.setItem('preskool_unread_channels', JSON.stringify(next));
+        localStorage.setItem(unreadStorageKey, JSON.stringify(next));
       } catch {}
       return next;
     });
-  }, []);
+  }, [unreadStorageKey]);
 
   // ERP Classes & Homerooms for creating team & directory lookup
   const [erpClasses, setErpClasses] = useState<Class[]>([]);
@@ -164,84 +170,54 @@ export default function TeamsTab({ user }: { user: any }) {
   const [creatingChannel, setCreatingChannel] = useState(false);
   const [createChannelError, setCreateChannelError] = useState<string | null>(null);
 
-  // Filter classes & homerooms based on Teacher role & currentUser identity
+  // Filter classes & homerooms based on Teacher role & currentUser identity (STRICT ID matching only)
   const currentUserId = String(currentUser?.id || user?.id || '');
   const currentTeacherId = String(currentUser?.teacher?.id || currentUser?.teacherId || '');
-  const currentFullName = String(
-    currentUser?.profile?.fullName ||
-      currentUser?.fullName ||
-      user?.profile?.fullName ||
-      user?.fullName ||
-      ''
-  ).trim().toLowerCase();
 
   const filteredClasses = useMemo(() => {
     if (isAdmin) return erpClasses;
     if (!isTeacher) return [];
 
     return erpClasses.filter((cls: Class) => {
-      // 1. So khớp teacherId / teacher.id / teacher.userId với user ID hoặc teacher profile ID
-      if (
+      return Boolean(
         (cls.teacherId && (cls.teacherId === currentUserId || (currentTeacherId && cls.teacherId === currentTeacherId))) ||
         (cls.teacher?.id && (cls.teacher.id === currentUserId || (currentTeacherId && cls.teacher.id === currentTeacherId))) ||
         (cls.teacher?.userId && cls.teacher.userId === currentUserId) ||
         (cls.teacher?.user?.id && cls.teacher.user.id === currentUserId)
-      ) {
-        return true;
-      }
-
-      // 2. Fallback theo tên giảng viên fullName nếu object lớp chỉ trả về tên
-      const teacherName = String(
-        cls.teacher?.user?.profile?.fullName || cls.teacher?.name || cls.teacher?.fullName || ''
-      ).trim().toLowerCase();
-
-      if (
-        currentFullName &&
-        teacherName &&
-        (teacherName === currentFullName ||
-          teacherName.includes(currentFullName) ||
-          currentFullName.includes(teacherName))
-      ) {
-        return true;
-      }
-
-      return false;
+      );
     });
-  }, [erpClasses, isAdmin, isTeacher, currentUserId, currentTeacherId, currentFullName]);
+  }, [erpClasses, isAdmin, isTeacher, currentUserId, currentTeacherId]);
 
   const filteredHomerooms = useMemo(() => {
     if (isAdmin) return erpHomerooms;
     if (!isTeacher) return [];
 
     return erpHomerooms.filter((hr: HomeroomClass) => {
-      // 1. So khớp advisorId / advisor.id / advisor.userId với user ID hoặc teacher profile ID
-      if (
+      return Boolean(
         (hr.advisorId && (hr.advisorId === currentUserId || (currentTeacherId && hr.advisorId === currentTeacherId))) ||
         (hr.advisor?.id && (hr.advisor.id === currentUserId || (currentTeacherId && hr.advisor.id === currentTeacherId))) ||
         (hr.advisor?.userId && hr.advisor.userId === currentUserId) ||
         (hr.advisor?.user?.id && hr.advisor.user.id === currentUserId)
-      ) {
-        return true;
-      }
-
-      // 2. Fallback theo tên giảng viên fullName nếu object lớp chỉ trả về tên
-      const advisorName = String(
-        hr.advisor?.user?.profile?.fullName || hr.advisor?.name || hr.advisor?.fullName || ''
-      ).trim().toLowerCase();
-
-      if (
-        currentFullName &&
-        advisorName &&
-        (advisorName === currentFullName ||
-          advisorName.includes(currentFullName) ||
-          currentFullName.includes(advisorName))
-      ) {
-        return true;
-      }
-
-      return false;
+      );
     });
-  }, [erpHomerooms, isAdmin, isTeacher, currentUserId, currentTeacherId, currentFullName]);
+  }, [erpHomerooms, isAdmin, isTeacher, currentUserId, currentTeacherId]);
+
+  // Danh sách lớp được phép xem trong Phòng họp trực tuyến (không đổ lớp toàn trường cho GV thường / SV)
+  const accessibleMeetingClasses = useMemo(() => {
+    if (isAdmin) return erpClasses;
+    const memberClassIds = new Set(
+      teams.map((t) => t.classId).filter((id): id is string => Boolean(id))
+    );
+    if (isTeacher) {
+      return erpClasses.filter(
+        (cls) =>
+          filteredClasses.some((fc) => fc.id === cls.id) ||
+          memberClassIds.has(cls.id)
+      );
+    }
+    // STUDENT: chỉ hiển thị lớp mà sinh viên là thành viên nhóm lớp
+    return erpClasses.filter((cls) => memberClassIds.has(cls.id));
+  }, [erpClasses, filteredClasses, teams, isAdmin, isTeacher]);
 
   // Đồng bộ chọn lớp khi danh sách lớp lọc thay đổi
   useEffect(() => {
@@ -368,28 +344,24 @@ export default function TeamsTab({ user }: { user: any }) {
       const detail = res.data?.data;
       if (!detail) return;
 
-      const existingTeam = teamList.find((t) => t.id === teamId);
       let cachedPrivateMap: Record<string, string[]> = {};
       try {
         cachedPrivateMap = JSON.parse(
-          localStorage.getItem('preskool_private_channel_members') || '{}'
+          localStorage.getItem(privateChannelStorageKey) || '{}'
         );
       } catch {}
       const mappedChannels: TeamChannel[] = Array.isArray(detail.channels)
         ? detail.channels.map((ch: any) => {
-            const prevCh = existingTeam?.channels?.find((p) => p.id === ch.id);
             const rawChMembers = Array.isArray(ch.members) ? ch.members : [];
-            const mergedChMembers =
-              prevCh?.members && prevCh.members.length > rawChMembers.length
-                ? prevCh.members
-                : rawChMembers;
-            const mergedMemberIds = Array.from(
-              new Set([
-                ...(prevCh?.memberIds || []),
-                ...(cachedPrivateMap[ch.id] || []),
-                ...mergedChMembers.map((m: any) => m.userId || m.user?.id).filter(Boolean),
-              ])
-            );
+            const mergedMemberIds =
+              ch.type === 'PRIVATE'
+                ? Array.from(
+                    new Set([
+                      ...(cachedPrivateMap[ch.id] || []),
+                      ...rawChMembers.map((m: any) => m.userId || m.user?.id).filter(Boolean),
+                    ])
+                  )
+                : [];
             return {
               id: ch.id,
               teamId: ch.teamId || detail.id,
@@ -400,7 +372,7 @@ export default function TeamsTab({ user }: { user: any }) {
               isAnnouncementOnly: Boolean(ch.isAnnouncementOnly),
               isGeneral: Boolean(ch.isAnnouncementOnly) || ch.name === 'general',
               assignmentGroupId: ch.assignmentGroupId || undefined,
-              members: mergedChMembers,
+              members: rawChMembers,
               memberIds: mergedMemberIds,
             };
           })
@@ -476,7 +448,7 @@ export default function TeamsTab({ user }: { user: any }) {
       mappedList = [];
     }
 
-    // Khởi tạo mốc thời gian mặc định cho những nhóm chưa có trong preskool_team_activity
+    // Khởi tạo mốc thời gian mặc định cho những nhóm chưa có trong localStorage theo userId
     let mergedActivityMap: Record<string, number> = {};
     setTeamActivityMap((prev) => {
       const next = { ...prev };
@@ -487,7 +459,7 @@ export default function TeamsTab({ user }: { user: any }) {
       });
       mergedActivityMap = next;
       try {
-        localStorage.setItem('preskool_team_activity', JSON.stringify(next));
+        localStorage.setItem(activityStorageKey, JSON.stringify(next));
       } catch {}
       return next;
     });
@@ -505,18 +477,21 @@ export default function TeamsTab({ user }: { user: any }) {
           let cachedPrivateMap: Record<string, string[]> = {};
           try {
             cachedPrivateMap = JSON.parse(
-              localStorage.getItem('preskool_private_channel_members') || '{}'
+              localStorage.getItem(privateChannelStorageKey) || '{}'
             );
           } catch {}
           const mappedChannels: TeamChannel[] = Array.isArray(detail.channels)
             ? detail.channels.map((ch: any) => {
                 const rawChMembers = Array.isArray(ch.members) ? ch.members : [];
-                const mergedMemberIds = Array.from(
-                  new Set([
-                    ...(cachedPrivateMap[ch.id] || []),
-                    ...rawChMembers.map((m: any) => m.userId || m.user?.id).filter(Boolean),
-                  ])
-                );
+                const mergedMemberIds =
+                  ch.type === 'PRIVATE'
+                    ? Array.from(
+                        new Set([
+                          ...(cachedPrivateMap[ch.id] || []),
+                          ...rawChMembers.map((m: any) => m.userId || m.user?.id).filter(Boolean),
+                        ])
+                      )
+                    : [];
                 return {
                   id: ch.id,
                   teamId: ch.teamId || detail.id,
@@ -740,12 +715,6 @@ export default function TeamsTab({ user }: { user: any }) {
   useEffect(() => {
     const handleGlobalNewChannelMessage = (rawMsg: any) => {
       if (!rawMsg || rawMsg.__controlType) return;
-      if (
-        typeof rawMsg.content === 'string' &&
-        rawMsg.content.includes('storage.preskool.edu.vn/recordings/')
-      ) {
-        return;
-      }
 
       const incomingChannelId = String(rawMsg.channelId || '');
       if (!incomingChannelId) return;
@@ -792,7 +761,7 @@ export default function TeamsTab({ user }: { user: any }) {
             [incomingChannelId]: (prev[incomingChannelId] || 0) + 1,
           };
           try {
-            localStorage.setItem('preskool_unread_channels', JSON.stringify(next));
+            localStorage.setItem(unreadStorageKey, JSON.stringify(next));
           } catch {}
           return next;
         });
@@ -814,7 +783,7 @@ export default function TeamsTab({ user }: { user: any }) {
     return () => {
       socketService.off('new_channel_message', handleGlobalNewChannelMessage);
     };
-  }, [teams, currentUserId, activeView, selectedChannelId, bumpTeamActivity]);
+  }, [teams, currentUserId, activeView, selectedChannelId, bumpTeamActivity, unreadStorageKey]);
 
   // Danh sách nhóm đã sắp xếp giảm dần theo thời gian hoạt động gần nhất
   const sortedTeams = useMemo(() => {
@@ -848,26 +817,96 @@ export default function TeamsTab({ user }: { user: any }) {
     }
   };
 
-  const handleStartInstantMeeting = (title?: string, customRoomCode?: string) => {
+  const handleStartInstantMeeting = async (title?: string, customRoomCode?: string) => {
     const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    const roomCode = customRoomCode || `meet-${Math.random().toString(36).substring(2, 9)}`;
-    const meetingId =
-      customRoomCode && UUID_REGEX.test(customRoomCode)
-        ? customRoomCode
-        : `adhoc-${Date.now()}`;
-    setActiveMeeting({
-      id: meetingId,
-      title:
-        title ||
-        (activeChannel
-          ? `Họp: ${activeChannel.displayName || activeChannel.name}`
-          : 'Họp Trực Tuyến Nhanh'),
-      startTime: new Date().toISOString(),
-      endTime: new Date(Date.now() + 7200000).toISOString(),
-      roomCode,
-      isLive: true,
-      hostName: currentUser?.fullName || currentUser?.profile?.fullName || 'Chủ tọa',
-    });
+    const defaultTitle =
+      title ||
+      (activeChannel
+        ? `Họp: ${activeChannel.displayName || activeChannel.name}`
+        : 'Họp Trực Tuyến Nhanh');
+
+    // Trường hợp tham gia phòng họp có sẵn UUID (VD: bấm Tham gia trên thẻ cuộc họp trong kênh)
+    if (customRoomCode && UUID_REGEX.test(customRoomCode)) {
+      try {
+        const detailRes = await teamsService.getMeetingDetail(customRoomCode);
+        const detail = detailRes.data?.data;
+        if (detail?.status === 'ENDED') {
+          showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
+          return;
+        }
+        setActiveMeeting({
+          id: detail?.id || customRoomCode,
+          title: detail?.title || defaultTitle,
+          startTime: detail?.startTime || new Date().toISOString(),
+          endTime: detail?.endTime || new Date(Date.now() + 7200000).toISOString(),
+          roomCode: detail?.id || customRoomCode,
+          status: detail?.status || 'LIVE',
+          isLive: true,
+          hostId: detail?.hostId,
+          hostName:
+            detail?.host?.profile?.fullName ||
+            detail?.host?.email ||
+            'Chủ tọa',
+          passcode: detail?.passcode || undefined,
+        });
+        return;
+      } catch {
+        setActiveMeeting({
+          id: customRoomCode,
+          title: defaultTitle,
+          startTime: new Date().toISOString(),
+          endTime: new Date(Date.now() + 7200000).toISOString(),
+          roomCode: customRoomCode,
+          status: 'LIVE',
+          isLive: true,
+          hostName: 'Chủ tọa',
+        });
+        return;
+      }
+    }
+
+    // Trường hợp tạo cuộc họp mới: chỉ Giảng viên / Quản trị viên được phép tạo phòng thật trên BE
+    if (!isFacultyOrAdmin) {
+      showTeamsToast('warning', 'Chỉ Giảng viên hoặc Quản trị viên mới có quyền tạo phòng họp mới.');
+      return;
+    }
+
+    try {
+      const targetChannel =
+        activeChannel ||
+        activeTeam?.channels?.find((c) => c.name === 'general' || c.isGeneral) ||
+        activeTeam?.channels?.[0];
+      const now = new Date();
+      const end = new Date(now.getTime() + 7200000);
+      const res = await teamsService.scheduleMeeting({
+        title: defaultTitle,
+        teamId: activeTeam?.id,
+        channelId: targetChannel?.id,
+        startTime: now.toISOString(),
+        endTime: end.toISOString(),
+      });
+      const created = res.data?.data;
+      if (!created?.id) {
+        showTeamsToast('error', 'Không thể khởi tạo phòng họp trên máy chủ.');
+        return;
+      }
+      setActiveMeeting({
+        id: created.id,
+        title: created.title || defaultTitle,
+        startTime: created.startTime || now.toISOString(),
+        endTime: created.endTime || end.toISOString(),
+        roomCode: created.id,
+        status: 'LIVE',
+        isLive: true,
+        hostId: created.hostId || currentUserId,
+        hostName: currentUser?.fullName || currentUser?.profile?.fullName || 'Chủ tọa',
+      });
+    } catch (err: any) {
+      showTeamsToast(
+        'error',
+        err.response?.data?.message || err.message || 'Không thể khởi tạo cuộc họp trực tuyến.'
+      );
+    }
   };
 
   const handleCreateTeamFromClass = async (e: React.FormEvent) => {
@@ -930,6 +969,10 @@ export default function TeamsTab({ user }: { user: any }) {
 
   const handleCreateChannel = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isFacultyOrAdmin) {
+      showTeamsToast('warning', 'Chỉ Giảng viên hoặc Quản trị viên mới có quyền tạo kênh.');
+      return;
+    }
     if (!newChannelDisplayName.trim() || !selectedTeamId) return;
 
     if (newChannelType === 'PRIVATE' && selectedChannelMemberIds.length === 0) {
@@ -973,10 +1016,10 @@ export default function TeamsTab({ user }: { user: any }) {
         if (newChannelType === 'PRIVATE' && createdMemberIds.length > 0) {
           try {
             const cache = JSON.parse(
-              localStorage.getItem('preskool_private_channel_members') || '{}'
+              localStorage.getItem(privateChannelStorageKey) || '{}'
             );
             cache[created.id] = createdMemberIds;
-            localStorage.setItem('preskool_private_channel_members', JSON.stringify(cache));
+            localStorage.setItem(privateChannelStorageKey, JSON.stringify(cache));
           } catch {}
         }
         setTeams((prev) =>
@@ -1019,11 +1062,8 @@ export default function TeamsTab({ user }: { user: any }) {
   };
 
   const canUserCreateChannel = (team: TeamData) => {
-    if (!currentUser?.id) return false;
-    if (team.role === 'OWNER') return true;
-    if (team.members && team.members.some((m) => m.userId === currentUser.id)) {
-      return true;
-    }
+    if (!currentUser?.id || !isFacultyOrAdmin) return false;
+    if (isAdmin || team.role === 'OWNER' || team.ownerId === currentUser.id) return true;
     return false;
   };
 
@@ -1465,7 +1505,7 @@ export default function TeamsTab({ user }: { user: any }) {
         <div className="flex-1 flex overflow-hidden">
           <TeamsMeetingsHub
             user={currentUser}
-            classes={erpClasses}
+            classes={accessibleMeetingClasses}
             directoryUsers={directoryUsers}
             presenceMap={presenceMap}
             onJoinMeeting={(meetingData) => setActiveMeeting(meetingData)}
@@ -1480,6 +1520,7 @@ export default function TeamsTab({ user }: { user: any }) {
         <TeamsMeetingRoom
           meeting={activeMeeting}
           user={currentUser}
+          teamOwnerId={activeTeam?.ownerId}
           directoryUsers={directoryUsers}
           onLeave={() => setActiveMeeting(null)}
         />

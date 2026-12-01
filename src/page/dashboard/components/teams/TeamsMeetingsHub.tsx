@@ -20,6 +20,13 @@ import {
   Film,
 } from 'lucide-react';
 import { showTeamsToast } from './TeamsToast';
+import {
+  buildMeetingRoomUrl,
+  extractRoomCode,
+  getEndedMeetings,
+  addEndedMeetings,
+  getSafeHref,
+} from './teamsSecurity';
 
 interface TeamsMeetingsHubProps {
   user: any;
@@ -30,9 +37,6 @@ interface TeamsMeetingsHubProps {
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const extractRoomCode = (urlOrCode: string): string => {
-  return (urlOrCode || '').trim().replace(/^https?:\/\/.*\/room\//, '').split('?')[0].trim();
-};
 
 interface VirtualClassroomItem {
   id: string;
@@ -68,6 +72,11 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
   // Join by room code
   const [joinCodeInput, setJoinCodeInput] = useState('');
 
+  // Passcode prompt modal (for Student joining password-protected rooms)
+  const [passcodePromptMeeting, setPasscodePromptMeeting] = useState<MeetingData | null>(null);
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [passcodeError, setPasscodeError] = useState<string | null>(null);
+
   // Instant meeting modal/form
   const [showInstantModal, setShowInstantModal] = useState(false);
   const [instantTitle, setInstantTitle] = useState('');
@@ -95,7 +104,7 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
       ? classes
       : classes.filter((c) => c.id === filterClassId);
 
-    const endedList: string[] = JSON.parse(localStorage.getItem('preskool_ended_meetings') || '[]');
+    const endedList: string[] = getEndedMeetings(user?.id);
 
     for (const cls of targetClasses) {
       try {
@@ -166,6 +175,10 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
   // 1. Instant Meeting Submit
   const handleStartInstant = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isHost) {
+      showTeamsToast('warning', 'Chỉ Giảng viên hoặc Quản trị viên mới có quyền tạo cuộc họp.');
+      return;
+    }
     const title = instantTitle.trim() || `Họp Trực Tuyến - ${user?.fullName || 'PreSkool'}`;
     const now = new Date();
     const end = new Date(now.getTime() + 2 * 3600000);
@@ -179,8 +192,13 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
         passcode: instantPassword.trim() || undefined,
       });
       const createdMeeting = teamMeetRes.data?.data;
-      const realMeetingId = createdMeeting?.id || `meet-${Math.random().toString(36).substring(2, 9)}`;
-      const meetingUrl = `https://meet.preskool.edu.vn/room/${realMeetingId}`;
+      if (!createdMeeting?.id) {
+        setSubmittingInstant(false);
+        showTeamsToast('error', 'Không thể khởi tạo cuộc họp trên máy chủ.');
+        return;
+      }
+      const realMeetingId = createdMeeting.id;
+      const meetingUrl = buildMeetingRoomUrl(realMeetingId);
 
       if (instantClassId && isHost) {
         try {
@@ -223,6 +241,10 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
   // 2. Schedule Meeting Submit (Persist to DB)
   const handleScheduleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isHost) {
+      showTeamsToast('warning', 'Chỉ Giảng viên hoặc Quản trị viên mới có quyền lên lịch cuộc họp.');
+      return;
+    }
     setScheduleError(null);
 
     if (!scheduleTitle.trim()) {
@@ -245,8 +267,13 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
         endTime: endIso,
         passcode: schedulePassword.trim() || undefined,
       });
-      const realMeetingId = teamMeetRes.data?.data?.id || `sch-${Math.random().toString(36).substring(2, 9)}`;
-      const meetingUrl = `https://meet.preskool.edu.vn/room/${realMeetingId}`;
+      const realMeetingId = teamMeetRes.data?.data?.id;
+      if (!realMeetingId) {
+        setSubmittingSchedule(false);
+        setScheduleError('Không thể tạo mã cuộc họp từ máy chủ.');
+        return;
+      }
+      const meetingUrl = buildMeetingRoomUrl(realMeetingId);
 
       await teamsService.createVirtualClassroom(scheduleClassId, {
         classId: scheduleClassId,
@@ -271,9 +298,39 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
   };
 
   // 3. Verify and Join meeting
+  const proceedJoinMeeting = (resolvedMeeting: MeetingData) => {
+    const requiredPasscode = resolvedMeeting.passcode?.trim();
+    const isOwnerOrAdmin =
+      user?.role === 'ADMIN' ||
+      (resolvedMeeting.hostId && resolvedMeeting.hostId === user?.id);
+
+    if (requiredPasscode && !isOwnerOrAdmin) {
+      setPasscodeInput('');
+      setPasscodeError(null);
+      setPasscodePromptMeeting(resolvedMeeting);
+      return;
+    }
+    onJoinMeeting(resolvedMeeting);
+  };
+
+  const handleConfirmPasscodeJoin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!passcodePromptMeeting) return;
+    const expected = (passcodePromptMeeting.passcode || '').trim();
+    if (passcodeInput.trim() !== expected) {
+      setPasscodeError('Mật khẩu phòng họp không chính xác. Vui lòng thử lại.');
+      return;
+    }
+    const target = passcodePromptMeeting;
+    setPasscodePromptMeeting(null);
+    setPasscodeInput('');
+    setPasscodeError(null);
+    onJoinMeeting(target);
+  };
+
   const handleVerifyAndJoin = async (targetMeeting: MeetingData) => {
     const code = extractRoomCode(targetMeeting.roomCode || targetMeeting.id);
-    const endedList: string[] = JSON.parse(localStorage.getItem('preskool_ended_meetings') || '[]');
+    const endedList: string[] = getEndedMeetings(user?.id);
     if (targetMeeting.status === 'ENDED' || endedList.includes(code) || endedList.includes(targetMeeting.id)) {
       showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
       return;
@@ -283,26 +340,26 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
         const res = await teamsService.getMeetingDetail(code);
         const detail = res.data?.data;
         if (detail?.status === 'ENDED') {
-          const nextEnded = Array.from(new Set([...endedList, code]));
-          localStorage.setItem('preskool_ended_meetings', JSON.stringify(nextEnded));
+          addEndedMeetings([code], user?.id);
           await loadClassrooms();
           showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
           return;
         }
-        onJoinMeeting({
+        proceedJoinMeeting({
           ...targetMeeting,
           id: detail?.id || code,
           roomCode: detail?.id || code,
           title: detail?.title || targetMeeting.title,
           status: detail?.status || 'LIVE',
           hostId: detail?.hostId || targetMeeting.hostId,
+          passcode: detail?.passcode || targetMeeting.passcode,
         });
         return;
       } catch {
         // Nếu không tìm thấy UUID trên bảng TeamMeeting, kiểm tra tiếp
       }
     }
-    onJoinMeeting(targetMeeting);
+    proceedJoinMeeting(targetMeeting);
   };
 
   // 4. Join by Room Code
@@ -326,7 +383,7 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
   // Format Status
   const getMeetingStatus = (room: VirtualClassroomItem) => {
     const code = extractRoomCode(room.meetingUrl);
-    const endedList: string[] = JSON.parse(localStorage.getItem('preskool_ended_meetings') || '[]');
+    const endedList: string[] = getEndedMeetings(user?.id);
     if (
       room.meetingStatus === 'ENDED' ||
       endedList.includes(code) ||
@@ -365,18 +422,18 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Quick Meet Button */}
-          <button
-            onClick={() => setShowInstantModal(true)}
-            className="flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-md transition cursor-pointer"
-          >
-            <Video className="h-4 w-4" />
-            <span>Họp Ngay</span>
-          </button>
+        {isHost && (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Quick Meet Button (Teacher/Admin only) */}
+            <button
+              onClick={() => setShowInstantModal(true)}
+              className="flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-md transition cursor-pointer"
+            >
+              <Video className="h-4 w-4" />
+              <span>Họp Ngay</span>
+            </button>
 
-          {/* Schedule Button (Teacher/Admin) */}
-          {isHost && (
+            {/* Schedule Button (Teacher/Admin) */}
             <button
               onClick={() => setShowScheduleModal(true)}
               className="flex items-center gap-2 rounded-xl bg-white hover:bg-violet-50 px-4 py-2.5 text-xs font-bold text-[#464775] shadow-md transition cursor-pointer"
@@ -384,8 +441,8 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
               <Calendar className="h-4 w-4 text-[#464775]" />
               <span>Lên Lịch Cuộc Họp</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* QUICK JOIN BAR */}
@@ -466,22 +523,22 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
               Chưa có phiên học trực tuyến nào được lên lịch cho các lớp học phần này.
               Giảng viên có thể bấm "Lên Lịch Cuộc Họp" hoặc "Họp Ngay" để khởi tạo.
             </p>
-            <div className="flex justify-center gap-2">
-              <button
-                onClick={() => setShowInstantModal(true)}
-                className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-600 transition cursor-pointer"
-              >
-                Họp Ngay
-              </button>
-              {isHost && (
+            {isHost && (
+              <div className="flex justify-center gap-2">
+                <button
+                  onClick={() => setShowInstantModal(true)}
+                  className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-600 transition cursor-pointer"
+                >
+                  Họp Ngay
+                </button>
                 <button
                   onClick={() => setShowScheduleModal(true)}
                   className="rounded-xl bg-violet-600 px-4 py-2 text-xs font-bold text-white hover:bg-violet-700 transition cursor-pointer"
                 >
                   Lên Lịch Cuộc Họp
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -535,11 +592,13 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
                       <span className="font-bold text-gray-800">{roomCode}</span>
                     </div>
 
-                    {/* Password if any */}
+                    {/* Password if any (Không hiển thị plain-text mật khẩu cho STUDENT) */}
                     {room.roomPassword && (
                       <div className="flex items-center gap-1 text-[10px] text-amber-700 mt-0.5">
                         <Lock className="h-3 w-3" />
-                        <span>Mật khẩu: {room.roomPassword}</span>
+                        <span>
+                          {isHost ? `Mật khẩu: ${room.roomPassword}` : 'Phòng có mật khẩu bảo vệ'}
+                        </span>
                       </div>
                     )}
 
@@ -551,18 +610,22 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
                           Bản ghi hình ({room.recordings.length}):
                         </span>
                         <div className="space-y-1">
-                          {room.recordings.map((rec, i) => (
-                            <a
-                              key={i}
-                              href={rec.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-[11px] text-violet-600 hover:underline flex items-center gap-1 truncate"
-                            >
-                              <ExternalLink className="h-3 w-3 shrink-0" />
-                              <span className="truncate">{rec.title || `Bản ghi ${i + 1}`}</span>
-                            </a>
-                          ))}
+                          {room.recordings.map((rec, i) => {
+                            const safeRecUrl = getSafeHref(rec.url);
+                            if (!safeRecUrl) return null;
+                            return (
+                              <a
+                                key={i}
+                                href={safeRecUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-[11px] text-violet-600 hover:underline flex items-center gap-1 truncate"
+                              >
+                                <ExternalLink className="h-3 w-3 shrink-0" />
+                                <span className="truncate">{rec.title || `Bản ghi ${i + 1}`}</span>
+                              </a>
+                            );
+                          })}
                         </div>
                       </div>
                     )}
@@ -817,6 +880,63 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
                   className="rounded-xl bg-violet-600 px-5 py-2 font-bold text-white hover:bg-violet-700 transition cursor-pointer"
                 >
                   {submittingSchedule ? 'Đang Lưu DB...' : 'Lên Lịch & Lưu Vào DB'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* MODAL: NHẬP MẬT KHẨU PHÒNG HỌP */}
+      {passcodePromptMeeting && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Lock className="h-4 w-4 text-violet-600" />
+                <h3 className="text-sm font-bold text-gray-900">Yêu Cầu Mật Khẩu Phòng</h3>
+              </div>
+              <button
+                onClick={() => setPasscodePromptMeeting(null)}
+                className="text-gray-400 hover:text-gray-600 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-xs text-gray-600">
+              Vui lòng nhập mật khẩu để tham gia phòng <span className="font-bold text-gray-900">{passcodePromptMeeting.title}</span>.
+            </p>
+            {passcodeError && (
+              <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-700 flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+                <span>{passcodeError}</span>
+              </div>
+            )}
+            <form onSubmit={handleConfirmPasscodeJoin} className="space-y-3 text-xs">
+              <input
+                type="password"
+                value={passcodeInput}
+                onChange={(e) => {
+                  setPasscodeInput(e.target.value);
+                  setPasscodeError(null);
+                }}
+                placeholder="Nhập mật khẩu phòng họp..."
+                className="w-full rounded-xl border border-gray-200 p-2.5 outline-none focus:border-violet-500 font-mono"
+                autoFocus
+                required
+              />
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPasscodePromptMeeting(null)}
+                  className="rounded-xl border border-gray-200 px-4 py-2 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-violet-600 px-5 py-2 font-bold text-white hover:bg-violet-700 transition cursor-pointer"
+                >
+                  Xác Nhận & Vào Phòng
                 </button>
               </div>
             </form>
