@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { academicService, type Class } from '../../../services/academic.service';
 import {
   lmsService,
@@ -399,43 +399,10 @@ export default function LmsTab({ user }: { user: any }) {
   const [assignments, setAssignments] = useState<AssignmentData[]>([]);
   const [syllabus, setSyllabus] = useState<SyllabusData | undefined>(undefined);
 
-  useEffect(() => {
-    fetchClasses();
-  }, []);
-
-  const fetchClasses = async () => {
-    try {
-      const res = await academicService.getClasses();
-      const list = res.data || [];
-      setClasses(list);
-
-      // Choose appropriate default class based on role
-      let defaultClass: Class | undefined;
-      if (isTeacher) {
-        defaultClass = list.find((c) => c.teacher?.user?.id === user?.id) || list[0];
-      } else if (isStudent) {
-        defaultClass =
-          list.find((c) =>
-            c.students?.some((st) => st.student?.user?.id === user?.id || (st.student as any)?.userId === user?.id)
-          ) || list[0];
-      } else {
-        defaultClass = list[0];
-      }
-
-      if (defaultClass) {
-        setSelectedClassId(defaultClass.id);
-        setSelectedClassName(`${defaultClass.code} - ${defaultClass.course?.name || 'Lớp Học Phần'}`);
-        loadDataForClass(defaultClass.id, defaultClass);
-      }
-    } catch (err) {
-      console.warn('Could not load classes list for LMS:', err);
-    }
-  };
-
   // Load and persist dynamic LMS data per classId
-  const loadDataForClass = async (classId: string, clsObj?: Class) => {
-    const targetClass = clsObj || classes.find((c) => c.id === classId);
-    if (!targetClass) return;
+  const loadDataForClass = useCallback(async (classId: string, clsObj?: Class) => {
+    const targetClass = clsObj;
+    if (!classId || !targetClass) return;
 
     // 1. Try reading from localStorage per classId
     const storedModules = localStorage.getItem(`lms_modules_${classId}`);
@@ -477,7 +444,7 @@ export default function LmsTab({ user }: { user: any }) {
       // Backend not yet populated
     }
 
-    // 3. Fallback to realistic course template if API is empty
+    // 3. Fallback to course-specific template if API is empty
     const initialData = getInitialLmsDataForClass(targetClass);
 
     const finalModules = apiModules.length > 0 ? apiModules : initialData.modules;
@@ -492,7 +459,40 @@ export default function LmsTab({ user }: { user: any }) {
     localStorage.setItem(`lms_modules_${classId}`, JSON.stringify(finalModules));
     localStorage.setItem(`lms_assignments_${classId}`, JSON.stringify(finalAssignments));
     localStorage.setItem(`lms_syllabus_${classId}`, JSON.stringify(finalSyllabus));
-  };
+  }, []);
+
+  const fetchClasses = useCallback(async () => {
+    try {
+      const res = await academicService.getClasses();
+      const list: Class[] = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+      setClasses(list);
+
+      // Choose appropriate default class based on role
+      let defaultClass: Class | undefined;
+      if (isTeacher) {
+        defaultClass = list.find((c) => c.teacher?.user?.id === user?.id) || list[0];
+      } else if (isStudent) {
+        defaultClass =
+          list.find((c) =>
+            c.students?.some((st: any) => st.student?.user?.id === user?.id || (st.student as any)?.userId === user?.id)
+          ) || list[0];
+      } else {
+        defaultClass = list[0];
+      }
+
+      if (defaultClass) {
+        setSelectedClassId(defaultClass.id);
+        setSelectedClassName(`${defaultClass.code} - ${defaultClass.course?.name || 'Lớp Học Phần'}`);
+        loadDataForClass(defaultClass.id, defaultClass);
+      }
+    } catch (err) {
+      console.warn('Could not load classes list for LMS:', err);
+    }
+  }, [isTeacher, isStudent, user?.id, loadDataForClass]);
+
+  useEffect(() => {
+    fetchClasses();
+  }, [fetchClasses]);
 
   const handleSelectClass = (cId: string) => {
     setSelectedClassId(cId);
@@ -902,12 +902,14 @@ export default function LmsTab({ user }: { user: any }) {
       <div>
         {activeSubTab === 'space' && (
           <LmsCourseSpace
+            key={selectedClassId}
             classId={selectedClassId}
             classNameTitle={selectedClassName}
             user={user}
             modules={modules}
             syllabus={syllabus}
             onUpdateModules={handleUpdateModules}
+            onModulesChange={handleUpdateModules}
             onUpdateSyllabus={handleUpdateSyllabus}
             onRefresh={fetchClasses}
             isAdminAuditor={isAdmin}
@@ -916,29 +918,51 @@ export default function LmsTab({ user }: { user: any }) {
 
         {activeSubTab === 'assignments' && (
           <LmsAssignments
+            key={selectedClassId}
             classId={selectedClassId}
             user={user}
             assignments={assignments}
             onUpdateAssignments={handleUpdateAssignments}
+            onAssignmentsChange={handleUpdateAssignments}
             onRefresh={fetchClasses}
             isAdminAuditor={isAdmin}
           />
         )}
 
         {activeSubTab === 'quizzes' && (
-          <LmsQuizzes classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
+          <LmsQuizzes
+            key={selectedClassId}
+            classId={selectedClassId}
+            user={user}
+            isAdminAuditor={isAdmin}
+          />
         )}
 
         {activeSubTab === 'discussions' && (
-          <LmsDiscussions classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
+          <LmsDiscussions
+            key={selectedClassId}
+            classId={selectedClassId}
+            user={user}
+            isAdminAuditor={isAdmin}
+          />
         )}
 
         {activeSubTab === 'gradebook' && (
-          <LmsGradebook classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
+          <LmsGradebook
+            key={selectedClassId}
+            classId={selectedClassId}
+            user={user}
+            isAdminAuditor={isAdmin}
+          />
         )}
 
         {activeSubTab === 'calendar' && (
-          <LmsCalendarAnnouncements classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
+          <LmsCalendarAnnouncements
+            key={selectedClassId}
+            classId={selectedClassId}
+            user={user}
+            isAdminAuditor={isAdmin}
+          />
         )}
       </div>
     </div>

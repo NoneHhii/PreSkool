@@ -26,6 +26,12 @@ export interface UserProfile {
   student?: {
     id?: string;
     studentCode?: string;
+    cohort?: string;
+    status?: string;
+    majorId?: string;
+    major?: { id: string; code: string; name: string } | null;
+    homeroomClassId?: string;
+    homeroomClass?: { id: string; code: string; name: string } | null;
     enrollmentDate?: string | null;
   } | null;
   teacher?: {
@@ -146,5 +152,5 @@ export const userService = {
   changePassword: async (data: ChangePasswordRequest): Promise<BaseResponse> => {
     const response = await api.put<BaseResponse>('/users/me/password', data);
     return response.data;
-  }
+  },
 };

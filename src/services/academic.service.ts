@@ -540,6 +540,15 @@ export const academicService = {
     const response = await api.get<{ data: Schedule[] }>('/v1/academic/schedule', { params });
     return response.data;
   },
+  getStudentMySchedule: async (params?: {
+    startDate?: string;
+    endDate?: string;
+    academicYear?: string;
+    semester?: number;
+  }) => {
+    const response = await api.get<{ data: Schedule[] }>('/v1/student/my-schedule', { params });
+    return response.data;
+  },
   createSchedule: async (data: {
     classId: string;
     date: string;
@@ -576,12 +585,65 @@ export const academicService = {
   },
 
   // Attendance
+  getAttendanceSessions: async (params?: {
+    classId?: string;
+    date?: string;
+    startDate?: string;
+    endDate?: string;
+  }) => {
+    const response = await api.get<{ data: AttendanceSession[] }>('/v1/academic/attendance/sessions', {
+      params,
+    });
+    return response.data;
+  },
+  getScheduleAttendance: async (scheduleId: string) => {
+    const response = await api.get<{ data: ScheduleAttendanceResponse }>(
+      `/v1/academic/attendance/schedule/${scheduleId}`
+    );
+    return response.data;
+  },
+  saveBatchAttendance: async (data: {
+    scheduleId: string;
+    records: Array<{
+      studentId: string;
+      status: 'PRESENT' | 'ABSENT' | 'EXCUSED' | 'LATE';
+      notes?: string;
+    }>;
+  }) => {
+    const response = await api.post<{ message: string; data: BatchAttendanceResult }>(
+      '/v1/academic/attendance/batch',
+      data
+    );
+    return response.data;
+  },
   markAttendance: async (data: { scheduleId: string; studentId: string; status: 'PRESENT' | 'ABSENT' | 'EXCUSED' | 'LATE'; notes?: string }) => {
     const response = await api.post<{ message: string; data: AttendanceRecord }>('/v1/academic/attendance', data);
     return response.data;
   },
-  getStudentAttendanceStats: async (studentId: string): Promise<AttendanceResponse> => {
-    const response = await api.get<AttendanceResponse>(`/v1/academic/attendance/student/${studentId}`);
+  getMyAttendanceStats: async () => {
+    const response = await api.get<{ data: StudentAttendanceStatsResponse }>(
+      '/v1/academic/attendance/my-stats'
+    );
+    return response.data;
+  },
+  getStudentAttendanceStats: async (studentId: string): Promise<{ data: StudentAttendanceStatsResponse }> => {
+    const response = await api.get<{ data: StudentAttendanceStatsResponse }>(
+      `/v1/academic/attendance/student/${studentId}`
+    );
+    return response.data;
+  },
+
+  // Dashboard Stats
+  getAdminDashboardStats: async () => {
+    const response = await api.get<{ data: AdminDashboardStats }>(
+      '/v1/academic/dashboard/admin-stats'
+    );
+    return response.data;
+  },
+  getTeacherDashboardStats: async () => {
+    const response = await api.get<{ data: TeacherDashboardStats }>(
+      '/v1/academic/dashboard/teacher-stats'
+    );
     return response.data;
   },
 
@@ -623,4 +685,115 @@ export interface Curriculum {
   major?: Major;
   totalCredits?: number;
   courses?: CurriculumCourseItem[];
+}
+
+export interface AttendanceSession {
+  id: string;
+  classId: string;
+  date: string;
+  shift: string;
+  room: string;
+  type?: string;
+  status?: string;
+  classInfo?: {
+    id: string;
+    code: string;
+    course?: { code?: string; name?: string };
+    enrolledCount?: number;
+  };
+  attendanceMarked?: boolean;
+  presentCount?: number;
+  absentCount?: number;
+  isEditable?: boolean;
+}
+
+export interface ScheduleAttendanceStudent {
+  studentId: string;
+  studentCode: string;
+  fullName: string;
+  email: string;
+  homeroomCode?: string;
+  status: 'PRESENT' | 'ABSENT' | 'EXCUSED' | 'LATE' | null;
+  notes?: string;
+  totalAbsencesInClass?: number;
+  absenceRate?: number;
+  isExamBanned?: boolean;
+}
+
+export interface ScheduleAttendanceResponse {
+  scheduleId: string;
+  classId: string;
+  isLocked: boolean;
+  students: ScheduleAttendanceStudent[];
+}
+
+export interface BatchAttendanceResult {
+  scheduleId: string;
+  savedCount: number;
+  summary: {
+    present: number;
+    absent: number;
+    late: number;
+    excused: number;
+  };
+}
+
+export interface StudentAttendanceStatsResponse {
+  student?: {
+    id: string;
+    studentCode: string;
+    fullName: string;
+  };
+  overall?: {
+    totalSessions: number;
+    present: number;
+    late: number;
+    excused: number;
+    absent: number;
+    attendanceRate: number;
+  };
+  byClass?: Array<{
+    classId: string;
+    classCode: string;
+    courseName: string;
+    totalSessions: number;
+    absentCount: number;
+    absenceRate: number;
+    maxAllowedAbsenceRate?: number;
+    isExamBanned?: boolean;
+  }>;
+  stats?: {
+    PRESENT: number;
+    ABSENT: number;
+    LATE: number;
+    EXCUSED: number;
+    total: number;
+  };
+  records?: any[];
+}
+
+export interface AdminDashboardStats {
+  totalStudents: number;
+  totalTeachers: number;
+  totalCourses: number;
+  totalClasses: number;
+  classesByAssignmentStatus?: {
+    UNASSIGNED?: number;
+    DRAFT?: number;
+    PENDING_DEAN?: number;
+    APPROVED?: number;
+    REJECTED?: number;
+  };
+  attendanceRateThisMonth?: number | null;
+  unpaidInvoicesCount?: number;
+}
+
+export interface TeacherDashboardStats {
+  teacherCode?: string;
+  departmentName?: string;
+  assignedClassesCount: number;
+  assignedHours: number;
+  maxTeachingHours: number;
+  todaySchedules: Schedule[];
+  pendingAttendanceSessionsCount: number;
 }

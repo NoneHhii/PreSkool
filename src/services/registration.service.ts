@@ -10,6 +10,51 @@ export interface RegistrationPeriodData {
   maxCredits: number;
 }
 
+export interface RegistrationPeriod extends RegistrationPeriodData {
+  id: string;
+  status: 'UPCOMING' | 'OPEN' | 'CLOSED' | string;
+}
+
+export interface AvailableClassScheduleSummary {
+  dayOfWeek?: number;
+  shift?: string;
+  room?: string;
+  type?: string;
+}
+
+export interface AvailableClassItem {
+  id: string;
+  code: string;
+  academicYear: string;
+  semester: number;
+  course?: {
+    id: string;
+    code: string;
+    name: string;
+    credits: number;
+  };
+  teacher?: {
+    id: string;
+    fullName?: string;
+    user?: { profile?: { fullName?: string } };
+  } | null;
+  enrolledCount: number;
+  maxCapacity: number;
+  isEnrolled: boolean;
+  scheduleSummary?: string;
+  schedules?: AvailableClassScheduleSummary[];
+  canEnroll?: boolean;
+  disabledReason?: string | null;
+}
+
+export interface AvailableClassesResponse {
+  activePeriod: RegistrationPeriod | null;
+  currentEnrolledCredits: number;
+  tuitionDebtBlocked: boolean;
+  blockReason?: string | null;
+  classes: AvailableClassItem[];
+}
+
 export interface AutoEnrollBatchData {
   homeroomClassId: string;
   classIds: string[];
@@ -18,6 +63,7 @@ export interface AutoEnrollBatchData {
 export interface ManualOverrideData {
   studentId: string;
   classId: string;
+  reason?: string;
 }
 
 export const registrationService = {
@@ -27,6 +73,21 @@ export const registrationService = {
 
   createPeriod: (data: RegistrationPeriodData) => {
     return api.post('/v1/registration/periods', data);
+  },
+
+  updatePeriodStatus: (id: string, status: 'OPEN' | 'CLOSED') => {
+    return api.patch(`/v1/registration/periods/${id}/status`, { status });
+  },
+
+  getAvailableClasses: (params?: {
+    academicYear?: string;
+    semester?: number;
+    search?: string;
+    courseId?: string;
+  }) => {
+    return api.get<{ data: AvailableClassesResponse }>('/v1/registration/available-classes', {
+      params,
+    });
   },
 
   autoEnrollBatch: (data: AutoEnrollBatchData) => {

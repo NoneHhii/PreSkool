@@ -1,7 +1,10 @@
-import axios from 'axios';
+import axios, { type InternalAxiosRequestConfig } from 'axios';
 
 const getBaseURL = () => {
-  if (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+  if (
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+  ) {
     return '/api';
   }
   if (import.meta.env.DEV) {
@@ -17,6 +20,18 @@ const api = axios.create({
     'Content-Type': 'application/json',
   },
 });
+
+const clearAuthAndRedirect = () => {
+  localStorage.removeItem('token');
+  localStorage.removeItem('refreshToken');
+  localStorage.removeItem('user');
+  if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+    window.location.assign('/');
+  }
+};
+
+// Single-flight refresh promise so concurrent 401 responses trigger one /auth/refresh call
+let refreshPromise: Promise<string> | null = null;
 
 // Request interceptor
 api.interceptors.request.use(
@@ -35,12 +50,71 @@ api.interceptors.request.use(
 // Response interceptor
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      // Handle unauthorized error (e.g., clear token and redirect to login)
-      localStorage.removeItem('token');
-      localStorage.removeItem('user');
+  async (error) => {
+    const status = error.response?.status;
+    const errorCode = error.response?.data?.errorCode;
+
+    if (status === 403 && errorCode === 'ACCOUNT_INACTIVE') {
+      clearAuthAndRedirect();
+      return Promise.reject(error);
     }
+
+    const originalRequest = error.config as
+      | (InternalAxiosRequestConfig & { _retry?: boolean })
+      | undefined;
+
+    const reqUrl = originalRequest?.url || '';
+    const isAuthEndpoint =
+      reqUrl.includes('/auth/login') ||
+      reqUrl.includes('/auth/refresh') ||
+      reqUrl.includes('/auth/logout');
+
+    if (status === 401 && originalRequest && !isAuthEndpoint && !originalRequest._retry) {
+      const refreshToken = localStorage.getItem('refreshToken');
+      if (!refreshToken) {
+        clearAuthAndRedirect();
+        return Promise.reject(error);
+      }
+
+      try {
+        if (!refreshPromise) {
+          refreshPromise = axios
+            .post(
+              `${getBaseURL()}/auth/refresh`,
+              { refreshToken },
+              { withCredentials: true }
+            )
+            .then((res) => {
+              const newAccessToken: string | undefined = res.data?.data?.accessToken;
+              const newRefreshToken: string | undefined = res.data?.data?.refreshToken;
+              if (!newAccessToken) {
+                throw new Error('Missing accessToken from refresh response');
+              }
+              localStorage.setItem('token', newAccessToken);
+              if (newRefreshToken) {
+                localStorage.setItem('refreshToken', newRefreshToken);
+              }
+              return newAccessToken;
+            })
+            .finally(() => {
+              refreshPromise = null;
+            });
+        }
+
+        const newToken = await refreshPromise;
+        originalRequest._retry = true;
+        originalRequest.headers.Authorization = `Bearer ${newToken}`;
+        return api(originalRequest);
+      } catch (refreshError) {
+        clearAuthAndRedirect();
+        return Promise.reject(refreshError);
+      }
+    }
+
+    if (status === 401 && !isAuthEndpoint) {
+      clearAuthAndRedirect();
+    }
+
     return Promise.reject(error);
   }
 );

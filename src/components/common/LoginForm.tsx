@@ -4,6 +4,7 @@ import { InputField } from './InputField';
 // import { SocialLogin } from './SocialLogin';
 import { authService } from '../../services/auth.service';
 import { connectSocket } from '../../services/socket';
+import { getApiErrorMessage } from '../../utils/apiError';
 
 export const LoginForm: React.FC = () => {
   const navigate = useNavigate();
@@ -23,18 +24,20 @@ export const LoginForm: React.FC = () => {
 
       if (response.data?.accessToken) {
         localStorage.setItem('token', response.data.accessToken);
+        if (response.data.refreshToken) {
+          localStorage.setItem('refreshToken', response.data.refreshToken);
+        }
         connectSocket(response.data.accessToken);
         if (response.data.user) {
           localStorage.setItem('user', JSON.stringify(response.data.user));
-          alert(`Login successful! Welcome ${response.data.user.role || 'User'}.`);
-        } else {
-          alert('Login successful!');
         }
         navigate('/dashboard', { replace: true });
       }
     } catch (err: any) {
       console.error('Login error:', err);
-      setError(err.response?.data?.message || 'Login failed. Please check your credentials.');
+      setError(
+        getApiErrorMessage(err, 'Đăng nhập thất bại. Vui lòng kiểm tra lại tài khoản và mật khẩu.')
+      );
     } finally {
       setLoading(false);
     }
@@ -44,18 +47,6 @@ export const LoginForm: React.FC = () => {
     <div className="w-full max-w-md rounded-xl bg-white p-8 shadow-[0_4px_25px_rgba(0,0,0,0.05)] border border-gray-50">
       <h2 className="text-xl font-bold text-gray-900">Welcome</h2>
       <p className="mt-1 text-xs text-gray-500 my-5">Please enter your details to sign in</p>
-
-      {/* Social Buttons */}
-      {/* <div className="mt-5">
-        <SocialLogin />
-      </div> */}
-
-      {/* Divider */}
-      {/* <div className="my-5 flex items-center">
-        <div className="grow border-t border-gray-200"></div>
-        <span className="mx-3 text-[11px] font-medium tracking-wider text-gray-400 uppercase">OR</span>
-        <div className="grow border-t border-gray-200"></div>
-      </div> */}
 
       {/* Form */}
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -148,14 +139,6 @@ export const LoginForm: React.FC = () => {
           </div>
         </div>
       </form>
-
-      {/* Footer link */}
-      {/* <p className="mt-5 text-center text-xs text-gray-500">
-        Don't have an account?{' '}
-        <a href="#" className="font-semibold text-blue-600 hover:underline">
-          Create Account
-        </a>
-      </p> */}
     </div>
   );
 };

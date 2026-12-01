@@ -10,7 +10,18 @@ export interface LoginResponse {
       id: string;
       email: string;
       role: string;
+      student?: any;
+      teacher?: any;
+      [key: string]: any;
     };
+  };
+}
+
+export interface RefreshResponse {
+  message: string;
+  data?: {
+    accessToken: string;
+    refreshToken: string;
   };
 }
 
@@ -22,14 +33,27 @@ export const authService = {
     });
     return response.data;
   },
-  
-  logout: () => {
-    disconnectSocket();
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
+
+  refresh: async (refreshToken: string): Promise<RefreshResponse> => {
+    const response = await api.post<RefreshResponse>('/auth/refresh', { refreshToken });
+    return response.data;
   },
-  
+
+  logout: async () => {
+    const refreshToken = localStorage.getItem('refreshToken');
+    try {
+      await api.post('/auth/logout', refreshToken ? { refreshToken } : {});
+    } catch {
+      // Ignore network/401 errors during logout cleanup
+    } finally {
+      disconnectSocket();
+      localStorage.removeItem('token');
+      localStorage.removeItem('refreshToken');
+      localStorage.removeItem('user');
+    }
+  },
+
   isAuthenticated: () => {
     return !!localStorage.getItem('token');
-  }
+  },
 };

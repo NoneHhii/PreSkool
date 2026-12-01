@@ -179,13 +179,29 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
 
   useEffect(() => {
     fetchData();
-  }, [weekStart, includeTentative]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [weekStart, includeTentative, isStudent]);
 
   const fetchData = async () => {
     try {
       setLoading(true);
+
+      if (isStudent) {
+        const scheduleRes = await academicService.getStudentMySchedule();
+        const studentSchedules: Schedule[] = (scheduleRes?.data || []).map((s) => ({
+          ...s,
+          classInfo: s.classInfo || s.class,
+          class: s.class || s.classInfo,
+          status: s.status || 'ACTIVE',
+          type: s.type || 'OFFLINE',
+        }));
+        setClasses([]);
+        setRawSchedules(studentSchedules);
+        return;
+      }
+
       const [scheduleRes, classesRes] = await Promise.all([
-        academicService.getSchedule({ includeTentative }).catch(() => ({ data: [] })),
+        academicService.getSchedule({ includeTentative }),
         academicService.getClasses().catch(() => ({ data: [] })),
       ]);
 
@@ -357,13 +373,7 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
     }
 
     if (isStudent) {
-      const enrolledClassIds: string[] = JSON.parse(
-        localStorage.getItem(`student_enrolled_classes_${user?.id}`) || '[]'
-      );
-      if (enrolledClassIds.length > 0) {
-        return rawSchedules.filter((s) => enrolledClassIds.includes(s.classId));
-      }
-      return [];
+      return rawSchedules;
     }
 
     if (isAdmin && adminClassFilter !== 'ALL') {
