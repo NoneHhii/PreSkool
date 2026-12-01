@@ -43,6 +43,7 @@ class SocketService {
   private currentUserId: string = '';
   private broadcastChannel: BroadcastChannel | null = null;
   private processedEventIds = new Set<string>();
+  private boundSocket: Socket | null = null;
 
   public mode: 'SOCKET_IO' | 'BROADCAST_MESH' | 'DISCONNECTED' = 'DISCONNECTED';
 
@@ -62,18 +63,81 @@ class SocketService {
     return getSocket();
   }
 
+  /**
+   * Tự đồng bộ currentUserId từ bộ nhớ hoặc fallback đọc từ localStorage('user')
+   */
+  public getResolvedUserId(): string {
+    if (this.currentUserId) return this.currentUserId;
+    try {
+      const rawUser = localStorage.getItem('user');
+      if (rawUser) {
+        const parsed = JSON.parse(rawUser);
+        const uid = String(parsed?.id || parsed?.userId || '').trim();
+        if (uid) {
+          this.currentUserId = uid;
+          return uid;
+        }
+      }
+    } catch {
+      // ignore parse errors
+    }
+    return '';
+  }
+
   public setCurrentUserId(id: string) {
-    this.currentUserId = id;
+    this.currentUserId = id ? String(id) : '';
   }
 
   public setCurrentUser(user: any) {
     if (user?.id) {
-      this.currentUserId = user.id;
+      this.currentUserId = String(user.id);
     }
   }
 
+  private handleCoreConnect = () => {
+    const s = getSocket();
+    this.isConnected = true;
+    this.mode = 'SOCKET_IO';
+    this.triggerLocal('connect', { connected: true, id: s?.id });
+  };
+
+  private handleCoreDisconnect = (reason: any) => {
+    this.isConnected = false;
+    this.mode = 'DISCONNECTED';
+    this.triggerLocal('disconnect', { reason });
+  };
+
+  private handleCoreConnectError = (err: any) => {
+    this.isConnected = false;
+    this.triggerLocal('connect_error', err);
+  };
+
+  private attachCoreListeners(s: Socket) {
+    // Gỡ listener cũ trước khi gắn lại để tuyệt đối không cộng dồn khi retry
+    s.off('connect', this.handleCoreConnect);
+    s.off('disconnect', this.handleCoreDisconnect);
+    s.off('connect_error', this.handleCoreConnectError);
+
+    s.on('connect', this.handleCoreConnect);
+    s.on('disconnect', this.handleCoreDisconnect);
+    s.on('connect_error', this.handleCoreConnectError);
+
+    // Gắn toàn bộ listener nghiệp vụ lên đúng singleton instance (chống trùng)
+    this.listeners.forEach((handlers, event) => {
+      if (event === 'connect' || event === 'disconnect' || event === 'connect_error') {
+        return;
+      }
+      handlers.forEach((h) => {
+        s.off(event, h);
+        s.on(event, h);
+      });
+    });
+
+    this.boundSocket = s;
+  }
+
   constructor() {
-    // Cross-tab broadcast channel for local peer signaling & real-time fallback
+    // Cross-tab broadcast channel for local peer signaling & offline fallback
     if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
       try {
         this.broadcastChannel = new BroadcastChannel('preskool_teams_realtime_mesh');
@@ -89,7 +153,6 @@ class SocketService {
               if (firstKey) this.processedEventIds.delete(firstKey);
             }
           }
-          // Process messages from other tabs if for local tab sync
           if (event && senderClientId !== this.clientId) {
             this.triggerLocal(event, data);
           }
@@ -101,36 +164,31 @@ class SocketService {
   }
 
   public connect(token?: string) {
-    this.token = token || localStorage.getItem('token') || '';
+    this.token =
+      token ||
+      localStorage.getItem('accessToken') ||
+      localStorage.getItem('token') ||
+      '';
     const s = connectSocket(this.token);
 
     if (s) {
       this.isConnected = s.connected;
-
-      // Re-register listeners on socket instance
-      this.listeners.forEach((handlers, event) => {
-        handlers.forEach((h) => {
-          s.off(event, h);
-          s.on(event, h);
-        });
-      });
-
-      s.on('connect', () => {
-        this.isConnected = true;
-        this.triggerLocal('connect', { connected: true, id: s.id });
-      });
-
-      s.on('disconnect', (reason) => {
-        this.isConnected = false;
-        this.mode = 'DISCONNECTED';
-        this.triggerLocal('disconnect', { reason });
-      });
+      this.mode = s.connected ? 'SOCKET_IO' : 'DISCONNECTED';
+      this.attachCoreListeners(s);
     }
   }
 
   public disconnect() {
+    const s = getSocket();
+    if (s) {
+      s.off('connect', this.handleCoreConnect);
+      s.off('disconnect', this.handleCoreDisconnect);
+      s.off('connect_error', this.handleCoreConnectError);
+    }
     disconnectSocket();
+    this.boundSocket = null;
     this.isConnected = false;
+    this.currentUserId = '';
     this.mode = 'DISCONNECTED';
     this.triggerLocal('disconnect', {});
   }
@@ -140,9 +198,15 @@ class SocketService {
   }
 
   public emit(event: string, payload?: any) {
+    const resolvedUserId = this.getResolvedUserId();
+
     // 1. Send through official Socket.io client if connected
     const s = getSocket();
-    if (s && s.connected) {
+    const isSocketLive = Boolean(s && s.connected);
+    if (isSocketLive && s) {
+      if (this.boundSocket !== s) {
+        this.attachCoreListeners(s);
+      }
       try {
         s.emit(event, payload);
       } catch (err) {
@@ -150,35 +214,55 @@ class SocketService {
       }
     }
 
-    // 2. Broadcast to other tabs on the same origin (for zero-latency local WebRTC mesh & testing)
+    // 2. BroadcastChannel:
+    // KHÔNG phát trùng sự kiện chat/message khi Socket.IO đang kết nối hoạt động
+    if (isSocketLive && (event === 'channel_message' || event === 'direct_message')) {
+      return;
+    }
+
     if (this.broadcastChannel) {
       try {
-        const eventId = `evt_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
+        const eventId = `evt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
         this.processedEventIds.add(eventId);
 
         let broadcastEvent = event;
         let broadcastData = payload;
 
         if (event === 'direct_message') {
+          const rawMessage = payload?.message || payload || {};
           broadcastEvent = 'new_direct_message';
-          broadcastData = { ...payload, senderId: this.currentUserId, timestamp: new Date().toISOString() };
+          broadcastData = {
+            ...rawMessage,
+            conversationId: payload?.conversationId || rawMessage?.conversationId,
+            senderId: rawMessage?.senderId || resolvedUserId,
+            createdAt: rawMessage?.createdAt || new Date().toISOString(),
+          };
         } else if (event === 'channel_message') {
+          const rawMessage = payload?.message || payload || {};
           broadcastEvent = 'new_channel_message';
-          broadcastData = { ...payload, senderId: this.currentUserId, timestamp: new Date().toISOString() };
+          broadcastData = {
+            ...rawMessage,
+            channelId: payload?.channelId || rawMessage?.channelId,
+            senderId: rawMessage?.senderId || resolvedUserId,
+            createdAt: rawMessage?.createdAt || new Date().toISOString(),
+          };
         } else if (event === 'typing' || event === 'user_typing') {
           broadcastEvent = 'user_typing';
-          broadcastData = { ...payload, userId: this.currentUserId };
+          broadcastData = {
+            ...payload,
+            userId: payload?.userId || resolvedUserId,
+          };
         } else if (event === 'join_meeting') {
           broadcastEvent = 'user_joined_meeting';
           broadcastData = {
-            userId: this.currentUserId,
+            userId: resolvedUserId,
             meetingId: typeof payload === 'string' ? payload : payload?.meetingId,
             socketId: this.clientId,
           };
         } else if (event === 'leave_meeting') {
           broadcastEvent = 'user_left_meeting';
           broadcastData = {
-            userId: this.currentUserId,
+            userId: resolvedUserId,
             meetingId: typeof payload === 'string' ? payload : payload?.meetingId,
           };
         } else if (
@@ -187,22 +271,42 @@ class SocketService {
           event === 'webrtc_ice_candidate'
         ) {
           broadcastEvent = event;
-          broadcastData = { ...payload, fromUserId: this.currentUserId };
+          broadcastData = { ...payload, fromUserId: resolvedUserId };
         } else if (event === 'raise_hand') {
           broadcastEvent = 'hand_raised';
-          broadcastData = { userId: this.currentUserId, raisedAt: new Date().toISOString() };
+          broadcastData = {
+            meetingId: payload?.meetingId,
+            userId: resolvedUserId,
+            userName: payload?.userName,
+            raisedAt: new Date().toISOString(),
+          };
         } else if (event === 'lower_hand') {
           broadcastEvent = 'hand_lowered';
-          broadcastData = { userId: this.currentUserId };
+          broadcastData = {
+            meetingId: payload?.meetingId,
+            userId: payload?.userId || resolvedUserId,
+          };
         } else if (event === 'mute_all_forced') {
           broadcastEvent = 'force_muted_by_host';
-          broadcastData = { byHostId: this.currentUserId };
+          broadcastData = {
+            meetingId: payload?.meetingId,
+            byHostId: payload?.byHostId || resolvedUserId,
+          };
         } else if (event === 'live_poll_started') {
           broadcastEvent = 'new_live_poll';
-          broadcastData = payload?.pollData ?? payload;
+          const pollObj = payload?.poll ?? payload?.pollData ?? payload;
+          broadcastData =
+            pollObj && typeof pollObj === 'object'
+              ? { ...pollObj, meetingId: payload?.meetingId || pollObj.meetingId }
+              : pollObj;
         } else if (event === 'whiteboard_draw') {
           broadcastEvent = 'whiteboard_stroke';
-          broadcastData = { userId: this.currentUserId, strokeData: payload?.strokeData ?? payload };
+          const strokeObj = payload?.stroke ?? payload?.strokeData ?? payload;
+          broadcastData = {
+            meetingId: payload?.meetingId || strokeObj?.meetingId,
+            userId: resolvedUserId,
+            stroke: strokeObj,
+          };
         }
 
         this.broadcastChannel.postMessage({
@@ -225,7 +329,13 @@ class SocketService {
 
     const s = getSocket();
     if (s) {
-      s.on(event, callback);
+      if (this.boundSocket !== s) {
+        this.attachCoreListeners(s);
+      }
+      if (event !== 'connect' && event !== 'disconnect' && event !== 'connect_error') {
+        s.off(event, callback);
+        s.on(event, callback);
+      }
     }
   }
 
@@ -234,10 +344,15 @@ class SocketService {
     const s = getSocket();
     if (callback) {
       this.listeners.get(event)!.delete(callback);
-      if (s) s.off(event, callback);
+      if (s && event !== 'connect' && event !== 'disconnect' && event !== 'connect_error') {
+        s.off(event, callback);
+      }
     } else {
+      const existing = this.listeners.get(event);
+      if (s && existing && event !== 'connect' && event !== 'disconnect' && event !== 'connect_error') {
+        existing.forEach((h) => s.off(event, h));
+      }
       this.listeners.delete(event);
-      if (s) s.off(event);
     }
   }
 

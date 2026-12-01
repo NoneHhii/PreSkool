@@ -168,6 +168,10 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   const [prejoinPasscode, setPrejoinPasscode] = useState('');
   const [prejoinPasscodeError, setPrejoinPasscodeError] = useState<string | null>(null);
 
+  // Guard chống mở trùng 2 tab cùng 1 phòng họp trên cùng 1 tài khoản (TC-RT-02)
+  const [duplicateTabWarning, setDuplicateTabWarning] = useState(false);
+  const duplicateTabRef = useRef(false);
+
   // 1. Hardware media state
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
@@ -576,11 +580,52 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     }
   }, [isJoined, user?.id]);
 
+  // Bảo vệ khi mở 2 tab cùng 1 phòng họp bởi cùng 1 tài khoản (TC-RT-02)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('BroadcastChannel' in window)) return;
+    const channelName = `preskool_meeting_lock_${meetingKey}_${currentUserId || 'guest'}`;
+    const tabId = socketService.clientId;
+    let lockChannel: BroadcastChannel | null = null;
+
+    try {
+      lockChannel = new BroadcastChannel(channelName);
+      lockChannel.onmessage = (event) => {
+        const msg = event.data || {};
+        if (!msg.tabId || msg.tabId === tabId) return;
+
+        if (msg.type === 'PING_MEETING_TAB') {
+          if (!duplicateTabRef.current) {
+            lockChannel?.postMessage({ type: 'PONG_MEETING_TAB', tabId });
+          }
+        } else if (msg.type === 'PONG_MEETING_TAB') {
+          duplicateTabRef.current = true;
+          setDuplicateTabWarning(true);
+          setIsJoined(false);
+          cleanupMediaAndConnections();
+          showTeamsToast(
+            'warning',
+            'Bạn đang mở phòng họp này ở một tab khác. Đã chặn khởi tạo WebRTC trùng lặp để không làm gián đoạn cuộc gọi.'
+          );
+        }
+      };
+
+      lockChannel.postMessage({ type: 'PING_MEETING_TAB', tabId });
+    } catch {
+      // ignore BroadcastChannel errors
+    }
+
+    return () => {
+      try {
+        lockChannel?.close();
+      } catch {}
+    };
+  }, [meetingKey, currentUserId]);
+
   // ============================================================
   // 2. WEBRTC P2P SIGNALING MATCHING teams.socket.ts
   // ============================================================
   useEffect(() => {
-    if (!isJoined) return;
+    if (!isJoined || duplicateTabWarning) return;
 
     const rtcConfig: RTCConfiguration = {
       iceServers: [
@@ -645,7 +690,8 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     socketService.emit('join_meeting', meetingKey);
 
     // 2. When another user joins: initiate WebRTC Offer
-    const handleUserJoined = async (data: { userId: string }) => {
+    const handleUserJoined = async (data: { userId: string; meetingId?: string }) => {
+      if (data?.meetingId && data.meetingId !== meetingKey) return;
       const remoteUserId = data?.userId;
       if (!remoteUserId || remoteUserId === user?.id) return;
 
@@ -776,7 +822,8 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     };
 
     // 6. When a user leaves
-    const handleUserLeft = (data: { userId: string }) => {
+    const handleUserLeft = (data: { userId: string; meetingId?: string }) => {
+      if (data?.meetingId && data.meetingId !== meetingKey) return;
       const leftUserId = data?.userId;
       if (!leftUserId) return;
 
@@ -810,7 +857,8 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     };
 
     // 7. Interactive Hand Raising
-    const handleHandRaised = (data: { userId: string; userName: string }) => {
+    const handleHandRaised = (data: { userId: string; userName: string; meetingId?: string }) => {
+      if (data?.meetingId && data.meetingId !== meetingKey) return;
       setHandsQueue((prev) => {
         if (prev.some((h) => h.userId === data.userId)) return prev;
         return [
@@ -824,7 +872,8 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       });
     };
 
-    const handleHandLowered = (data: { userId: string }) => {
+    const handleHandLowered = (data: { userId: string; meetingId?: string }) => {
+      if (data?.meetingId && data.meetingId !== meetingKey) return;
       setHandsQueue((prev) => prev.filter((h) => h.userId !== data.userId));
       if (data.userId === user?.id) {
         setHasRaisedHand(false);
@@ -847,6 +896,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
 
     // 8. Forced Mute
     const handleForceMuted = (payload?: any) => {
+      if (payload?.meetingId && payload.meetingId !== meetingKey) return;
       const senderId = payload?.byHostId || payload?.senderId;
       if (senderId && !isAuthorizedControlSender(senderId)) {
         return;
@@ -861,16 +911,27 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       }
     };
 
-    // 9. Live Poll
-    const handleNewPoll = (poll: LivePoll) => {
-      setActivePoll(poll);
+    // 9. Live Poll (chuẩn hóa payload & chống crash options.map)
+    const handleNewPoll = (rawPoll: any) => {
+      const poll = rawPoll?.poll ?? rawPoll?.pollData ?? rawPoll;
+      const incomingMeetingId = rawPoll?.meetingId || poll?.meetingId;
+      if (incomingMeetingId && incomingMeetingId !== meetingKey) return;
+      if (!poll || !Array.isArray(poll.options) || poll.options.length === 0) return;
+
+      setActivePoll(poll as LivePoll);
       setShowPollModal(true);
     };
 
-    // 10. Whiteboard & Real-time Control Packets
+    // 10. Whiteboard & Real-time Control Packets (cách ly tuyệt đối theo meetingKey)
     const handleWhiteboardStroke = (rawStroke: any) => {
       const packet = rawStroke?.strokeData?.stroke || rawStroke?.stroke || rawStroke;
       if (!packet) return;
+
+      const incomingMeetingId =
+        rawStroke?.meetingId ||
+        packet?.meetingId ||
+        rawStroke?.strokeData?.meetingId;
+      if (incomingMeetingId && incomingMeetingId !== meetingKey) return;
 
       const controlSenderId = packet.senderId || rawStroke?.userId;
 
@@ -938,7 +999,35 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       }
     };
 
+    // 11. Tự đồng bộ lại phòng họp khi Socket.IO kết nối lại sau rớt mạng
+    const handleSocketReconnect = async () => {
+      if (duplicateTabRef.current) return;
+      socketService.emit('join_meeting', meetingKey);
+      if (realMeetingUuid) {
+        try {
+          const res = await teamsService.getMeetingDetail(realMeetingUuid);
+          const detail = res.data?.data;
+          if (detail?.status === 'ENDED') {
+            addEndedMeetings([meetingKey, meeting.id, realMeetingUuid], currentUserId);
+            showTeamsToast('warning', 'Chủ phòng đã kết thúc buổi họp.');
+            handleLeaveRoom();
+            return;
+          }
+          if (detail) {
+            if (detail.hostId) setResolvedHostId(String(detail.hostId));
+            setIsMuteForced(Boolean(detail.isMuteForced));
+            if (detail.whiteboardData?.isChatLocked !== undefined) {
+              setIsMeetingChatLocked(Boolean(detail.whiteboardData.isChatLocked));
+            }
+          }
+        } catch {
+          // ignore reconnect sync errors
+        }
+      }
+    };
+
     // Register all socket listeners
+    socketService.on('connect', handleSocketReconnect);
     socketService.on('user_joined_meeting', handleUserJoined);
     socketService.on('webrtc_offer', handleWebRTCOffer);
     socketService.on('webrtc_answer', handleWebRTCAnswer);
@@ -951,8 +1040,11 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     socketService.on('whiteboard_stroke', handleWhiteboardStroke);
 
     return () => {
-      socketService.emit('leave_meeting', meetingKey);
+      if (!duplicateTabRef.current) {
+        socketService.emit('leave_meeting', meetingKey);
+      }
 
+      socketService.off('connect', handleSocketReconnect);
       socketService.off('user_joined_meeting', handleUserJoined);
       socketService.off('webrtc_offer', handleWebRTCOffer);
       socketService.off('webrtc_answer', handleWebRTCAnswer);
@@ -968,7 +1060,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       peerConnectionsRef.current.clear();
       pendingCandidatesRef.current.clear();
     };
-  }, [isJoined, meetingKey, user?.id, isHost]);
+  }, [isJoined, duplicateTabWarning, meetingKey, user?.id, isHost]);
 
   // Load ERP Schedules for Teacher Roll Call
   useEffect(() => {
@@ -1235,7 +1327,9 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
 
   // Leave Room
   const handleLeaveRoom = () => {
-    socketService.emit('leave_meeting', meetingKey);
+    if (!duplicateTabRef.current) {
+      socketService.emit('leave_meeting', meetingKey);
+    }
     cleanupMediaAndConnections();
     onLeave();
   };
@@ -1409,7 +1503,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
 
   // Join meeting from Pre-join screen with ended status & passcode check
   const handleJoinMeetingPrejoin = async () => {
-    if (joiningMeeting) return;
+    if (joiningMeeting || duplicateTabWarning) return;
 
     const expectedPass = requiredPasscode.trim();
     if (expectedPass && !isHost && prejoinPasscode.trim() !== expectedPass) {
@@ -1543,13 +1637,31 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
 
             <button
               onClick={handleJoinMeetingPrejoin}
-              disabled={joiningMeeting}
-              className="rounded-2xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 px-7 py-3 text-sm font-bold text-white shadow-lg transition cursor-pointer flex items-center gap-2"
+              disabled={joiningMeeting || duplicateTabWarning}
+              className="rounded-2xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed px-7 py-3 text-sm font-bold text-white shadow-lg transition cursor-pointer flex items-center gap-2"
             >
               <CheckCircle className="h-5 w-5" />
-              <span>{joiningMeeting ? 'Đang kiểm tra phòng...' : 'Tham Gia Cuộc Họp Ngay'}</span>
+              <span>
+                {duplicateTabWarning
+                  ? 'Đang Mở Ở Tab Khác'
+                  : joiningMeeting
+                  ? 'Đang kiểm tra phòng...'
+                  : 'Tham Gia Cuộc Họp Ngay'}
+              </span>
             </button>
           </div>
+
+          {duplicateTabWarning && (
+            <div className="rounded-2xl bg-amber-500/15 border border-amber-500/40 p-4 text-left flex items-start gap-2.5 text-xs text-amber-200">
+              <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold text-amber-300">Phát hiện trùng phiên phòng họp</p>
+                <p className="mt-0.5 text-amber-200/90">
+                  Tài khoản của bạn đã tham gia phòng họp này ở một tab trình duyệt khác. Vui lòng quay lại tab đang mở để tránh xung đột WebRTC và ngắt âm thanh/video.
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Passcode input on prejoin if meeting requires passcode and user is not host */}
           {requiredPasscode && !isHost && (

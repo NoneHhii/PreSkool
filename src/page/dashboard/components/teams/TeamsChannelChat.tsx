@@ -570,37 +570,48 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
   useEffect(() => {
     if (!channel?.id) return;
 
+    let cancelled = false;
+    let wasDisconnected = !socketService.connected;
+
     setReplyingTo(null);
     setPendingAttachments([]);
     setShowLinkAttachInput(false);
+    setTypingUsers({});
 
     // Join Socket.IO channel room
     socketService.emit('join_channel', channel.id);
 
-    // 1. Fetch Channel Messages
-    setLoadingMessages(true);
-    teamsService
-      .getChannelMessages(channel.id)
-      .then((res: any) => {
-        if (Array.isArray(res.data?.data)) {
-          setMessages(res.data.data.map((m: any) => normalizeChatMessage(m, currentUserId)));
-        } else {
+    const fetchMessages = () => {
+      setLoadingMessages(true);
+      teamsService
+        .getChannelMessages(channel.id)
+        .then((res: any) => {
+          if (cancelled) return;
+          if (Array.isArray(res.data?.data)) {
+            setMessages(res.data.data.map((m: any) => normalizeChatMessage(m, currentUserId)));
+          } else {
+            setMessages([]);
+          }
+        })
+        .catch((err: any) => {
+          if (cancelled) return;
+          console.error('Lỗi khi tải tin nhắn kênh:', err);
           setMessages([]);
-        }
-      })
-      .catch((err: any) => {
-        console.error('Lỗi khi tải tin nhắn kênh:', err);
-        setMessages([]);
-      })
-      .finally(() => {
-        setLoadingMessages(false);
-      });
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingMessages(false);
+        });
+    };
+
+    // 1. Fetch Channel Messages
+    fetchMessages();
 
     // 2. Fetch Channel Files
     setLoadingFiles(true);
     teamsService
       .getChannelFiles(channel.id)
       .then((res: any) => {
+        if (cancelled) return;
         if (Array.isArray(res.data?.data)) {
           setFiles(res.data.data);
         } else {
@@ -608,11 +619,12 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
         }
       })
       .catch((err: any) => {
+        if (cancelled) return;
         console.error('Lỗi khi tải tài liệu kênh:', err);
         setFiles([]);
       })
       .finally(() => {
-        setLoadingFiles(false);
+        if (!cancelled) setLoadingFiles(false);
       });
 
     // 3. Fetch Channel Kanban Tasks
@@ -620,6 +632,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     teamsService
       .getChannelTasks(channel.id)
       .then((res: any) => {
+        if (cancelled) return;
         const raw = res.data?.data;
         if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
           const flattened = Object.values(raw).flat() as ChannelTask[];
@@ -631,25 +644,44 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
         }
       })
       .catch((err: any) => {
+        if (cancelled) return;
         console.error('Lỗi khi tải công việc kênh:', err);
         setTasks([]);
       })
       .finally(() => {
-        setLoadingTasks(false);
+        if (!cancelled) setLoadingTasks(false);
       });
 
-    // Listen for new messages via Socket.IO
+    // Listen for new messages via Socket.IO / BroadcastChannel
     const handleNewMessage = (rawMsg: any) => {
-      if (!rawMsg) return;
-      const msg = normalizeChatMessage(rawMsg, currentUserId);
+      if (cancelled || !rawMsg) return;
+      const unwrapped =
+        rawMsg?.message && typeof rawMsg.message === 'object'
+          ? { ...rawMsg.message, channelId: rawMsg.channelId || rawMsg.message.channelId }
+          : rawMsg;
+
+      const hasBody = Boolean(
+        String(unwrapped?.content || '').trim() ||
+          (Array.isArray(unwrapped?.attachments) && unwrapped.attachments.length > 0) ||
+          unwrapped?.codeSnippet?.code
+      );
+      if (!hasBody) return;
+
+      const msg = normalizeChatMessage(unwrapped, currentUserId);
       if (msg.channelId === channel.id) {
         setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
       }
     };
 
-    // Listen for typing events from Socket.IO
-    const handleUserTyping = (data: { userId: string; userName: string; isTyping: boolean }) => {
-      if (!data?.userId || data.userId === currentUserId) return;
+    // Listen for typing events (lọc chặt theo channelId & bỏ qua chính mình)
+    const handleUserTyping = (data: {
+      channelId?: string;
+      userId: string;
+      userName: string;
+      isTyping: boolean;
+    }) => {
+      if (cancelled || !data?.userId || data.userId === currentUserId) return;
+      if (data.channelId !== channel.id) return;
       setTypingUsers((prev) => {
         const next = { ...prev };
         if (data.isTyping) {
@@ -661,13 +693,31 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       });
     };
 
+    const handleSocketDisconnect = () => {
+      wasDisconnected = true;
+    };
+
+    const handleSocketReconnect = () => {
+      if (cancelled) return;
+      socketService.emit('join_channel', channel.id);
+      if (wasDisconnected) {
+        wasDisconnected = false;
+        fetchMessages();
+      }
+    };
+
     socketService.on('new_channel_message', handleNewMessage);
     socketService.on('user_typing', handleUserTyping);
+    socketService.on('disconnect', handleSocketDisconnect);
+    socketService.on('connect', handleSocketReconnect);
 
     return () => {
+      cancelled = true;
       // Giữ nguyên room subscription (không emit leave_channel) để TeamsTab nhận thông báo tin nhắn mới toàn cục
       socketService.off('new_channel_message', handleNewMessage);
       socketService.off('user_typing', handleUserTyping);
+      socketService.off('disconnect', handleSocketDisconnect);
+      socketService.off('connect', handleSocketReconnect);
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     };
   }, [channel.id, currentUserId]);

@@ -270,7 +270,9 @@ export default function TeamsTab({ user }: { user: any }) {
   }, []);
 
   const handleManualReconnect = () => {
-    socketService.connect();
+    const latestToken =
+      localStorage.getItem('accessToken') || localStorage.getItem('token') || '';
+    socketService.connect(latestToken);
   };
 
   const handlePresenceChange = async (newStatus: PresenceStatus) => {
