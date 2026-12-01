@@ -729,10 +729,29 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     }
   }, [visibleMessages.length, activeTab]);
 
+  // Chỉ trích xuất danh sách mã MEETING_CARD duy nhất để cắt N+1 API Storm khi nhận tin nhắn văn bản thường
+  const meetingCardCodesKey = useMemo(() => {
+    const codes: string[] = [];
+    messages.forEach((m) => {
+      m.attachments?.forEach((att) => {
+        if (att.type === 'MEETING_CARD' && att.url) {
+          const code = extractRoomCode(att.url);
+          if (code) codes.push(code);
+        }
+      });
+    });
+    return Array.from(new Set(codes)).sort().join(',');
+  }, [messages]);
+
+  const meetingStatusMapRef = useRef(meetingStatusMap);
+  meetingStatusMapRef.current = meetingStatusMap;
+
   // Automatically synchronize MEETING_CARD statuses from endedList & backend
   useEffect(() => {
+    if (!meetingCardCodesKey) return;
     const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     let isCancelled = false;
+    const allCodes = meetingCardCodesKey.split(',').filter(Boolean);
 
     const syncMeetingStatuses = async () => {
       const endedList: string[] = getEndedMeetings(currentUserId);
@@ -740,40 +759,46 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       const codesToFetch: string[] = [];
       const newStatusUpdates: Record<string, 'LIVE' | 'ENDED' | 'SCHEDULED'> = {};
 
-      messages.forEach((m) => {
-        m.attachments?.forEach((att) => {
-          if (att.type === 'MEETING_CARD' && att.url) {
-            const code = extractRoomCode(att.url);
-            if (!code) return;
-            if (endedList.includes(code)) {
-              newStatusUpdates[code] = 'ENDED';
-            } else if (UUID_REGEX.test(code)) {
-              codesToFetch.push(code);
-            }
-          }
-        });
+      allCodes.forEach((code) => {
+        if (endedList.includes(code)) {
+          newStatusUpdates[code] = 'ENDED';
+        } else if (UUID_REGEX.test(code) && meetingStatusMapRef.current[code] !== 'ENDED') {
+          codesToFetch.push(code);
+        }
       });
 
       if (Object.keys(newStatusUpdates).length > 0) {
         setMeetingStatusMap((prev) => ({ ...prev, ...newStatusUpdates }));
       }
 
-      const uniqueCodes = Array.from(new Set(codesToFetch)).filter(
-        (code) => newStatusUpdates[code] !== 'ENDED' && meetingStatusMap[code] !== 'ENDED'
+      if (codesToFetch.length === 0) return;
+
+      const settled = await Promise.allSettled(
+        codesToFetch.map((code) =>
+          teamsService.getMeetingDetail(code).then((res) => ({ code, detail: res.data?.data }))
+        )
       );
 
-      for (const code of uniqueCodes) {
-        if (isCancelled) break;
-        try {
-          const detailRes = await teamsService.getMeetingDetail(code);
-          if (isCancelled) break;
-          const detail = detailRes.data?.data;
-          const status = detail?.status || (detail?.isLive ? 'LIVE' : 'SCHEDULED');
-          setMeetingStatusMap((prev) => ({ ...prev, [code]: status }));
+      if (isCancelled) return;
+      const fetchedUpdates: Record<string, 'LIVE' | 'ENDED' | 'SCHEDULED'> = {};
+      const newlyEnded: string[] = [];
+
+      settled.forEach((item) => {
+        if (item.status === 'fulfilled' && item.value.detail) {
+          const { code, detail } = item.value;
+          const status = detail.status || (detail.isLive ? 'LIVE' : 'SCHEDULED');
+          fetchedUpdates[code] = status;
           if (status === 'ENDED') {
-            addEndedMeetings([code], currentUserId);
+            newlyEnded.push(code);
           }
-        } catch {}
+        }
+      });
+
+      if (Object.keys(fetchedUpdates).length > 0) {
+        setMeetingStatusMap((prev) => ({ ...prev, ...fetchedUpdates }));
+      }
+      if (newlyEnded.length > 0) {
+        addEndedMeetings(newlyEnded, currentUserId);
       }
     };
 
@@ -791,7 +816,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       window.removeEventListener('storage', handleStorageOrFocus);
       window.removeEventListener('focus', handleStorageOrFocus);
     };
-  }, [messages]);
+  }, [meetingCardCodesKey, channel.id, currentUserId]);
 
   // ============================================================
   // 4. CHAT ACTIONS

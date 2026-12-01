@@ -38,6 +38,11 @@ interface TeamsMeetingsHubProps {
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const getUserDisplayName = (u: any): string => {
+  const name = u?.profile?.fullName || u?.fullName || u?.name || u?.email || 'Thành viên';
+  return String(name).trim() || 'Thành viên';
+};
+
 interface VirtualClassroomItem {
   id: string;
   classId: string;
@@ -95,59 +100,82 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
   const [submittingSchedule, setSubmittingSchedule] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
 
-  // Load virtual classrooms for all classes
+  // Load virtual classrooms for all classes (song song + khử trùng lặp getMeetingDetail)
   const loadClassrooms = async () => {
     setLoading(true);
-    const results: VirtualClassroomItem[] = [];
-
-    const targetClasses = filterClassId === 'ALL'
-      ? classes
-      : classes.filter((c) => c.id === filterClassId);
+    const targetClasses =
+      filterClassId === 'ALL'
+        ? classes
+        : classes.filter((c) => c.id === filterClassId);
 
     const endedList: string[] = getEndedMeetings(user?.id);
 
-    for (const cls of targetClasses) {
-      try {
+    // 1. Tải song song danh sách phòng học ảo theo từng lớp
+    const classRoomResults = await Promise.allSettled(
+      targetClasses.map(async (cls) => {
         const res = await teamsService.getVirtualClassrooms(cls.id);
-        if (res.data?.data && Array.isArray(res.data.data)) {
-          const list: VirtualClassroomItem[] = await Promise.all(
-            res.data.data.map(async (item: any) => {
-              const code = extractRoomCode(item.meetingUrl);
-              let teamMeetingId: string | undefined = UUID_REGEX.test(code) ? code : undefined;
-              let meetingStatus: 'SCHEDULED' | 'LIVE' | 'ENDED' | undefined = undefined;
+        const list = Array.isArray(res.data?.data) ? res.data.data : [];
+        return { cls, list };
+      })
+    );
 
-              if (endedList.includes(code) || endedList.includes(item.id)) {
-                meetingStatus = 'ENDED';
-              } else if (UUID_REGEX.test(code)) {
-                try {
-                  const mRes = await teamsService.getMeetingDetail(code);
-                  const detail = mRes.data?.data;
-                  if (detail) {
-                    teamMeetingId = detail.id;
-                    meetingStatus = detail.status;
-                  }
-                } catch {
-                  // Ignore
-                }
-              }
+    const rawItems: { cls: Class; item: any; code: string }[] = [];
+    const uniqueUuidCodes = new Set<string>();
 
-              return {
-                ...item,
-                teamMeetingId,
-                meetingStatus,
-                classInfo: {
-                  code: cls.code,
-                  courseName: cls.course?.name || 'Môn học',
-                },
-              };
-            })
-          );
-          results.push(...list);
+    classRoomResults.forEach((entry) => {
+      if (entry.status !== 'fulfilled') return;
+      const { cls, list } = entry.value;
+      list.forEach((item: any) => {
+        const code = extractRoomCode(item.meetingUrl);
+        rawItems.push({ cls, item, code });
+        if (
+          UUID_REGEX.test(code) &&
+          !endedList.includes(code) &&
+          !endedList.includes(item.id)
+        ) {
+          uniqueUuidCodes.add(code);
         }
-      } catch {
-        // Class may not have virtual rooms yet
-      }
+      });
+    });
+
+    // 2. Gọi getMeetingDetail đúng 1 lần cho mỗi UUID duy nhất (tránh N+1 trùng lặp)
+    const detailMap = new Map<string, any>();
+    if (uniqueUuidCodes.size > 0) {
+      const detailSettled = await Promise.allSettled(
+        Array.from(uniqueUuidCodes).map(async (code) => {
+          const mRes = await teamsService.getMeetingDetail(code);
+          return { code, detail: mRes.data?.data };
+        })
+      );
+      detailSettled.forEach((entry) => {
+        if (entry.status === 'fulfilled' && entry.value.detail) {
+          detailMap.set(entry.value.code, entry.value.detail);
+        }
+      });
     }
+
+    const results: VirtualClassroomItem[] = rawItems.map(({ cls, item, code }) => {
+      let teamMeetingId: string | undefined = UUID_REGEX.test(code) ? code : undefined;
+      let meetingStatus: 'SCHEDULED' | 'LIVE' | 'ENDED' | undefined = undefined;
+
+      if (endedList.includes(code) || endedList.includes(item.id)) {
+        meetingStatus = 'ENDED';
+      } else if (detailMap.has(code)) {
+        const detail = detailMap.get(code);
+        teamMeetingId = detail.id;
+        meetingStatus = detail.status;
+      }
+
+      return {
+        ...item,
+        teamMeetingId,
+        meetingStatus,
+        classInfo: {
+          code: cls.code,
+          courseName: cls.course?.name || 'Môn học',
+        },
+      };
+    });
 
     // Sort by startTime descending
     results.sort(
@@ -179,7 +207,8 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
       showTeamsToast('warning', 'Chỉ Giảng viên hoặc Quản trị viên mới có quyền tạo cuộc họp.');
       return;
     }
-    const title = instantTitle.trim() || `Họp Trực Tuyến - ${user?.fullName || 'PreSkool'}`;
+    const displayName = getUserDisplayName(user);
+    const title = instantTitle.trim() || `Họp Trực Tuyến - ${displayName}`;
     const now = new Date();
     const end = new Date(now.getTime() + 2 * 3600000);
 
@@ -229,7 +258,7 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
         status: 'LIVE',
         isLive: true,
         hostId: user?.id,
-        hostName: user?.fullName || 'Chủ tọa',
+        hostName: displayName,
         passcode: instantPassword.trim() || undefined,
       });
     } catch (err: any) {
