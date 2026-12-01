@@ -1,4 +1,4 @@
-import api from './api';
+import api, { clearAppStorage } from './api';
 import { disconnectSocket } from './socket';
 
 export interface LoginResponse {
@@ -22,14 +22,17 @@ export const authService = {
     });
     return response.data;
   },
-  
+
   logout: () => {
     disconnectSocket();
     localStorage.removeItem('token');
+    localStorage.removeItem('accessToken');
+    localStorage.removeItem('refreshToken');
     localStorage.removeItem('user');
+    clearAppStorage();
   },
-  
+
   isAuthenticated: () => {
     return !!localStorage.getItem('token');
-  }
+  },
 };

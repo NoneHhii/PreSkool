@@ -5,7 +5,8 @@ import LoginPage from './page/auth/login.tsx';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import Dashboard from './page/dashboard/Dashboard.tsx';
 import Profile from './page/profile/Profile.tsx';
-import { connectSocket } from './services/socket';
+import { connectSocket, disconnectSocket } from './services/socket';
+import { clearAppStorage } from './services/api';
 
 // Helper to verify user authentication status safely
 const isAuthenticated = (): boolean => {
@@ -42,6 +43,40 @@ function App() {
     if (token) {
       connectSocket(token);
     }
+
+    const handleStorageSync = (e: StorageEvent) => {
+      if (e.key !== 'token' && e.key !== 'accessToken' && e.key !== 'user') return;
+
+      if (e.newValue === null) {
+        disconnectSocket();
+        clearAppStorage();
+        if (window.location.pathname !== '/') {
+          window.location.replace('/');
+        }
+        return;
+      }
+
+      if (e.newValue !== e.oldValue) {
+        if (e.key === 'user') {
+          try {
+            const oldUser = e.oldValue ? JSON.parse(e.oldValue) : null;
+            const newUser = JSON.parse(e.newValue);
+            if (oldUser?.id && newUser?.id && oldUser.id === newUser.id && oldUser.role === newUser.role) {
+              return;
+            }
+          } catch {
+            // proceed to reload
+          }
+        }
+        disconnectSocket();
+        window.location.reload();
+      }
+    };
+
+    window.addEventListener('storage', handleStorageSync);
+    return () => {
+      window.removeEventListener('storage', handleStorageSync);
+    };
   }, []);
 
   return (
