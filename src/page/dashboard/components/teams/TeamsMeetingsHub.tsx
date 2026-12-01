@@ -19,6 +19,7 @@ import {
   RefreshCw,
   Film,
 } from 'lucide-react';
+import { showTeamsToast } from './TeamsToast';
 
 interface TeamsMeetingsHubProps {
   user: any;
@@ -27,6 +28,11 @@ interface TeamsMeetingsHubProps {
   presenceMap: Record<string, PresenceStatus>;
   onJoinMeeting: (meeting: MeetingData) => void;
 }
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const extractRoomCode = (urlOrCode: string): string => {
+  return (urlOrCode || '').trim().replace(/^https?:\/\/.*\/room\//, '').split('?')[0].trim();
+};
 
 interface VirtualClassroomItem {
   id: string;
@@ -42,6 +48,8 @@ interface VirtualClassroomItem {
     code: string;
     courseName: string;
   };
+  teamMeetingId?: string;
+  meetingStatus?: 'SCHEDULED' | 'LIVE' | 'ENDED';
 }
 
 export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
@@ -87,17 +95,44 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
       ? classes
       : classes.filter((c) => c.id === filterClassId);
 
+    const endedList: string[] = JSON.parse(localStorage.getItem('preskool_ended_meetings') || '[]');
+
     for (const cls of targetClasses) {
       try {
         const res = await teamsService.getVirtualClassrooms(cls.id);
         if (res.data?.data && Array.isArray(res.data.data)) {
-          const list = res.data.data.map((item: any) => ({
-            ...item,
-            classInfo: {
-              code: cls.code,
-              courseName: cls.course?.name || 'Môn học',
-            },
-          }));
+          const list: VirtualClassroomItem[] = await Promise.all(
+            res.data.data.map(async (item: any) => {
+              const code = extractRoomCode(item.meetingUrl);
+              let teamMeetingId: string | undefined = UUID_REGEX.test(code) ? code : undefined;
+              let meetingStatus: 'SCHEDULED' | 'LIVE' | 'ENDED' | undefined = undefined;
+
+              if (endedList.includes(code) || endedList.includes(item.id)) {
+                meetingStatus = 'ENDED';
+              } else if (UUID_REGEX.test(code)) {
+                try {
+                  const mRes = await teamsService.getMeetingDetail(code);
+                  const detail = mRes.data?.data;
+                  if (detail) {
+                    teamMeetingId = detail.id;
+                    meetingStatus = detail.status;
+                  }
+                } catch {
+                  // Ignore
+                }
+              }
+
+              return {
+                ...item,
+                teamMeetingId,
+                meetingStatus,
+                classInfo: {
+                  code: cls.code,
+                  courseName: cls.course?.name || 'Môn học',
+                },
+              };
+            })
+          );
           results.push(...list);
         }
       } catch {
@@ -132,48 +167,57 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
   const handleStartInstant = async (e: React.FormEvent) => {
     e.preventDefault();
     const title = instantTitle.trim() || `Họp Trực Tuyến - ${user?.fullName || 'PreSkool'}`;
-    const roomCode = `meet-${Math.random().toString(36).substring(2, 9)}`;
-    const meetingUrl = `https://meet.preskool.edu.vn/room/${roomCode}`;
     const now = new Date();
     const end = new Date(now.getTime() + 2 * 3600000);
 
     setSubmittingInstant(true);
-    let createdRoomId = `adhoc-${Date.now()}`;
+    try {
+      const teamMeetRes = await teamsService.scheduleMeeting({
+        title,
+        startTime: now.toISOString(),
+        endTime: end.toISOString(),
+        passcode: instantPassword.trim() || undefined,
+      });
+      const createdMeeting = teamMeetRes.data?.data;
+      const realMeetingId = createdMeeting?.id || `meet-${Math.random().toString(36).substring(2, 9)}`;
+      const meetingUrl = `https://meet.preskool.edu.vn/room/${realMeetingId}`;
 
-    // If linked to class and user is Teacher/Admin, save to PostgreSQL VirtualClassroom
-    if (instantClassId && isHost) {
-      try {
-        const res = await teamsService.createVirtualClassroom(instantClassId, {
-          classId: instantClassId,
-          title,
-          platform: 'TEAMS',
-          meetingUrl,
-          roomPassword: instantPassword.trim() || null,
-          startTime: now.toISOString(),
-          endTime: end.toISOString(),
-        });
-        if (res.data?.data?.id) {
-          createdRoomId = res.data.data.id;
+      if (instantClassId && isHost) {
+        try {
+          await teamsService.createVirtualClassroom(instantClassId, {
+            classId: instantClassId,
+            title,
+            platform: 'TEAMS',
+            meetingUrl,
+            roomPassword: instantPassword.trim() || null,
+            startTime: now.toISOString(),
+            endTime: end.toISOString(),
+          });
+          await loadClassrooms();
+        } catch (err: any) {
+          console.warn('Could not persist instant meeting to DB:', err);
         }
-        await loadClassrooms();
-      } catch (err: any) {
-        console.warn('Could not persist instant meeting to DB:', err);
       }
+
+      setSubmittingInstant(false);
+      setShowInstantModal(false);
+
+      onJoinMeeting({
+        id: realMeetingId,
+        title,
+        startTime: now.toISOString(),
+        endTime: end.toISOString(),
+        roomCode: realMeetingId,
+        status: 'LIVE',
+        isLive: true,
+        hostId: user?.id,
+        hostName: user?.fullName || 'Chủ tọa',
+        passcode: instantPassword.trim() || undefined,
+      });
+    } catch (err: any) {
+      setSubmittingInstant(false);
+      showTeamsToast('error', err.response?.data?.message || err.message || 'Lỗi khi tạo cuộc họp');
     }
-
-    setSubmittingInstant(false);
-    setShowInstantModal(false);
-
-    onJoinMeeting({
-      id: createdRoomId,
-      title,
-      startTime: now.toISOString(),
-      endTime: end.toISOString(),
-      roomCode,
-      isLive: true,
-      hostName: user?.fullName || 'Chủ tọa',
-      passcode: instantPassword.trim() || undefined,
-    });
   };
 
   // 2. Schedule Meeting Submit (Persist to DB)
@@ -192,11 +236,18 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
 
     const startIso = new Date(`${scheduleDate}T${scheduleStartTime}:00`).toISOString();
     const endIso = new Date(`${scheduleDate}T${scheduleEndTime}:00`).toISOString();
-    const roomCode = `sch-${Math.random().toString(36).substring(2, 9)}`;
-    const meetingUrl = `https://meet.preskool.edu.vn/room/${roomCode}`;
 
     setSubmittingSchedule(true);
     try {
+      const teamMeetRes = await teamsService.scheduleMeeting({
+        title: scheduleTitle.trim(),
+        startTime: startIso,
+        endTime: endIso,
+        passcode: schedulePassword.trim() || undefined,
+      });
+      const realMeetingId = teamMeetRes.data?.data?.id || `sch-${Math.random().toString(36).substring(2, 9)}`;
+      const meetingUrl = `https://meet.preskool.edu.vn/room/${realMeetingId}`;
+
       await teamsService.createVirtualClassroom(scheduleClassId, {
         classId: scheduleClassId,
         title: scheduleTitle.trim(),
@@ -219,13 +270,48 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
     }
   };
 
-  // 3. Join by Room Code
-  const handleJoinByCode = (e: React.FormEvent) => {
+  // 3. Verify and Join meeting
+  const handleVerifyAndJoin = async (targetMeeting: MeetingData) => {
+    const code = extractRoomCode(targetMeeting.roomCode || targetMeeting.id);
+    const endedList: string[] = JSON.parse(localStorage.getItem('preskool_ended_meetings') || '[]');
+    if (targetMeeting.status === 'ENDED' || endedList.includes(code) || endedList.includes(targetMeeting.id)) {
+      showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
+      return;
+    }
+    if (UUID_REGEX.test(code)) {
+      try {
+        const res = await teamsService.getMeetingDetail(code);
+        const detail = res.data?.data;
+        if (detail?.status === 'ENDED') {
+          const nextEnded = Array.from(new Set([...endedList, code]));
+          localStorage.setItem('preskool_ended_meetings', JSON.stringify(nextEnded));
+          await loadClassrooms();
+          showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
+          return;
+        }
+        onJoinMeeting({
+          ...targetMeeting,
+          id: detail?.id || code,
+          roomCode: detail?.id || code,
+          title: detail?.title || targetMeeting.title,
+          status: detail?.status || 'LIVE',
+          hostId: detail?.hostId || targetMeeting.hostId,
+        });
+        return;
+      } catch {
+        // Nếu không tìm thấy UUID trên bảng TeamMeeting, kiểm tra tiếp
+      }
+    }
+    onJoinMeeting(targetMeeting);
+  };
+
+  // 4. Join by Room Code
+  const handleJoinByCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    const code = joinCodeInput.trim().replace(/^https?:\/\/.*\/room\//, '');
+    const code = extractRoomCode(joinCodeInput);
     if (!code) return;
 
-    onJoinMeeting({
+    await handleVerifyAndJoin({
       id: `room-${code}`,
       title: `Phòng Họp: ${code}`,
       startTime: new Date().toISOString(),
@@ -238,18 +324,29 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
   };
 
   // Format Status
-  const getMeetingStatus = (startStr: string, endStr?: string | null) => {
-    const now = Date.now();
-    const start = new Date(startStr).getTime();
-    const end = endStr ? new Date(endStr).getTime() : start + 7200000;
+  const getMeetingStatus = (room: VirtualClassroomItem) => {
+    const code = extractRoomCode(room.meetingUrl);
+    const endedList: string[] = JSON.parse(localStorage.getItem('preskool_ended_meetings') || '[]');
+    if (
+      room.meetingStatus === 'ENDED' ||
+      endedList.includes(code) ||
+      endedList.includes(room.id) ||
+      (room.teamMeetingId && endedList.includes(room.teamMeetingId))
+    ) {
+      return { label: 'Đã kết thúc', color: 'bg-gray-200 text-gray-600', isEnded: true };
+    }
 
-    if (now >= start && now <= end) {
-      return { label: 'Đang diễn ra', color: 'bg-emerald-500 text-white animate-pulse' };
+    const now = Date.now();
+    const start = new Date(room.startTime).getTime();
+    const end = room.endTime ? new Date(room.endTime).getTime() : start + 7200000;
+
+    if (room.meetingStatus === 'LIVE' || (now >= start && now <= end)) {
+      return { label: 'Đang diễn ra', color: 'bg-emerald-500 text-white animate-pulse', isEnded: false };
     }
     if (now < start) {
-      return { label: 'Sắp diễn ra', color: 'bg-indigo-100 text-indigo-700' };
+      return { label: 'Sắp diễn ra', color: 'bg-indigo-100 text-indigo-700', isEnded: false };
     }
-    return { label: 'Đã kết thúc', color: 'bg-gray-100 text-gray-600' };
+    return { label: 'Đã kết thúc', color: 'bg-gray-100 text-gray-600', isEnded: true };
   };
 
   return (
@@ -389,8 +486,8 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {classrooms.map((room) => {
-              const status = getMeetingStatus(room.startTime, room.endTime);
-              const roomCode = room.meetingUrl.replace(/^https?:\/\/.*\/room\//, '') || room.id;
+              const status = getMeetingStatus(room);
+              const roomCode = extractRoomCode(room.meetingUrl) || room.id;
 
               return (
                 <div
@@ -491,24 +588,31 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
                       )}
                     </button>
 
-                    <button
-                      onClick={() =>
-                        onJoinMeeting({
-                          id: room.id,
-                          title: room.title,
-                          startTime: room.startTime,
-                          endTime: room.endTime || new Date().toISOString(),
-                          roomCode,
-                          isLive: true,
-                          hostName: 'Giảng viên',
-                          passcode: room.roomPassword || undefined,
-                        })
-                      }
-                      className="flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 px-3.5 py-1.5 text-xs font-bold text-white transition shadow-2xs cursor-pointer"
-                    >
-                      <Play className="h-3.5 w-3.5" />
-                      <span>Tham Gia</span>
-                    </button>
+                    {status.isEnded ? (
+                      <span className="inline-flex items-center gap-1 rounded-xl bg-gray-100 border border-gray-200 px-3.5 py-1.5 text-xs font-bold text-gray-400 cursor-not-allowed">
+                        Đã Kết Thúc
+                      </span>
+                    ) : (
+                      <button
+                        onClick={() =>
+                          handleVerifyAndJoin({
+                            id: room.teamMeetingId || roomCode,
+                            title: room.title,
+                            startTime: room.startTime,
+                            endTime: room.endTime || new Date().toISOString(),
+                            roomCode,
+                            status: room.meetingStatus || 'LIVE',
+                            isLive: true,
+                            hostName: 'Giảng viên',
+                            passcode: room.roomPassword || undefined,
+                          })
+                        }
+                        className="flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 px-3.5 py-1.5 text-xs font-bold text-white transition shadow-2xs cursor-pointer"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        <span>Tham Gia</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );

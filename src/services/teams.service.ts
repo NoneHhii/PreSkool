@@ -15,6 +15,17 @@ export interface TeamMember {
   presence?: PresenceStatus;
   studentCode?: string;
   teacherCode?: string;
+  joinedAt?: string;
+  user?: {
+    id: string;
+    email?: string;
+    role?: string;
+    presenceStatus?: PresenceStatus;
+    profile?: {
+      fullName?: string;
+      avatarUrl?: string;
+    };
+  };
 }
 
 export interface DirectoryUser {
@@ -31,6 +42,21 @@ export interface DirectoryUser {
   teacherProfileId?: string;
 }
 
+export interface ChannelMemberRecord {
+  id: string;
+  channelId: string;
+  userId: string;
+  joinedAt?: string;
+  user?: {
+    id: string;
+    email?: string;
+    profile?: {
+      fullName?: string;
+      avatarUrl?: string;
+    };
+  };
+}
+
 export interface TeamChannel {
   id: string;
   teamId: string;
@@ -38,8 +64,10 @@ export interface TeamChannel {
   displayName: string;
   description?: string;
   type: 'PUBLIC' | 'PRIVATE';
+  isAnnouncementOnly?: boolean;
   assignmentGroupId?: string;
   memberIds?: string[];
+  members?: ChannelMemberRecord[];
   unreadCount?: number;
   isGeneral?: boolean;
 }
@@ -49,6 +77,7 @@ export interface TeamData {
   name: string;
   description?: string;
   avatarUrl?: string;
+  ownerId?: string;
   classId?: string;
   homeroomClassId?: string;
   role?: 'OWNER' | 'MEMBER' | 'AUDITOR';
@@ -63,6 +92,7 @@ export interface ChannelCreateData {
   displayName: string;
   description?: string;
   type: 'PUBLIC' | 'PRIVATE';
+  isAnnouncementOnly?: boolean;
   assignmentGroupId?: string;
   memberIds?: string[];
 }
@@ -140,6 +170,8 @@ export interface MeetingData {
   passcode?: string;
   roomCode?: string;
   isLive?: boolean;
+  status?: 'SCHEDULED' | 'LIVE' | 'ENDED';
+  isChatLocked?: boolean;
   hostId?: string;
   hostName?: string;
   isMuteForced?: boolean;
@@ -214,8 +246,18 @@ export interface ChannelFileItem {
   url: string;
   folder?: string;
   size?: number;
+  sizeBytes?: number;
+  mimeType?: string;
   uploadedBy?: string;
   uploadedAt: string;
+  createdAt?: string;
+  uploader?: {
+    id: string;
+    email?: string;
+    profile?: {
+      fullName?: string;
+    };
+  };
 }
 
 export type TaskStatus = 'TODO' | 'IN_PROGRESS' | 'REVIEW' | 'DONE';
@@ -347,6 +389,10 @@ export const teamsService = {
     return api.post('/v1/teams/meetings', data);
   },
 
+  getMeetingDetail: (meetingId: string) => {
+    return api.get(`/v1/teams/meetings/${meetingId}`);
+  },
+
   joinMeeting: (meetingId: string) => {
     return api.post(`/v1/teams/meetings/${meetingId}/join`);
   },
@@ -391,8 +437,8 @@ export const teamsService = {
   },
 
   // 3. Recording & Auto-Attendance
-  endMeeting: (meetingId: string, data: { recordingUrl: string; targetLmsWeek: number }) => {
-    return api.post(`/v1/teams/meetings/${meetingId}/end`, data);
+  endMeeting: (meetingId: string, data?: { recordingUrl?: string; targetLmsWeek?: number }) => {
+    return api.post(`/v1/teams/meetings/${meetingId}/end`, data || {});
   },
 
   getAttendanceReport: (meetingId: string) => {
@@ -457,7 +503,10 @@ export const teamsService = {
     return api.get(`/v1/teams/channels/${channelId}/files`);
   },
 
-  registerChannelFile: (channelId: string, data: { name: string; url: string; folder?: string }) => {
+  registerChannelFile: (
+    channelId: string,
+    data: { name: string; url: string; folder?: string; sizeBytes?: number; mimeType?: string }
+  ) => {
     return api.post(`/v1/teams/channels/${channelId}/files`, data);
   },
 
