@@ -18,6 +18,7 @@ import {
   Clock,
   X,
 } from 'lucide-react';
+import { LmsSubmitButton, LmsToast, useEscapeKey, useLmsToast } from './LmsFeedback';
 
 interface LmsDiscussionsProps {
   classId: string;
@@ -28,6 +29,8 @@ interface LmsDiscussionsProps {
 export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, isAdminAuditor = false }) => {
   const isAdmin = user?.role === 'ADMIN' || isAdminAuditor;
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
+  const { toast, showToast, clearToast } = useLmsToast();
+  const [submitting, setSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'forum' | 'virtual'>('forum');
 
@@ -172,6 +175,10 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
   const [recordingRoomId, setRecordingRoomId] = useState<string | null>(null);
   const [recForm, setRecForm] = useState({ title: '', url: '', duration: '1h 30m' });
 
+  useEscapeKey(showNewThreadModal, () => setShowNewThreadModal(false));
+  useEscapeKey(showCreateRoomModal, () => setShowCreateRoomModal(false));
+  useEscapeKey(Boolean(recordingRoomId), () => setRecordingRoomId(null));
+
   const handleVoteThread = async (threadId: string) => {
     setThreads((prev) =>
       prev.map((t) => {
@@ -196,9 +203,11 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
     } catch {
       // fallback
     }
+    const target = threads.find((t) => t.id === threadId);
     setThreads((prev) =>
       prev.map((t) => (t.id === threadId ? { ...t, isPinned: !t.isPinned } : t))
     );
+    showToast(target?.isPinned ? 'Đã bỏ ghim bài thảo luận.' : 'Đã ghim bài thảo luận lên đầu.');
   };
 
   const handleAddComment = async (e: React.FormEvent) => {
@@ -226,6 +235,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
       prev.map((t) => (t.id === selectedThread.id ? { ...t, commentCount: t.commentCount + 1 } : t))
     );
     setNewCommentText('');
+    showToast('Đã gửi bình luận thành công.');
   };
 
   const handleMarkResolved = async (commentId: string) => {
@@ -244,60 +254,75 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
         prev.map((t) => (t.id === selectedThread.id ? { ...t, isResolved: true } : t))
       );
     }
+    showToast('Đã đánh dấu câu trả lời hữu ích.');
   };
 
   const handleCreateThread = async (e: React.FormEvent) => {
     e.preventDefault();
-    const newTh: ForumThread = {
-      id: `th-${Date.now()}`,
-      classId,
-      title: threadTitle,
-      content: threadContent,
-      authorName: user?.fullName || 'Sinh viên hiện tại',
-      authorRole: user?.role || 'STUDENT',
-      isPinned: false,
-      isResolved: false,
-      votes: 1,
-      commentCount: 0,
-      createdAt: new Date().toISOString(),
-    };
-
+    if (submitting) return;
+    setSubmitting(true);
     try {
-      await lmsService.createForumThread(classId, { title: threadTitle, content: threadContent });
-    } catch {
-      // fallback
-    }
+      const newTh: ForumThread = {
+        id: `th-${Date.now()}`,
+        classId,
+        title: threadTitle,
+        content: threadContent,
+        authorName: user?.fullName || 'Sinh viên hiện tại',
+        authorRole: user?.role || 'STUDENT',
+        isPinned: false,
+        isResolved: false,
+        votes: 1,
+        commentCount: 0,
+        createdAt: new Date().toISOString(),
+      };
 
-    setThreads((prev) => [newTh, ...prev]);
-    setThreadTitle('');
-    setThreadContent('');
-    setShowNewThreadModal(false);
+      try {
+        await lmsService.createForumThread(classId, { title: threadTitle, content: threadContent });
+      } catch {
+        // fallback
+      }
+
+      setThreads((prev) => [newTh, ...prev]);
+      setThreadTitle('');
+      setThreadContent('');
+      setShowNewThreadModal(false);
+      showToast('Đã đăng câu hỏi thảo luận mới.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
-    const newR: VirtualClassroomData = {
-      ...roomForm,
-      id: `room-${Date.now()}`,
-      recordings: [],
-    };
-
+    if (submitting) return;
+    setSubmitting(true);
     try {
-      await lmsService.createVirtualClassroom(classId, newR);
-    } catch {
-      // fallback
-    }
+      const newR: VirtualClassroomData = {
+        ...roomForm,
+        id: `room-${Date.now()}`,
+        recordings: [],
+      };
 
-    setRooms((prev) => [...prev, newR]);
-    setRoomForm({
-      classId,
-      title: '',
-      platform: 'JITSI',
-      meetingUrl: '',
-      startTime: '',
-      endTime: '',
-    });
-    setShowCreateRoomModal(false);
+      try {
+        await lmsService.createVirtualClassroom(classId, newR);
+      } catch {
+        // fallback
+      }
+
+      setRooms((prev) => [...prev, newR]);
+      setRoomForm({
+        classId,
+        title: '',
+        platform: 'JITSI',
+        meetingUrl: '',
+        startTime: '',
+        endTime: '',
+      });
+      setShowCreateRoomModal(false);
+      showToast('Đã tạo phòng học trực tuyến mới.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleAddRecording = async (e: React.FormEvent) => {
@@ -416,14 +441,17 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
 
                 {/* Vote button */}
                 <button
+                  disabled={isAdminAuditor}
                   onClick={(e) => {
                     e.stopPropagation();
-                    handleVoteThread(th.id);
+                    if (!isAdminAuditor) handleVoteThread(th.id);
                   }}
-                  className={`flex flex-col items-center justify-center rounded-xl p-2 min-w-10 border transition cursor-pointer ${
-                    th.hasVoted
-                      ? 'bg-blue-50 border-blue-200 text-blue-600 font-bold'
-                      : 'bg-gray-50 border-gray-100 text-gray-600 hover:bg-gray-100'
+                  className={`flex flex-col items-center justify-center rounded-xl p-2 min-w-10 border transition ${
+                    isAdminAuditor
+                      ? 'bg-gray-50 border-gray-100 text-gray-400 cursor-default'
+                      : th.hasVoted
+                      ? 'bg-blue-50 border-blue-200 text-blue-600 font-bold cursor-pointer'
+                      : 'bg-gray-50 border-gray-100 text-gray-600 hover:bg-gray-100 cursor-pointer'
                   }`}
                 >
                   <ThumbsUp className="h-3.5 w-3.5 mb-0.5" />
@@ -481,7 +509,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                         Sắp diễn ra
                       </span>
                     </div>
-                    {(isAdmin || isTeacher) && room.id && (
+                    {!isAdminAuditor && (isAdmin || isTeacher) && room.id && (
                       <button
                         onClick={() => setRecordingRoomId(room.id!)}
                         className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
@@ -625,7 +653,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                           <CheckCircle className="h-3 w-3" /> Đáp án chính xác
                         </span>
                       ) : (
-                        (isAdmin || isTeacher) && (
+                        !isAdminAuditor && (isAdmin || isTeacher) && (
                           <button
                             onClick={() => handleMarkResolved(c.id)}
                             className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
@@ -643,22 +671,28 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
             </div>
 
             {/* Add Comment Input */}
-            <form onSubmit={handleAddComment} className="flex gap-2 pt-2 border-t border-gray-100">
-              <input
-                type="text"
-                placeholder="Nhập câu trả lời hoặc thảo luận của bạn..."
-                value={newCommentText}
-                onChange={(e) => setNewCommentText(e.target.value)}
-                className="flex-1 rounded-xl border border-gray-200 px-3.5 py-2 text-xs outline-none focus:border-blue-500"
-              />
-              <button
-                type="submit"
-                className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition cursor-pointer"
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span>Gửi</span>
-              </button>
-            </form>
+            {!isAdminAuditor ? (
+              <form onSubmit={handleAddComment} className="flex gap-2 pt-2 border-t border-gray-100">
+                <input
+                  type="text"
+                  placeholder="Nhập câu trả lời hoặc thảo luận của bạn..."
+                  value={newCommentText}
+                  onChange={(e) => setNewCommentText(e.target.value)}
+                  className="flex-1 rounded-xl border border-gray-200 px-3.5 py-2 text-xs outline-none focus:border-blue-500"
+                />
+                <button
+                  type="submit"
+                  className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition cursor-pointer"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>Gửi</span>
+                </button>
+              </form>
+            ) : (
+              <div className="pt-2 border-t border-gray-100 text-center text-[11px] text-indigo-600 font-medium">
+                Chế độ Thanh tra (Chỉ đọc) — Không thể gửi bình luận hoặc chỉnh sửa thảo luận.
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -710,12 +744,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                 >
                   Hủy
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
-                >
-                  Đăng Câu Hỏi
-                </button>
+                <LmsSubmitButton loading={submitting} label="Đăng Câu Hỏi" loadingLabel="Đang đăng..." />
               </div>
             </form>
           </div>
@@ -806,12 +835,12 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                 >
                   Hủy
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
-                >
-                  Lưu & Lên Lịch
-                </button>
+                <LmsSubmitButton
+                  loading={submitting}
+                  label="Lưu & Lên Lịch"
+                  loadingLabel="Đang tạo phòng..."
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                />
               </div>
             </form>
           </div>
@@ -876,17 +905,14 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                 >
                   Hủy
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
-                >
-                  Lưu Video
-                </button>
+                <LmsSubmitButton loading={submitting} label="Lưu Video" loadingLabel="Đang lưu..." />
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <LmsToast toast={toast} onClose={clearToast} />
     </div>
   );
 };

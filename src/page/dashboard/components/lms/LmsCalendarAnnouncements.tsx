@@ -13,6 +13,7 @@ import {
   Video,
   Timer,
 } from 'lucide-react';
+import { LmsToast, LmsSubmitButton, useEscapeKey, useLmsToast } from './LmsFeedback';
 
 interface LmsCalendarAnnouncementsProps {
   classId: string;
@@ -21,7 +22,10 @@ interface LmsCalendarAnnouncementsProps {
 }
 
 export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> = ({ classId, user, isAdminAuditor = false }) => {
+  const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
+  const { toast, showToast, clearToast } = useLmsToast();
+  const [submitting, setSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'calendar' | 'announcements'>('calendar');
   const [calendarFilter, setCalendarFilter] = useState<'ALL' | 'PENDING' | 'COMPLETED'>('ALL');
@@ -90,27 +94,52 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
     },
   ]);
 
+  const formatSafeDate = (raw?: string | null) => {
+    if (!raw) return 'Chưa rõ thời gian';
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? String(raw) : d.toLocaleString('vi-VN');
+  };
+
   useEffect(() => {
     const fetchCalendarAndAnnouncements = async () => {
       try {
         const [calRes, annRes] = await Promise.all([
-          lmsService.getMyCalendar().catch(() => null),
+          user?.role === 'STUDENT' ? lmsService.getMyCalendar().catch(() => null) : Promise.resolve(null),
           lmsService.getAnnouncements(classId).catch(() => null),
         ]);
         const calData = calRes?.data?.data || calRes?.data;
         if (Array.isArray(calData) && calData.length > 0) {
-          setCalendarItems(calData);
+          setCalendarItems(
+            calData.map((item: any, idx: number) => ({
+              ...item,
+              id: item.id || `cal-api-${idx}`,
+              title: String(item.title || item.name || item.courseName || 'Lịch học / Nhắc hạn').replace(
+                /\bPhòng\s+Phòng\b/gi,
+                'Phòng'
+              ),
+              courseName: item.courseName || item.class?.course?.name || item.classCode || '',
+              dueDate: item.dueDate || item.deadline || item.startTime || item.date || item.createdAt || '',
+              isCompleted: Boolean(item.isCompleted),
+              priority: item.priority || 'NORMAL',
+              type: item.type || 'CLASS',
+            }))
+          );
         }
         const annData = annRes?.data?.data || annRes?.data;
         if (Array.isArray(annData) && annData.length > 0) {
-          setAnnouncements(annData);
+          setAnnouncements(
+            annData.map((ann: any, idx: number) => ({
+              ...ann,
+              id: ann.id || `ann-api-${idx}`,
+            }))
+          );
         }
       } catch {
         // fallback demo data
       }
     };
     fetchCalendarAndAnnouncements();
-  }, [classId]);
+  }, [classId, user?.role]);
 
   // Modals
   const [showAnnounceModal, setShowAnnounceModal] = useState(false);
@@ -118,6 +147,9 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
   const [annContent, setAnnContent] = useState('');
 
   const [showAddTaskModal, setShowAddTaskModal] = useState(false);
+
+  useEscapeKey(showAnnounceModal, () => setShowAnnounceModal(false));
+  useEscapeKey(showAddTaskModal, () => setShowAddTaskModal(false));
   const [taskForm, setTaskForm] = useState({
     title: '',
     type: 'ASSIGNMENT',
@@ -155,33 +187,39 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
       priority: 'HIGH',
     });
     setShowAddTaskModal(false);
+    showToast('Đã thêm lịch nhắc hạn cá nhân mới.');
   };
 
   const handleCreateAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!annTitle.trim()) return;
+    if (!annTitle.trim() || submitting) return;
 
-    const newAnn = {
-      id: `ann-${Date.now()}`,
-      title: annTitle,
-      content: annContent,
-      authorName: user?.fullName || 'Giảng viên phụ trách',
-      authorRole: user?.role === 'TEACHER' ? 'Giảng viên' : 'Quản trị viên',
-      createdAt: new Date().toISOString(),
-      isPinned: true,
-    };
-
+    setSubmitting(true);
     try {
-      await lmsService.createAnnouncement(classId, { title: annTitle, content: annContent });
-    } catch {
-      // fallback
-    }
+      const newAnn = {
+        id: `ann-${Date.now()}`,
+        title: annTitle,
+        content: annContent,
+        authorName: user?.fullName || 'Giảng viên phụ trách',
+        authorRole: user?.role === 'TEACHER' ? 'Giảng viên' : 'Quản trị viên',
+        createdAt: new Date().toISOString(),
+        isPinned: true,
+      };
 
-    setAnnouncements((prev) => [newAnn, ...prev]);
-    setAnnTitle('');
-    setAnnContent('');
-    setShowAnnounceModal(false);
-    alert('Đã gửi thông báo thành công! Toàn bộ sinh viên trong lớp đã nhận được In-app Notification.');
+      try {
+        await lmsService.createAnnouncement(classId, { title: annTitle, content: annContent });
+      } catch {
+        // fallback
+      }
+
+      setAnnouncements((prev) => [newAnn, ...prev]);
+      setAnnTitle('');
+      setAnnContent('');
+      setShowAnnounceModal(false);
+      showToast('Đã gửi thông báo thành công! Toàn bộ sinh viên trong lớp đã nhận được In-app Notification.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const getItemIcon = (type: string) => {
@@ -238,7 +276,7 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
               <span>Thêm Nhắc Hạn Cá Nhân</span>
             </button>
           )}
-          {(isTeacher || user?.role === 'ADMIN') && !isAdminAuditor && activeTab === 'announcements' && (
+          {(isAdmin || isTeacher) && !isAdminAuditor && activeTab === 'announcements' && (
             <button
               onClick={() => setShowAnnounceModal(true)}
               className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition shadow-xs cursor-pointer"
@@ -279,9 +317,9 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
           </div>
 
           <div className="divide-y divide-gray-100 rounded-2xl border border-gray-100 bg-white shadow-xs overflow-hidden">
-            {filteredCalendarItems.map((item) => (
+            {filteredCalendarItems.map((item, idx) => (
               <div
-                key={item.id}
+                key={`${item.id || 'cal'}-${idx}`}
                 onClick={() => handleToggleComplete(item.id)}
                 className={`p-4 flex items-center justify-between gap-4 cursor-pointer transition ${
                   item.isCompleted ? 'bg-gray-50/60 opacity-60' : 'hover:bg-gray-50'
@@ -313,7 +351,7 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
                   <div className="text-right">
                     <span className="flex items-center gap-1 font-semibold text-gray-700">
                       <Clock className="h-3 w-3 text-gray-400" />
-                      {new Date(item.dueDate).toLocaleString('vi-VN')}
+                      {formatSafeDate(item.dueDate)}
                     </span>
                     <span
                       className={`text-[10px] font-bold ${
@@ -333,9 +371,9 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
       {/* 2. ANNOUNCEMENTS LIST */}
       {activeTab === 'announcements' && (
         <div className="space-y-4">
-          {announcements.map((ann) => (
+          {announcements.map((ann, idx) => (
             <div
-              key={ann.id}
+              key={`${ann.id || 'ann'}-${idx}`}
               className="rounded-2xl border border-gray-100 bg-white p-6 shadow-xs space-y-3 hover:border-gray-200 transition"
             >
               <div className="flex items-start justify-between gap-3">
@@ -501,17 +539,14 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
                 >
                   Hủy
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
-                >
-                  Bắn Thông Báo
-                </button>
+                <LmsSubmitButton loading={submitting} label="Bắn Thông Báo" loadingLabel="Đang gửi..." />
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <LmsToast toast={toast} onClose={clearToast} />
     </div>
   );
 };

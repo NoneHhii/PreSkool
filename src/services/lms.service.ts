@@ -260,6 +260,10 @@ export const lmsService = {
     return api.put(`/v1/lms/assignments/${assignmentId}`, data);
   },
 
+  deleteAssignment: (assignmentId: string) => {
+    return api.delete(`/v1/lms/assignments/${assignmentId}`);
+  },
+
   createAssignmentGroup: (classId: string, data: { name: string; memberIds?: string[] }) => {
     return api.post(`/v1/lms/classes/${classId}/assignment-groups`, data);
   },
@@ -297,12 +301,28 @@ export const lmsService = {
     return api.get(`/v1/lms/courses/${courseId}/question-bank`, { params });
   },
 
+  updateQuestionBank: (questionId: string, data: Partial<QuestionBankData>) => {
+    return api.put(`/v1/lms/question-bank/${questionId}`, data);
+  },
+
+  deleteQuestionBank: (questionId: string) => {
+    return api.delete(`/v1/lms/question-bank/${questionId}`);
+  },
+
   createQuiz: (data: QuizData) => {
     return api.post('/v1/lms/quizzes', data);
   },
 
   getQuizzes: (classId: string) => {
     return api.get(`/v1/lms/classes/${classId}/quizzes`);
+  },
+
+  updateQuiz: (quizId: string, data: Partial<QuizData>) => {
+    return api.put(`/v1/lms/quizzes/${quizId}`, data);
+  },
+
+  deleteQuiz: (quizId: string) => {
+    return api.delete(`/v1/lms/quizzes/${quizId}`);
   },
 
   startQuiz: (quizId: string, password?: string) => {
