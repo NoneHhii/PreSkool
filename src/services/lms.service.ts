@@ -223,12 +223,28 @@ export const lmsService = {
     return api.delete(`/v1/lms/modules/${moduleId}`);
   },
 
-  uploadMaterial: (moduleId: string, data: MaterialData) => {
-    return api.post(`/v1/lms/modules/${moduleId}/materials`, data);
+  uploadFile: (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return api.post('/v1/lms/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
   },
 
-  createMaterial: (moduleId: string, data: MaterialData) => {
-    return api.post(`/v1/lms/modules/${moduleId}/materials`, data);
+  uploadMaterial: (moduleId: string, data: MaterialData | FormData) => {
+    return api.post(
+      `/v1/lms/modules/${moduleId}/materials`,
+      data,
+      data instanceof FormData ? { headers: { 'Content-Type': 'multipart/form-data' } } : undefined
+    );
+  },
+
+  createMaterial: (moduleId: string, data: MaterialData | FormData) => {
+    return api.post(
+      `/v1/lms/modules/${moduleId}/materials`,
+      data,
+      data instanceof FormData ? { headers: { 'Content-Type': 'multipart/form-data' } } : undefined
+    );
   },
 
   updateMaterial: (materialId: string, data: Partial<MaterialData>) => {
@@ -280,8 +296,12 @@ export const lmsService = {
     return api.post(`/v1/lms/assignment-groups/${groupId}/join`);
   },
 
-  submitAssignment: (assignmentId: string, data: SubmissionData) => {
-    return api.post(`/v1/lms/assignments/${assignmentId}/submissions`, data);
+  submitAssignment: (assignmentId: string, data: SubmissionData | FormData) => {
+    return api.post(
+      `/v1/lms/assignments/${assignmentId}/submissions`,
+      data,
+      data instanceof FormData ? { headers: { 'Content-Type': 'multipart/form-data' } } : undefined
+    );
   },
 
   getSubmissions: (assignmentId: string) => {

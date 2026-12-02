@@ -125,6 +125,43 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     submissionType: 'HYBRID',
     comments: '',
   });
+  const [uploadingSubmissionFile, setUploadingSubmissionFile] = useState(false);
+  const [uploadedSubmissionFileName, setUploadedSubmissionFileName] = useState('');
+
+  const handleSelectSubmissionFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024) {
+      showToast('Dung lượng tệp vượt quá giới hạn tối đa 25MB.', 'error');
+      e.target.value = '';
+      return;
+    }
+
+    setUploadedSubmissionFileName(file.name);
+    setUploadingSubmissionFile(true);
+    try {
+      const res = await lmsService.uploadFile(file);
+      const uploaded = res?.data?.data || res?.data;
+      const uploadedUrl = uploaded?.url || uploaded?.path || '';
+      if (!uploadedUrl) {
+        throw new Error('Không nhận được đường dẫn tệp từ máy chủ.');
+      }
+      setSubmitForm((prev) => ({
+        ...prev,
+        fileUrl: uploadedUrl,
+      }));
+      showToast('Đã tải tệp bài nộp lên máy chủ thành công.');
+    } catch (err: any) {
+      setUploadedSubmissionFileName('');
+      showToast(
+        err?.response?.data?.message || 'Không thể tải tệp lên máy chủ. Vui lòng thử lại hoặc dán URL.',
+        'error'
+      );
+    } finally {
+      setUploadingSubmissionFile(false);
+      e.target.value = '';
+    }
+  };
 
   // Grading Modal (Teacher)
   const [showGradingModal, setShowGradingModal] = useState(false);
@@ -742,11 +779,35 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
             <form onSubmit={handleSubmitAssignment} className="mt-4 space-y-4 text-xs">
               <div>
                 <label className="font-semibold text-gray-700 block mb-1">
-                  Đường dẫn Báo cáo / File URL (Cloud Storage / Drive)
+                  Tải Tệp Bài Nộp Từ Thiết Bị (Tối đa 25MB)
+                </label>
+                <label className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-gray-300 bg-gray-50/70 px-3 py-2.5 cursor-pointer hover:border-blue-400 hover:bg-blue-50/40 transition mb-2">
+                  <div className="flex items-center gap-2 text-gray-600 truncate">
+                    <UploadCloud className="h-4 w-4 text-blue-600 shrink-0" />
+                    <span className="truncate">
+                      {uploadingSubmissionFile
+                        ? 'Đang tải tệp lên máy chủ...'
+                        : uploadedSubmissionFileName || 'Chọn file PDF, DOCX, PPTX, ZIP, Video từ máy...'}
+                    </span>
+                  </div>
+                  <span className="rounded-lg bg-white border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-700 shrink-0">
+                    {uploadingSubmissionFile ? 'Đang tải...' : 'Chọn file'}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.mp4,.webm,.zip,.txt,image/*,audio/*"
+                    disabled={uploadingSubmissionFile}
+                    onChange={handleSelectSubmissionFile}
+                    className="hidden"
+                  />
+                </label>
+
+                <label className="font-semibold text-gray-700 block mb-1">
+                  Hoặc Đường dẫn Báo cáo / File URL (Cloud Storage / Drive)
                 </label>
                 <input
-                  type="url"
-                  placeholder="https://storage.preskool.edu.vn/... / https://drive.google.com/..."
+                  type="text"
+                  placeholder="https://storage.preskool.edu.vn/... hoặc chọn tệp ở trên"
                   value={submitForm.fileUrl}
                   onChange={(e) => setSubmitForm({ ...submitForm, fileUrl: e.target.value })}
                   className="w-full rounded-lg border border-gray-200 p-2.5 outline-none focus:border-blue-500"
@@ -796,7 +857,11 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                 >
                   Hủy
                 </button>
-                <LmsSubmitButton loading={submitting} label="Xác Nhận Nộp Bài" loadingLabel="Đang nộp bài..." />
+                <LmsSubmitButton
+                  loading={submitting || uploadingSubmissionFile}
+                  label="Xác Nhận Nộp Bài"
+                  loadingLabel={uploadingSubmissionFile ? 'Đang tải tệp...' : 'Đang nộp bài...'}
+                />
               </div>
             </form>
           </div>
