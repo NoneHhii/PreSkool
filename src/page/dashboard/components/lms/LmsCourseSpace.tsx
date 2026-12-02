@@ -5,7 +5,6 @@ import {
   type LmsModuleData,
   type MaterialData,
 } from '../../../../services/lms.service';
-import { fileService } from '../../../../services/file.service';
 import { getApiErrorMessage } from '../../../../utils/apiError';
 import {
   BookOpen,
@@ -56,14 +55,13 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
   const isStudent = user?.role === 'STUDENT';
   const { toast, showToast, clearToast } = useLmsToast();
   const [submitting, setSubmitting] = useState(false);
-  const [uploadingFile, setUploadingFile] = useState(false);
   const [selectedFileName, setSelectedFileName] = useState('');
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
     title: string;
     message: string;
     onConfirm: () => void;
-  }>({ open: false, title: '', message: '', onConfirm: () => {} });
+  }>({ open: false, title: '', message: '', onConfirm: () => { } });
 
   // Fallback syllabus if none provided
   const [syllabus, setSyllabus] = useState<SyllabusData>(
@@ -138,6 +136,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     unlockAt: '',
   });
   const [materialForm, setMaterialForm] = useState<MaterialData>(defaultMaterialForm);
+  const [uploadingFile, setUploadingFile] = useState(false);
 
   useEscapeKey(showSyllabusModal, () => setShowSyllabusModal(false));
   useEscapeKey(showModuleModal, () => {
@@ -328,6 +327,13 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
   const handleSelectDeviceFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    if (file.size > 4.5 * 1024 * 1024) {
+      showToast('Dung lượng tệp vượt quá giới hạn tối đa 4.5MB.', 'error');
+      e.target.value = '';
+      return;
+    }
+
     setSelectedFileName(file.name);
 
     const ext = file.name.split('.').pop()?.toUpperCase();
@@ -335,31 +341,36 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       ext === 'PPTX' || ext === 'PPT'
         ? 'PPTX'
         : ext === 'DOCX' || ext === 'DOC'
-        ? 'DOCX'
-        : ext === 'MP4' || ext === 'MOV' || ext === 'WEBM'
-        ? 'VIDEO'
-        : 'PDF';
+          ? 'DOCX'
+          : ext === 'MP4' || ext === 'MOV' || ext === 'WEBM'
+            ? 'VIDEO'
+            : 'PDF';
 
     const baseTitle = file.name.replace(/\.[^/.]+$/, '');
     setUploadingFile(true);
     try {
-      const res = await fileService.uploadFile(file, 'LMS_MATERIAL');
-      const uploadedUrl = res?.data?.url;
+      const res = await lmsService.uploadFile(file);
+      const uploaded = res?.data?.data || res?.data;
+      const uploadedUrl = uploaded?.url || uploaded?.path || '';
       if (!uploadedUrl) {
-        showToast('Máy chủ không trả về đường dẫn tệp sau khi tải lên.', 'error');
-        return;
+        throw new Error('Không nhận được đường dẫn tệp từ máy chủ.');
       }
       setMaterialForm((prev) => ({
         ...prev,
         title: prev.title.trim() ? prev.title : baseTitle,
-        type: detectedType,
+        type: (uploaded?.materialType as MaterialData['type']) || detectedType,
         url: uploadedUrl,
       }));
-      showToast(`Đã tải lên máy chủ tệp "${file.name}".`);
+      showToast('Đã tải tệp lên máy chủ thành công.');
     } catch (err: any) {
-      showToast(getApiErrorMessage(err, 'Không thể tải tệp học liệu lên máy chủ.'), 'error');
+      setSelectedFileName('');
+      showToast(
+        getApiErrorMessage(err, 'Không thể tải tệp lên máy chủ. Vui lòng thử lại hoặc dán URL.'),
+        'error'
+      );
     } finally {
       setUploadingFile(false);
+      e.target.value = '';
     }
   };
 
@@ -379,7 +390,12 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
           title: materialForm.title.trim(),
           url: materialForm.url.trim(),
         };
-        await lmsService.updateMaterial(editingMaterialId, payload);
+        try {
+          await lmsService.updateMaterial(editingMaterialId, payload);
+        } catch (err: any) {
+          showToast(err?.response?.data?.message || 'Không thể cập nhật học liệu trên máy chủ.', 'error');
+          return;
+        }
         updateModulesState((prev) =>
           prev.map((m) => {
             if (m.id === selectedModuleId) {
@@ -414,6 +430,14 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         isCompleted: false,
         progressPercent: 0,
       };
+
+      try {
+        const res = await lmsService.createMaterial(selectedModuleId, newMat);
+        if (res?.data?.id) newMat.id = res.data.id;
+      } catch (err: any) {
+        showToast(err?.response?.data?.message || 'Không thể lưu học liệu lên máy chủ.', 'error');
+        return;
+      }
 
       updateModulesState((prev) =>
         prev.map((m) => {
@@ -1048,14 +1072,16 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
               </div>
 
               <div>
-                <label className="font-semibold text-gray-700 block mb-1">Hoặc Chọn File Từ Thiết Bị</label>
+                <label className="font-semibold text-gray-700 block mb-1">Hoặc Tải Tệp Từ Thiết Bị (Tối đa 4.5MB)</label>
                 <label className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-gray-300 bg-gray-50/70 px-3 py-2.5 cursor-pointer hover:border-blue-400 hover:bg-blue-50/40 transition">
                   <div className="flex items-center gap-2 text-gray-600 truncate">
                     <Upload className="h-4 w-4 text-blue-600 shrink-0" />
                     <span className="truncate">
                       {uploadingFile
                         ? 'Đang tải tệp lên máy chủ...'
-                        : selectedFileName || 'Chọn file PDF, DOCX, PPTX, Video từ máy...'}
+
+                        : selectedFileName || 'Chọn file PDF, DOCX, PPTX, Video, ZIP từ máy...'}
+
                     </span>
                   </div>
                   <span className="rounded-lg bg-white border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-700 shrink-0">
@@ -1063,7 +1089,9 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                   </span>
                   <input
                     type="file"
-                    accept=".pdf,.doc,.docx,.ppt,.pptx,.mp4,.webm,.zip"
+
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.mp4,.webm,.zip,.txt,image/*,audio/*"
+
                     disabled={uploadingFile}
                     onChange={handleSelectDeviceFile}
                     className="hidden"
@@ -1095,10 +1123,16 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || uploadingFile}
                   className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  {submitting ? 'Đang lưu...' : editingMaterialId ? 'Lưu Thay Đổi' : 'Lưu Học Liệu'}
+                  {uploadingFile
+                    ? 'Đang tải tệp...'
+                    : submitting
+                      ? 'Đang lưu...'
+                      : editingMaterialId
+                        ? 'Lưu Thay Đổi'
+                        : 'Lưu Học Liệu'}
                 </button>
               </div>
             </form>

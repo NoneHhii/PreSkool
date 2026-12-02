@@ -531,7 +531,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
     const foundIdx = paddedOpts.findIndex((o) => o === q.answer);
     setCorrectOptionIdx(foundIdx >= 0 ? foundIdx : 0);
     setNewQuestionForm({
-      courseId: q.courseId || 'course-it-01',
+      courseId: q.courseId || courseId || '',
       title: q.title || '',
       chapter: q.chapter || 'Chương 1',
       difficulty: q.difficulty || 'MEDIUM',

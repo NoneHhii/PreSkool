@@ -36,9 +36,42 @@ const mapClassStudentsToRoster = (students: any[]) =>
       quizAvg: 0,
       assignmentAvg: 0,
       midterm: 0,
-      riskReason: '',
+      hasAnyGrade: false,
+      serverProcessScore: null as number | null,
     };
   });
+
+const normalizeRosterRow = (st: any, idx: number) => {
+  const rawQuiz = st.avgQuiz !== undefined ? st.avgQuiz : st.quizAvg;
+  const rawAssign = st.avgAssign !== undefined ? st.avgAssign : st.assignmentAvg;
+  const rawMidterm = st.midterm;
+  const hasQuiz = rawQuiz !== null && rawQuiz !== undefined && Number.isFinite(Number(rawQuiz));
+  const hasAssign = rawAssign !== null && rawAssign !== undefined && Number.isFinite(Number(rawAssign));
+  const hasMidterm = rawMidterm !== null && rawMidterm !== undefined && Number.isFinite(Number(rawMidterm));
+
+  const quizAvg = hasQuiz ? Number(rawQuiz) : 0;
+  const assignNum = hasAssign ? Number(rawAssign) : 0;
+  const assignmentAvg = assignNum > 10 ? Number((assignNum / 10).toFixed(2)) : assignNum;
+  const midterm = hasMidterm ? Number(rawMidterm) : 0;
+
+  return {
+    ...st,
+    studentId: st.studentId || st.id || `st-${idx + 1}`,
+    userId: st.userId || st.user?.id || '',
+    studentCode: st.studentCode || `SV${String(idx + 1).padStart(3, '0')}`,
+    fullName: st.fullName || st.user?.profile?.fullName || `Sinh viên ${idx + 1}`,
+    quizAvg,
+    assignmentAvg,
+    midterm,
+    hasAnyGrade:
+      hasQuiz ||
+      hasAssign ||
+      hasMidterm ||
+      (st.processScore !== null && st.processScore !== undefined),
+    serverProcessScore:
+      st.processScore !== undefined ? (st.processScore !== null ? Number(st.processScore) : null) : undefined,
+  };
+};
 
 const getLetterGrade = (score: number): string => {
   if (score >= 9.0) return 'A+';
@@ -57,11 +90,14 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
   classStudents = [],
   isAdminAuditor = false,
 }) => {
-  const isAdmin = user?.role === 'ADMIN' || isAdminAuditor;
+  const isAdmin = user?.role === 'ADMIN' && !isAdminAuditor;
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
   const { toast, showToast, clearToast } = useLmsToast();
   const [submitting, setSubmitting] = useState(false);
+  const [remindingStudentId, setRemindingStudentId] = useState<string | null>(null);
+  const [analyticsApi, setAnalyticsApi] = useState<any | null>(null);
+  const [isStudentViewApi, setIsStudentViewApi] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'gradebook' | 'analytics'>('gradebook');
 
@@ -75,22 +111,6 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
 
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
-  const [sendingReminderId, setSendingReminderId] = useState<string | null>(null);
-
-  const handleSendAtRiskReminders = async (studentIds: string[], label: string) => {
-    if (!studentIds.length) return;
-    setSendingReminderId(studentIds.length === 1 ? studentIds[0] : 'ALL');
-    try {
-      const res = await lmsService.sendAtRiskReminders(classId, { studentIds });
-      showToast(
-        res?.data?.message || `Đã gửi cảnh báo học tập đến ${label} qua hệ thống thông báo!`
-      );
-    } catch (err: any) {
-      showToast(getApiErrorMessage(err, 'Không thể gửi cảnh báo học tập.'), 'error');
-    } finally {
-      setSendingReminderId(null);
-    }
-  };
 
   // Raw student list grades (mapped from API or real classStudents)
   const [rawRoster, setRawRoster] = useState<any[]>(() =>
@@ -99,17 +119,51 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
 
   useEffect(() => {
     let active = true;
+    setSyncMessage(null);
+    setAnalyticsApi(null);
+    setIsStudentViewApi(false);
+
     const fetchGradebook = async () => {
       try {
-        const res = await lmsService.getGradebook(classId);
-        const data = res?.data?.data || res?.data;
+        const [gbRes, anRes] = await Promise.all([
+          lmsService.getGradebook(classId),
+          isTeacher || isAdmin || isAdminAuditor
+            ? lmsService.getAnalytics(classId).catch(() => null)
+            : Promise.resolve(null),
+        ]);
         if (!active) return;
-        if (data?.weights) {
-          setWeights(data.weights);
-          setWeightForm(data.weights);
+
+        const anData = anRes?.data?.data || anRes?.data;
+        if (anData && typeof anData === 'object') {
+          setAnalyticsApi(anData);
         }
-        if (Array.isArray(data?.roster) && data.roster.length > 0) {
-          setRawRoster(data.roster);
+
+        const data = gbRes?.data?.data || gbRes?.data;
+        const cfg = data?.weightConfig || data?.weights;
+        if (cfg) {
+          const normalizedWeights: GradeWeightsData = {
+            quizWeight: Number(cfg.quizWeight ?? 0.3),
+            assignmentWeight: Number(cfg.assignmentWeight ?? 0.4),
+            midtermWeight: Number(cfg.midtermWeight ?? 0.3),
+            isLocked: Boolean(cfg.isLocked),
+          };
+          setWeights(normalizedWeights);
+          setWeightForm(normalizedWeights);
+        }
+
+        if (data?.isStudentView) {
+          setIsStudentViewApi(true);
+          const myList = data.myGrade
+            ? [data.myGrade]
+            : Array.isArray(data.roster)
+            ? data.roster
+            : [];
+          setRawRoster(myList.map(normalizeRosterRow));
+          return;
+        }
+
+        if (Array.isArray(data?.roster)) {
+          setRawRoster(data.roster.map(normalizeRosterRow));
           return;
         }
       } catch {
@@ -122,22 +176,38 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
     return () => {
       active = false;
     };
-  }, [classId, classStudents]);
+  }, [classId, classStudents, isTeacher, isAdmin, isAdminAuditor]);
 
   // Dynamically calculate processScore, letterGrade, isAtRisk, and rank whenever weights or rawRoster change
   const rosterGrades = useMemo(() => {
-    const computed = rawRoster.map((st) => {
-      const score = Number(
+    const computed = rawRoster.map((st, idx) => {
+      const qAvg = Number.isFinite(Number(st.quizAvg)) ? Number(st.quizAvg) : 0;
+      const aAvg = Number.isFinite(Number(st.assignmentAvg)) ? Number(st.assignmentAvg) : 0;
+      const mScore = Number.isFinite(Number(st.midterm)) ? Number(st.midterm) : 0;
+
+      const computedLocal = Number(
         (
-          st.quizAvg * weights.quizWeight +
-          st.assignmentAvg * weights.assignmentWeight +
-          st.midterm * weights.midtermWeight
+          qAvg * weights.quizWeight +
+          aAvg * weights.assignmentWeight +
+          mScore * weights.midtermWeight
         ).toFixed(2)
       );
+
+      const score =
+        st.serverProcessScore !== undefined
+          ? st.serverProcessScore !== null && Number.isFinite(st.serverProcessScore)
+            ? st.serverProcessScore
+            : 0
+          : computedLocal;
+
       const letterGrade = getLetterGrade(score);
-      const isAtRisk = score < 5.0 || st.quizAvg < 5.0 || st.assignmentAvg < 5.0;
+      const isAtRisk = Boolean(st.hasAnyGrade) && score < 5.0;
       return {
         ...st,
+        studentId: st.studentId || `st-${idx + 1}`,
+        quizAvg: qAvg,
+        assignmentAvg: aAvg,
+        midterm: mScore,
         processScore: score,
         letterGrade,
         isAtRisk,
@@ -150,16 +220,27 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
     const sortedByScore = [...computed].sort((a, b) => b.processScore - a.processScore);
     return computed.map((st) => ({
       ...st,
-      rank: sortedByScore.findIndex((s) => s.studentId === st.studentId) + 1,
+      rank: st.rank || sortedByScore.findIndex((s) => s.studentId === st.studentId) + 1,
     }));
   }, [rawRoster, weights]);
 
-  // Dynamic Analytics Metrics
+  // Dynamic Analytics Metrics (prefer real BE getAnalytics when available)
   const analyticsStats = useMemo(() => {
+    if (analyticsApi && Number.isFinite(Number(analyticsApi.avgScore))) {
+      return {
+        max: Number(analyticsApi.maxScore ?? 0).toFixed(2),
+        min: Number(analyticsApi.minScore ?? 0).toFixed(2),
+        avg: Number(analyticsApi.avgScore ?? 0).toFixed(2),
+        stdDev: Number(analyticsApi.stdDev ?? 0).toFixed(2),
+      };
+    }
     if (rosterGrades.length === 0) {
       return { max: '0.00', min: '0.00', avg: '0.00', stdDev: '0.00' };
     }
-    const scores = rosterGrades.map((s) => s.processScore);
+    const scores = rosterGrades.map((s) => s.processScore).filter((v) => Number.isFinite(v));
+    if (scores.length === 0) {
+      return { max: '0.00', min: '0.00', avg: '0.00', stdDev: '0.00' };
+    }
     const max = Math.max(...scores);
     const min = Math.min(...scores);
     const avg = scores.reduce((a, b) => a + b, 0) / scores.length;
@@ -171,7 +252,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
       avg: avg.toFixed(2),
       stdDev: stdDev.toFixed(2),
     };
-  }, [rosterGrades]);
+  }, [rosterGrades, analyticsApi]);
 
   // Modals
   const [showWeightModal, setShowWeightModal] = useState(false);
@@ -263,32 +344,51 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
     setSubmitting(true);
 
     try {
-      try {
-        await lmsService.updateGradeWeights(classId, weightForm);
-      } catch {
-        // fallback
-      }
+      await lmsService.updateGradeWeights(classId, weightForm);
       setWeights(weightForm);
       setShowWeightModal(false);
       showToast('Đã lưu cấu hình trọng số điểm quá trình.');
+    } catch (err: any) {
+      showToast(
+        err?.response?.data?.message || 'Không thể lưu cấu hình trọng số lên máy chủ.',
+        'error'
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
-  // Student specific record matching logged-in student
+  const handleSendAtRiskReminder = async (studentId: string, fullName: string) => {
+    if (remindingStudentId) return;
+    setRemindingStudentId(studentId);
+    try {
+      const res = await lmsService.sendAtRiskReminders(classId, { studentIds: [studentId] });
+      showToast(
+        res?.data?.message || `Đã gửi thông báo nhắc nhở đến sinh viên ${fullName} qua App!`
+      );
+    } catch (err: any) {
+      showToast(
+        err?.response?.data?.message || 'Không thể gửi cảnh báo nhắc nhở. Vui lòng thử lại.',
+        'error'
+      );
+    } finally {
+      setRemindingStudentId(null);
+    }
+  };
+
+  // Student specific record matching logged-in student (never fall back to another student)
   const myRecord = useMemo(() => {
     if (!isStudent || rosterGrades.length === 0) return undefined;
-    const myCode =
-      user?.student?.studentCode || user?.studentCode || user?.code || user?.username;
-    const myStudentId = user?.student?.id;
+    if (isStudentViewApi && rosterGrades.length === 1) return rosterGrades[0];
+    const myCode = user?.student?.studentCode || user?.studentCode || user?.code || user?.username;
+    const myStudentId = user?.student?.id || user?.studentId;
     return rosterGrades.find(
       (r) =>
         (myCode && r.studentCode === myCode) ||
         (myStudentId && r.studentId === myStudentId) ||
         (user?.id && (r.userId === user.id || r.studentId === user.id))
     );
-  }, [isStudent, rosterGrades, user]);
+  }, [isStudent, isStudentViewApi, rosterGrades, user]);
 
   return (
     <div className="space-y-6">
@@ -329,7 +429,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
               <span className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-2xs">
                 <span>Thanh Tra Sổ Điểm Quá Trình (Auditor Mode)</span>
               </span>
-            ) : isTeacher ? (
+            ) : isTeacher || isAdmin ? (
               <>
                 <button
                   onClick={() => {
@@ -566,15 +666,13 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
                         {!isAdminAuditor && (
                           <button
                             type="button"
-                            disabled={sendingReminderId === st.studentId || sendingReminderId === 'ALL'}
-                            onClick={() => handleSendAtRiskReminders([st.studentId], st.fullName)}
-                            className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50 transition cursor-pointer self-end sm:self-center shadow-2xs"
+                            disabled={remindingStudentId === st.studentId}
+                            onClick={() => handleSendAtRiskReminder(st.studentId, st.fullName)}
+                            className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 transition cursor-pointer self-end sm:self-center shadow-2xs disabled:opacity-60 disabled:cursor-not-allowed"
                           >
                             <Send className="h-3 w-3" />
                             <span>
-                              {sendingReminderId === st.studentId
-                                ? 'Đang gửi...'
-                                : 'Gửi Cảnh Báo Nhắc Nhở'}
+                              {remindingStudentId === st.studentId ? 'Đang gửi...' : 'Gửi Cảnh Báo Nhắc Nhở'}
                             </span>
                           </button>
                         )}

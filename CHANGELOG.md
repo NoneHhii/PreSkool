@@ -4,6 +4,37 @@ Ghi nhận các đợt cập nhật và nâng cấp hệ thống cho phân hệ 
 
 ---
 
+## [2026-12-02] — Kiểm toán P0 LMS, Đồng bộ API thật & Upload File (Task 1.3)
+
+### Vấn đề đã gặp & Cách xử lý (`40cacf1`, `413630e`, `9df23b5` & bản sửa FE kế tiếp)
+- **Lỗi 404 `/v1/lms/classes/:classId/modules` (`40cacf1`):**
+  - *Vấn đề:* `LmsTab.tsx` gọi route `/modules` trong khi BE chỉ có `/space` (trước commit `a378dc1` của BE).
+  - *Xử lý:* Chuyển `loadDataForClass` sang đọc `modules` và `syllabus` từ `lmsService.getCourseSpace(classId)` (sau đó BE `origin/main` cũng đã bổ sung thêm `/modules`).
+- **Template giả `getInitialLmsDataForClass` & Cache Poisoning (`413630e`):**
+  - *Vấn đề:* `LmsTab.tsx` tự sinh dữ liệu IT giả khi API rỗng và early-return từ `localStorage` không phân biệt `user.id`, đồng thời hiển thị số liệu giả (`94.7%`, `89.4%`) ở Admin Supervision.
+  - *Xử lý:* Xóa hoàn toàn `getInitialLmsDataForClass`, luôn ưu tiên API thật kèm `loadSeqRef` chống race-condition; rỗng trả empty state thật; cache fallback gắn prefix `user.id`; tính KPI Admin Supervision từ dữ liệu lớp thật.
+- **Lộ danh sách lớp của toàn trường cho SV/GV (`413630e`):**
+  - *Vấn đề:* Dropdown chọn lớp ở `LmsTab.tsx` hiển thị toàn bộ lớp thay vì lọc theo vai trò.
+  - *Xử lý:* Lọc `classes` trong `fetchClasses`: `ADMIN` thấy toàn bộ, `TEACHER` chỉ thấy lớp được phân công, `STUDENT` chỉ thấy lớp đã ghi danh.
+- **Dữ liệu cứng & lỗi chống gian lận trong `LmsQuizzes.tsx` (`413630e`):**
+  - *Vấn đề:* Hardcode 2 đề thi, 4 câu hỏi `'course-it-01'`, 3 thí sinh demo và không gọi `getQuestionBank` / `getQuizMonitoring`; sự kiện `visibilitychange` + `window.blur` nổ cùng lúc làm đếm trùng 1 lần chuyển tab thành 2 vi phạm.
+  - *Xử lý:* Reset `quizzes`, `questions`, `monitoringList` về `[]`; gọi API thật `getQuizzes`, `getQuestionBank(courseId)`, `getQuizMonitoring(monitorQuizId)`; thêm cooldown `1000ms` (`lastCheatAtRef`) chống đếm trùng; xóa fallback `'course-it-01'` còn sót khi sửa câu hỏi.
+- **Khóa chặt `isAdminAuditor` & Guard route `Dashboard.tsx` (`413630e`):**
+  - *Vấn đề:* Chế độ Thanh tra (`isAdminAuditor`) vẫn bấm được một số nút tương tác; `Dashboard.tsx` chưa chặn `overview` / `teacher-overview` theo role.
+  - *Xử lý:* Ẩn nút `Đánh dấu xong` (và khóa học liệu `isLocked`) ở `LmsCourseSpace.tsx`, khóa vote/bình luận/đánh dấu đúng/gắn video ở `LmsDiscussions.tsx`, ẩn `Gửi Cảnh Báo Nhắc Nhở` ở `LmsGradebook.tsx`, ẩn `Thi Thử`/`Mở Lại Lượt Thi` ở `LmsQuizzes.tsx`; thêm guard `isAdmin`/`isTeacher` và tự redirect về tab mặc định theo role ở `Dashboard.tsx`.
+- **Task 1.3 — Upload File thật (`9df23b5`, cập nhật giới hạn `4.5MB`):**
+  - *Vấn đề:* BE (`origin/main` `a378dc1` -> `0f36dee`) bổ sung `POST /api/v1/lms/upload` (hỗ trợ Cloudinary, giới hạn payload Vercel `4.5MB`) và `multipart/form-data` cho học liệu/nộp bài, trong khi FE vẫn dùng `FileReader`/`URL.createObjectURL` tạm và chưa có ô tải file nộp bài.
+  - *Xử lý:* Thêm `lmsService.uploadFile(file)` + hỗ trợ `FormData` trong `lms.service.ts`; tích hợp upload thật (giới hạn `4.5MB` khớp Vercel serverless) ở modal học liệu (`LmsCourseSpace.tsx`) và modal nộp bài (`LmsAssignments.tsx`).
+- **Chống nuốt lỗi API khi ghi dữ liệu:**
+  - *Vấn đề:* Một số hàm ghi (`handleSubmitAssignment`, `handleGradeSubmit` ở `LmsAssignments.tsx`; `handleCreateMaterial` ở `LmsCourseSpace.tsx`; `handleSyncToErp` ở `LmsGradebook.tsx`) dùng `catch { // fallback }` khiến lỗi từ BE (quá hạn nộp, 403/500) bị nuốt và báo thành công giả.
+  - *Xử lý:* Bắt lỗi trả về `err?.response?.data?.message` qua `showToast(..., 'error')` và dừng cập nhật giả; gắn prefix `user.id` cho cache `lms_groups` và `lms_submissions`.
+
+### Trạng thái đồng bộ Backend (`PreSkool-BE` `origin/main` `0f36dee`)
+- **Đã khớp 57/57 API LMS** giữa `lms.service.ts` và BE (`0f36dee` đã bổ sung đủ 4 route Sửa/Xóa Quiz & Question Bank, `requireNotAuditor`, `"ADMIN"` cho `/my-calendar`, và upload Cloudinary).
+- **Kiểm tra đạo văn (Plagiarism):** chưa triển khai ở cả BE và FE.
+
+---
+
 ## [2026-12-01] — Hoàn thiện Task 1.1 & Nâng cấp UX toàn bộ LMS
 
 ### Tính năng mới & Cải tiến
