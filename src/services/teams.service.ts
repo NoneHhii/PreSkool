@@ -346,6 +346,10 @@ export const teamsService = {
     return api.post(`/v1/teams/${teamId}/channels`, data);
   },
 
+  getChannelMembers: (channelId: string) => {
+    return api.get(`/v1/teams/channels/${channelId}/members`);
+  },
+
   // 2. Video Meetings & LMS Virtual Classrooms
   createVirtualClassroom: (
     classId: string,
@@ -508,6 +512,15 @@ export const teamsService = {
     data: { name: string; url: string; folder?: string; sizeBytes?: number; mimeType?: string }
   ) => {
     return api.post(`/v1/teams/channels/${channelId}/files`, data);
+  },
+
+  uploadFile: (file: File, scope = 'TEAMS') => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('scope', scope);
+    return api.post('/v1/files/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
   },
 
   getChannelTasks: (channelId: string) => {

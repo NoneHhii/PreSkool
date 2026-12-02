@@ -179,11 +179,12 @@ export const normalizeChatMessage = (raw: any, currentUserId: string): ChatMessa
   };
 };
 
-// 5. Định dạng dung lượng tệp (KB / B)
+// 5. Định dạng dung lượng tệp (MB / KB / B)
 export const formatFileSize = (bytes?: number): string => {
   if (!bytes || bytes <= 0) return '';
   if (bytes < 1024) return `${bytes} B`;
-  return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 };
 
 // 6. Phân loại tệp (Word / Excel / PDF / Ảnh / Tệp khác)
@@ -247,117 +248,39 @@ export const getFileTypeMeta = (
   };
 };
 
-// 7. Bộ xử lý tệp dùng chung (Nén ảnh < 60KB & chuyển Word/Excel/PDF <= 58KB sang Data URL sạch)
-const MAX_RAW_DOC_BYTES = 58 * 1024; // 58KB (~77KB Base64, an toàn dưới ngưỡng 100KB của express.json())
-const MAX_BASE64_LENGTH = 77000;
+// 7. Bộ xử lý tải tệp trực tiếp lên Backend/Cloudinary (POST /api/v1/files/upload, giới hạn < 4.5MB trên Vercel)
+const MAX_UPLOAD_BYTES = Math.floor(4.4 * 1024 * 1024); // 4.4MB an toàn dưới ngưỡng 4.5MB của Vercel Serverless
 
 export const handleFileToAttachment = async (file: File): Promise<MessageAttachment> => {
-  const isImage =
-    file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name);
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new Error(
+      `Tệp "${file.name}" (${formatFileSize(file.size)}) vượt quá giới hạn < 4.5MB của máy chủ. Vui lòng chọn tệp nhẹ hơn 4.4MB hoặc dán liên kết Google Drive / OneDrive.`
+    );
+  }
 
-  if (isImage) {
-    const rawDataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh từ máy tính.'));
-      reader.readAsDataURL(file);
-    });
-
-    const cleanRaw = rawDataUrl.replace(/\s+/g, '');
-    if (cleanRaw.length <= MAX_BASE64_LENGTH) {
-      return {
-        name: file.name,
-        url: cleanRaw,
-        size: file.size,
-        type: file.type || 'image/jpeg',
-      };
+  try {
+    const res = await teamsService.uploadFile(file, 'TEAMS');
+    const uploaded = res.data?.data;
+    if (!uploaded?.url) {
+      throw new Error('Máy chủ không trả về đường dẫn tệp sau khi tải lên.');
     }
 
-    // Nén ảnh qua HTML5 Canvas xuống dưới ~60KB
-    const compressedDataUrl = await new Promise<string>((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let maxDim = 900;
-        let quality = 0.72;
-        let resultUrl = '';
-
-        for (let attempt = 0; attempt < 4; attempt++) {
-          let w = img.width;
-          let h = img.height;
-          if (w > maxDim || h > maxDim) {
-            if (w > h) {
-              h = Math.round((h * maxDim) / w);
-              w = maxDim;
-            } else {
-              w = Math.round((w * maxDim) / h);
-              h = maxDim;
-            }
-          }
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            reject(new Error('Trình duyệt không hỗ trợ nén ảnh Canvas.'));
-            return;
-          }
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(0, 0, w, h);
-          ctx.drawImage(img, 0, 0, w, h);
-          resultUrl = canvas.toDataURL('image/jpeg', quality).replace(/\s+/g, '');
-          if (resultUrl.length <= MAX_BASE64_LENGTH) {
-            break;
-          }
-          maxDim = Math.round(maxDim * 0.72);
-          quality = Math.max(0.3, quality - 0.15);
-        }
-        resolve(resultUrl);
-      };
-      img.onerror = () => reject(new Error('Tệp ảnh không hợp lệ.'));
-      img.src = cleanRaw;
-    });
-
-    if (compressedDataUrl.length > MAX_BASE64_LENGTH) {
+    return {
+      name: uploaded.originalName || file.name,
+      url: String(uploaded.url),
+      size: typeof uploaded.sizeBytes === 'number' ? uploaded.sizeBytes : file.size,
+      type: uploaded.mimeType || file.type || 'application/octet-stream',
+    };
+  } catch (err: any) {
+    if (err?.response?.status === 413) {
       throw new Error(
-        `Ảnh "${file.name}" có độ chi tiết quá lớn sau khi nén. Vui lòng chọn ảnh nhẹ hơn hoặc gửi qua link.`
+        `Tệp "${file.name}" vượt quá giới hạn < 4.5MB của máy chủ. Vui lòng chọn tệp nhẹ hơn hoặc dán liên kết Google Drive / OneDrive.`
       );
     }
-
-    const approxBytes = Math.round((compressedDataUrl.length * 3) / 4);
-    return {
-      name: file.name.replace(/\.(png|webp)$/i, '.jpg'),
-      url: compressedDataUrl,
-      size: approxBytes,
-      type: 'image/jpeg',
-    };
-  }
-
-  // Đối với tệp Word, Excel, PDF, Text
-  if (file.size > MAX_RAW_DOC_BYTES) {
     throw new Error(
-      `Tệp "${file.name}" (${formatFileSize(file.size)}) vượt quá giới hạn 58KB tải trực tiếp lên máy chủ. Vui lòng chọn tệp Word/Excel nhẹ hơn (<= 58KB) hoặc chuyển sang chế độ dán liên kết Google Drive / OneDrive.`
+      err?.response?.data?.message || err?.message || 'Không thể tải tệp lên máy chủ.'
     );
   }
-
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || '').replace(/\s+/g, ''));
-    reader.onerror = () => reject(new Error('Không thể đọc tệp từ máy tính.'));
-    reader.readAsDataURL(file);
-  });
-
-  if (!dataUrl || dataUrl.length > MAX_BASE64_LENGTH) {
-    throw new Error(
-      `Tệp "${file.name}" sau khi mã hóa vượt quá giới hạn 100KB của máy chủ. Vui lòng chọn tệp <= 58KB hoặc dán link.`
-    );
-  }
-
-  return {
-    name: file.name,
-    url: dataUrl,
-    size: file.size,
-    type: file.type || 'application/octet-stream',
-  };
 };
 
 // ============================================================
@@ -393,6 +316,34 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
   // Members side drawer state
   const [showMembersPanel, setShowMembersPanel] = useState(false);
   const [memberSearchQuery, setMemberSearchQuery] = useState('');
+  const [privateChannelMemberIds, setPrivateChannelMemberIds] = useState<string[]>([]);
+
+  // Tải đầy đủ danh sách thành viên thật của kênh PRIVATE từ BE (GET /api/v1/teams/channels/:channelId/members)
+  useEffect(() => {
+    if (channel.type !== 'PRIVATE' || !channel.id) {
+      setPrivateChannelMemberIds([]);
+      return;
+    }
+
+    let cancelled = false;
+    teamsService
+      .getChannelMembers(channel.id)
+      .then((res: any) => {
+        if (cancelled) return;
+        const list = Array.isArray(res.data?.data) ? res.data.data : [];
+        const ids = list
+          .map((m: any) => String(m.userId || m.user?.id || ''))
+          .filter(Boolean);
+        setPrivateChannelMemberIds(ids);
+      })
+      .catch((err: any) => {
+        console.warn('Không thể tải danh sách thành viên kênh riêng tư:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [channel.id, channel.type]);
 
   // Chuẩn hóa & sắp xếp danh sách thành viên (OWNER / Giảng viên lên đầu -> Sinh viên A-Z)
   const sortedMembers = useMemo(() => {
@@ -439,6 +390,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     } catch {}
 
     const allowedUserIds = new Set<string>([
+      ...privateChannelMemberIds,
       ...fromChannelMembers,
       ...fromChannelMemberIds,
       ...fromCachedIds,
@@ -455,7 +407,16 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       if (isOwnerOrTeacher) return true;
       return Boolean(uid && allowedUserIds.has(uid));
     });
-  }, [sortedMembers, team?.ownerId, currentUserId, channel.id, channel.type, channel.members, channel.memberIds]);
+  }, [
+    sortedMembers,
+    team?.ownerId,
+    currentUserId,
+    channel.id,
+    channel.type,
+    channel.members,
+    channel.memberIds,
+    privateChannelMemberIds,
+  ]);
 
   const filteredMembers = useMemo(() => {
     const q = memberSearchQuery.trim().toLowerCase();
@@ -850,24 +811,13 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     setProcessingChatFile(true);
     try {
       const att = await handleFileToAttachment(file);
-      const currentBase64Len = pendingAttachments.reduce(
-        (sum, item) => sum + (item.url.startsWith('data:') ? item.url.length : 0),
-        0
-      );
-      if (att.url.startsWith('data:') && currentBase64Len + att.url.length > MAX_BASE64_LENGTH) {
-        showTeamsToast(
-          'warning',
-          'Tổng dung lượng tệp đính kèm trong 1 tin nhắn vượt quá giới hạn 58KB. Vui lòng gửi tin nhắn hiện tại trước khi đính kèm thêm.'
-        );
-        return;
-      }
       setPendingAttachments((prev) => [...prev, att]);
-      showTeamsToast('success', `Đã đính kèm tệp "${att.name}" (${formatFileSize(att.size)})`);
+      showTeamsToast('success', `Đã tải lên & đính kèm "${att.name}" (${formatFileSize(att.size)})`);
       setTimeout(() => {
         messageInputRef.current?.focus();
       }, 0);
     } catch (err: any) {
-      showTeamsToast('warning', err.message || 'Không thể đính kèm tệp này.');
+      showTeamsToast('warning', err.message || 'Không thể tải tệp lên.');
     } finally {
       setProcessingChatFile(false);
     }
@@ -983,7 +933,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       if (status === 413) {
         showTeamsToast(
           'error',
-          'Tệp đính kèm vượt quá giới hạn 100KB của máy chủ. Vui lòng chọn tệp nhẹ hơn (<= 58KB) hoặc đính kèm bằng liên kết.'
+          'Tệp đính kèm vượt quá giới hạn < 4.5MB của máy chủ. Vui lòng chọn tệp nhẹ hơn hoặc đính kèm bằng liên kết.'
         );
       } else {
         showTeamsToast(
@@ -1159,7 +1109,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     } catch (err: any) {
       if (err.response?.status === 413) {
         setFileError(
-          'Tệp vượt quá giới hạn 100KB của máy chủ. Vui lòng chọn tệp <= 58KB hoặc chuyển sang tab Dán liên kết.'
+          'Tệp vượt quá giới hạn < 4.5MB của máy chủ. Vui lòng chọn tệp nhẹ hơn hoặc chuyển sang tab Dán liên kết.'
         );
       } else {
         setFileError(err.response?.data?.message || err.message || 'Không thể lưu tài liệu.');
@@ -1952,7 +1902,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                 <input
                   ref={chatFileInputRef}
                   type="file"
-                  accept=".doc,.docx,.xls,.xlsx,.csv,.pdf,.txt,.png,.jpg,.jpeg,.webp"
+                  accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.txt,.md,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif"
                   className="hidden"
                   onChange={handleChatFileSelect}
                 />
@@ -1962,7 +1912,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                   disabled={processingChatFile}
                   onClick={() => chatFileInputRef.current?.click()}
                   className="rounded-xl p-2.5 text-slate-400 hover:bg-slate-100 hover:text-[#5B5FC7] transition cursor-pointer disabled:opacity-40"
-                  title="Đính kèm tệp Word, Excel, PDF, Ảnh từ máy tính (<= 58KB)"
+                  title="Đính kèm tệp Word, Excel, PowerPoint, PDF, ZIP, Ảnh từ máy tính (< 4.5MB)"
                 >
                   <Paperclip className="h-4 w-4" />
                 </button>
@@ -2265,7 +2215,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                       <input
                         ref={tabFileInputRef}
                         type="file"
-                        accept=".doc,.docx,.xls,.xlsx,.csv,.pdf,.txt,.png,.jpg,.jpeg,.webp"
+                        accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.txt,.md,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif"
                         className="hidden"
                         onChange={handleTabFileSelect}
                       />
@@ -2281,7 +2231,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                             : 'Bấm để chọn tệp Word, Excel, PDF hoặc Ảnh'}
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          Hỗ trợ .doc, .docx, .xls, .xlsx, .pdf (tệp nhẹ &le; 58KB) &amp; Ảnh (tự động nén)
+                          Hỗ trợ .pdf, .doc/.docx, .ppt/.pptx, .xls/.xlsx, .zip, Ảnh... (tối đa &lt; 4.5MB)
                         </p>
                       </div>
 
