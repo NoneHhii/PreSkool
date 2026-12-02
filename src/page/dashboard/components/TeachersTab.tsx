@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import PageHeader from '../../../components/common/PageHeader';
 import Button from '../../../components/common/Button';
+import { SearchableSelect } from '../../../components/common/SearchableSelect';
 import {
   ACADEMIC_DEGREE_LABELS,
   POSITION_LABELS,
@@ -613,34 +614,38 @@ export default function TeachersTab() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-gray-700">Khoa / Viện Trực Thuộc</label>
-                  <select
+                  <SearchableSelect
+                    minItemsForSearch={0}
                     value={hrForm.facultyId}
-                    onChange={(e) => setHrForm({ ...hrForm, facultyId: e.target.value, departmentId: '' })}
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                  >
-                    <option value="">-- Chưa chọn Khoa --</option>
-                    {faculties.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.code} - {f.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setHrForm({ ...hrForm, facultyId: val, departmentId: '' })}
+                    placeholder="-- Chưa chọn Khoa --"
+                    searchPlaceholder="Tìm theo mã hoặc tên khoa..."
+                    options={[
+                      { value: '', label: '-- Chưa chọn Khoa --' },
+                      ...faculties.map((f) => ({
+                        value: f.id,
+                        label: `${f.code} - ${f.name}`,
+                      })),
+                    ]}
+                  />
                 </div>
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-gray-700">Bộ Môn</label>
-                  <select
+                  <SearchableSelect
+                    minItemsForSearch={0}
                     value={hrForm.departmentId}
-                    onChange={(e) => setHrForm({ ...hrForm, departmentId: e.target.value })}
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                  >
-                    <option value="">-- Chưa chọn Bộ môn --</option>
-                    {hrModalDepartments.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.code} - {d.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setHrForm({ ...hrForm, departmentId: val })}
+                    placeholder="-- Chưa chọn Bộ môn --"
+                    searchPlaceholder="Tìm theo mã hoặc tên bộ môn..."
+                    options={[
+                      { value: '', label: '-- Chưa chọn Bộ môn --' },
+                      ...hrModalDepartments.map((d) => ({
+                        value: d.id,
+                        label: `${d.code} - ${d.name}`,
+                      })),
+                    ]}
+                  />
                 </div>
               </div>
 

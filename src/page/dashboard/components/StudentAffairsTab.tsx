@@ -5,6 +5,7 @@ import {
   type TrainingPointData,
 } from '../../../services/affairs.service';
 import { studentService } from '../../../services/student.service';
+import { advisorService } from '../../../services/advisor.service';
 import { getApiErrorMessage } from '../../../utils/apiError';
 import { SearchableSelect } from '../../../components/common/SearchableSelect';
 import {
@@ -18,6 +19,7 @@ export default function StudentAffairsTab({ user }: { user: any }) {
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER';
   const isStudent = user?.role === 'STUDENT';
+  const [isAdvisor, setIsAdvisor] = useState(false);
 
   const [activeSubTab, setActiveSubTab] = useState<'requests' | 'training_points'>('requests');
 
@@ -94,12 +96,25 @@ export default function StudentAffairsTab({ user }: { user: any }) {
     fetchRequests();
 
     if (isStudent) {
+      setIsAdvisor(false);
       const myStId = user?.student?.id;
       if (myStId) {
         setSelectedStudentId(myStId);
         fetchTrainingPoints(myStId);
       }
     } else {
+      if (isTeacher) {
+        advisorService
+          .getAdvisedClasses()
+          .then((res) => {
+            const advised = res?.data?.data ?? res?.data;
+            setIsAdvisor(Array.isArray(advised) && advised.length > 0);
+          })
+          .catch(() => setIsAdvisor(false));
+      } else {
+        setIsAdvisor(false);
+      }
+
       studentService
         .getStudents({ limit: 500 })
         .then((res) => {
@@ -110,14 +125,17 @@ export default function StudentAffairsTab({ user }: { user: any }) {
             res?.data;
           const list = Array.isArray(raw) ? raw : [];
           setStudentsLookup(list);
-          if (list.length > 0 && !selectedStudentId) {
-            setSelectedStudentId(list[0].id);
-            fetchTrainingPoints(list[0].id);
+          if (list.length > 0) {
+            setSelectedStudentId((prev) => {
+              const targetId = prev || list[0].id;
+              if (!prev) fetchTrainingPoints(list[0].id);
+              return targetId;
+            });
           }
         })
         .catch(() => {});
     }
-  }, [isStudent, user?.student?.id, fetchRequests, fetchTrainingPoints, selectedStudentId]);
+  }, [isStudent, isTeacher, user?.student?.id, fetchRequests, fetchTrainingPoints]);
 
   const handleRequestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -182,10 +200,12 @@ export default function StudentAffairsTab({ user }: { user: any }) {
 
   const handleUpdateRequestStatus = async (reqId: string, status: 'APPROVED' | 'REJECTED') => {
     setMessage(null);
-    const feedback =
-      status === 'APPROVED'
-        ? 'Đã phê duyệt yêu cầu.'
-        : window.prompt('Nhập lý do từ chối yêu cầu (nếu có):') || 'Yêu cầu chưa đạt điều kiện.';
+    let feedback = 'Đã phê duyệt yêu cầu.';
+    if (status === 'REJECTED') {
+      const input = window.prompt('Nhập lý do từ chối yêu cầu (nếu có):');
+      if (input === null) return;
+      feedback = input.trim() || 'Yêu cầu chưa đạt điều kiện.';
+    }
     try {
       const res = await affairsService.updateRequestStatus(reqId, { status, feedback });
       setMessage({
@@ -345,7 +365,7 @@ export default function StudentAffairsTab({ user }: { user: any }) {
                           </span>
                         </td>
                         <td className="py-3.5 px-4 text-right">
-                          {(isAdmin || isTeacher) && r.status === 'PENDING' ? (
+                          {(isAdmin || isAdvisor) && r.status === 'PENDING' ? (
                             <div className="flex items-center justify-end gap-1.5">
                               <button
                                 onClick={() => handleUpdateRequestStatus(r.id, 'APPROVED')}

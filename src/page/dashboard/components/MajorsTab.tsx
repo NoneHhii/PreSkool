@@ -1,10 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { academicService, type Major, type Faculty } from '../../../services/academic.service';
 import { GraduationCap, AlertCircle, CheckCircle, X } from 'lucide-react';
 import PageHeader from '../../../components/common/PageHeader';
 import DataTable, { type Column } from '../../../components/common/DataTable';
 import StatusBadge from '../../../components/common/StatusBadge';
 import Button from '../../../components/common/Button';
+import { SearchableSelect } from '../../../components/common/SearchableSelect';
+import { getApiErrorMessage } from '../../../utils/apiError';
+
+const normalizeCode = (s: string) => s.trim().toUpperCase();
+const normalizeName = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
 
 export default function MajorsTab() {
   const [majors, setMajors] = useState<Major[]>([]);
@@ -14,6 +19,7 @@ export default function MajorsTab() {
 
   const [formData, setFormData] = useState({ code: '', name: '', facultyId: '' });
   const [submitLoading, setSubmitLoading] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -36,18 +42,46 @@ export default function MajorsTab() {
     }
   };
 
+  const duplicateMajorCode = useMemo(() => {
+    const code = normalizeCode(formData.code);
+    if (!code) return null;
+    return majors.find((m) => normalizeCode(m.code || '') === code) || null;
+  }, [majors, formData.code]);
+
+  const duplicateMajorName = useMemo(() => {
+    const name = normalizeName(formData.name);
+    if (!name) return null;
+    return majors.find((m) => normalizeName(m.name || '') === name) || null;
+  }, [majors, formData.name]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
+
+    if (duplicateMajorCode) {
+      setModalError(`Mã ngành "${duplicateMajorCode.code}" đã tồn tại (${duplicateMajorCode.name}).`);
+      return;
+    }
+    if (duplicateMajorName) {
+      setModalError(`Tên ngành "${duplicateMajorName.name}" đã tồn tại (mã ${duplicateMajorName.code}).`);
+      return;
+    }
+
     setSubmitLoading(true);
     setMessage(null);
     try {
-      await academicService.createMajor(formData);
+      const payload = {
+        ...formData,
+        code: formData.code.trim(),
+        name: formData.name.trim().replace(/\s+/g, ' '),
+      };
+      await academicService.createMajor(payload);
       setMessage({ type: 'success', text: 'Tạo Ngành học mới thành công!' });
       setFormData({ code: '', name: '', facultyId: '' });
       setShowModal(false);
       fetchData();
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.response?.data?.message || 'Không thể tạo Ngành học' });
+      setModalError(getApiErrorMessage(err, 'Không thể tạo Ngành học'));
     } finally {
       setSubmitLoading(false);
     }
@@ -97,7 +131,10 @@ export default function MajorsTab() {
           { label: 'Majors' },
         ]}
         actionLabel="Thêm Ngành Mới"
-        onActionClick={() => setShowModal(true)}
+        onActionClick={() => {
+          setModalError(null);
+          setShowModal(true);
+        }}
         onRefresh={fetchData}
       />
 
@@ -140,16 +177,35 @@ export default function MajorsTab() {
             </div>
 
             <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+              {modalError && (
+                <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{modalError}</span>
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-gray-700">Mã Ngành (Code) *</label>
                 <input
                   required
                   value={formData.code}
-                  onChange={(e) => setFormData({ ...formData, code: e.target.value })}
+                  onChange={(e) => {
+                    setFormData({ ...formData, code: e.target.value });
+                    if (modalError) setModalError(null);
+                  }}
                   type="text"
                   placeholder="Ví dụ: SE, CS, IT, AI..."
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"
+                  className={`w-full rounded-lg border px-3.5 py-2 text-xs text-gray-800 outline-none focus:ring-2 ${
+                    duplicateMajorCode
+                      ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500 focus:ring-rose-100'
+                      : 'border-gray-200 bg-gray-50/50 focus:border-blue-500 focus:bg-white focus:ring-blue-100'
+                  }`}
                 />
+                {duplicateMajorCode && (
+                  <p className="text-[11px] font-medium text-rose-600">
+                    Trùng mã với ngành {duplicateMajorCode.code} ({duplicateMajorCode.name}).
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -157,28 +213,39 @@ export default function MajorsTab() {
                 <input
                   required
                   value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  onChange={(e) => {
+                    setFormData({ ...formData, name: e.target.value });
+                    if (modalError) setModalError(null);
+                  }}
                   type="text"
                   placeholder="Kỹ Thuật Phần Mềm..."
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"
+                  className={`w-full rounded-lg border px-3.5 py-2 text-xs text-gray-800 outline-none focus:ring-2 ${
+                    duplicateMajorName
+                      ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500 focus:ring-rose-100'
+                      : 'border-gray-200 bg-gray-50/50 focus:border-blue-500 focus:bg-white focus:ring-blue-100'
+                  }`}
                 />
+                {duplicateMajorName && (
+                  <p className="text-[11px] font-medium text-rose-600">
+                    Tên ngành đã tồn tại (mã {duplicateMajorName.code}).
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-gray-700">Thuộc Khoa / Viện *</label>
-                <select
+                <SearchableSelect
                   required
+                  minItemsForSearch={0}
                   value={formData.facultyId}
-                  onChange={(e) => setFormData({ ...formData, facultyId: e.target.value })}
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"
-                >
-                  <option value="" disabled>-- Chọn Khoa Trực Thuộc --</option>
-                  {faculties.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name} ({f.code})
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setFormData({ ...formData, facultyId: val })}
+                  placeholder="-- Chọn Khoa Trực Thuộc --"
+                  searchPlaceholder="Tìm theo mã hoặc tên khoa..."
+                  options={faculties.map((f) => ({
+                    value: f.id,
+                    label: `${f.name} (${f.code})`,
+                  }))}
+                />
               </div>
 
               <div className="flex items-center justify-end gap-2 border-t border-gray-100 pt-4">
@@ -191,7 +258,7 @@ export default function MajorsTab() {
                 </Button>
                 <Button
                   type="submit"
-                  disabled={!formData.facultyId}
+                  disabled={!formData.facultyId || Boolean(duplicateMajorCode) || Boolean(duplicateMajorName)}
                   isLoading={submitLoading}
                 >
                   Lưu Ngành Học

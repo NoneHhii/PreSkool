@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   financeService,
   type TuitionConfigData,
@@ -154,6 +154,34 @@ export default function TuitionTab({ user }: TuitionTabProps) {
     fetchConfigs();
     fetchAdminLookups();
   }, [isTeacher, isAdmin, fetchConfigs, fetchAdminLookups]);
+
+  const studentInvoiceSummary = useMemo(() => {
+    let totalTuition = 0;
+    let totalExtraFees = 0;
+    let totalPaid = 0;
+    let totalDebt = 0;
+    let totalCredits = 0;
+
+    invoices.forEach((inv) => {
+      const extraSum = Array.isArray(inv.extraFees)
+        ? inv.extraFees.reduce((s: number, f: any) => s + Number(f.amount || 0), 0)
+        : 0;
+      const totalAmt = Number(inv.totalAmount || 0);
+      const paidAmt = Number(inv.paidAmount || 0);
+      const remAmt =
+        inv.remainingAmount !== undefined && inv.remainingAmount !== null
+          ? Number(inv.remainingAmount)
+          : Math.max(0, totalAmt - paidAmt);
+
+      totalExtraFees += extraSum;
+      totalTuition += Math.max(0, totalAmt - extraSum);
+      totalPaid += paidAmt;
+      totalDebt += remAmt;
+      totalCredits += Number(inv.totalCredits || 0);
+    });
+
+    return { totalTuition, totalExtraFees, totalPaid, totalDebt, totalCredits };
+  }, [invoices]);
 
   if (isTeacher) {
     return (
@@ -489,92 +517,283 @@ export default function TuitionTab({ user }: TuitionTabProps) {
             </div>
           )}
 
-          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-            {loadingInvoices ? (
-              <div className="p-10 text-center text-sm text-gray-500">Đang tải danh sách hóa đơn...</div>
-            ) : invoices.length === 0 ? (
-              <div className="p-10 text-center text-sm text-gray-400">
-                Chưa có hóa đơn học phí nào được phát hành.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-sm">
-                  <thead>
-                    <tr className="bg-gray-50 border-b border-gray-100 text-gray-500 font-semibold">
-                      <th className="py-3.5 px-4">Số Phiếu / Kỳ</th>
-                      <th className="py-3.5 px-4">Sinh Viên</th>
-                      <th className="py-3.5 px-4">Tín Chỉ</th>
-                      <th className="py-3.5 px-4">Đơn Giá / TC</th>
-                      <th className="py-3.5 px-4">Tổng / Còn Nợ</th>
-                      <th className="py-3.5 px-4">Trạng Thái</th>
-                      <th className="py-3.5 px-4 text-right">Thao Tác</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {invoices.map((inv) => {
-                      const remaining =
-                        inv.remainingAmount ??
-                        Math.max(0, Number(inv.totalAmount || 0) - Number(inv.paidAmount || 0));
-                      const stName =
-                        inv.student?.user?.profile?.fullName || inv.studentName || 'Sinh viên';
-                      const stCode = inv.student?.studentCode || inv.studentCode || '—';
-                      const stCohort = inv.student?.cohort || inv.cohort || '';
+          {isStudent ? (
+            <div className="space-y-4">
+              {loadingInvoices ? (
+                <div className="bg-white rounded-2xl border border-gray-100 p-10 text-center text-sm text-gray-500">
+                  Đang tải công nợ học phí...
+                </div>
+              ) : invoices.length === 0 ? (
+                <div className="bg-white rounded-2xl border border-gray-100 p-10 text-center text-sm text-gray-400">
+                  Chưa có hóa đơn học phí nào được phát hành.
+                </div>
+              ) : (
+                <>
+                  {invoices.map((inv) => {
+                    const remaining =
+                      inv.remainingAmount ??
+                      Math.max(0, Number(inv.totalAmount || 0) - Number(inv.paidAmount || 0));
+                    const items: any[] = Array.isArray(inv.items) ? inv.items : [];
+                    const extraFees: any[] = Array.isArray(inv.extraFees) ? inv.extraFees : [];
 
-                      return (
-                        <tr key={inv.id} className="hover:bg-gray-50/50 transition">
-                          <td className="py-3.5 px-4">
-                            <div className="font-mono font-bold text-gray-900">
-                              {inv.invoiceNumber || inv.id.slice(0, 8)}
-                            </div>
-                            <div className="text-xs text-gray-400">
-                              HK{inv.semester} ({inv.academicYear})
-                            </div>
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <div className="font-semibold text-gray-900">{stName}</div>
-                            <div className="text-xs text-gray-400 font-mono">
-                              {stCode} {stCohort ? `(${stCohort})` : ''}
-                            </div>
-                          </td>
-                          <td className="py-3.5 px-4 font-bold text-blue-600">{inv.totalCredits} TC</td>
-                          <td className="py-3.5 px-4 text-gray-600">{formatCurrency(inv.pricePerCredit)}</td>
-                          <td className="py-3.5 px-4">
-                            <div className="font-extrabold text-gray-900">{formatCurrency(inv.totalAmount)}</div>
-                            {remaining > 0 && (
-                              <div className="text-xs text-rose-600 font-semibold">
-                                Còn lại: {formatCurrency(remaining)}
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-3.5 px-4">{renderStatusBadge(inv.status)}</td>
-                          <td className="py-3.5 px-4 text-right">
-                            <div className="flex items-center justify-end gap-2">
+                    return (
+                      <div
+                        key={inv.id}
+                        className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden"
+                      >
+                        <div className="bg-sky-50 border-b border-sky-100 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 flex-wrap">
+                            <span className="text-xs font-bold text-sky-900">
+                              Đợt: HK{inv.semester} ({inv.academicYear})
+                            </span>
+                            <span className="font-mono text-xs text-gray-500">
+                              Phiếu #{inv.invoiceNumber || inv.id.slice(0, 8)}
+                            </span>
+                            {renderStatusBadge(inv.status)}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setDetailInvoice(inv)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                            >
+                              <FileText className="w-3.5 h-3.5" /> Chi tiết
+                            </button>
+                            {inv.status !== 'PAID' && remaining > 0 && (
                               <button
-                                type="button"
-                                onClick={() => setDetailInvoice(inv)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                                onClick={() => openPaymentModal(inv)}
+                                className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition shadow-xs flex items-center gap-1 cursor-pointer"
                               >
-                                <FileText className="w-3.5 h-3.5" /> Chi tiết
+                                <CreditCard className="w-3.5 h-3.5" /> Thanh Toán
                               </button>
-                              {inv.status !== 'PAID' && remaining > 0 && (
-                                <button
-                                  onClick={() => openPaymentModal(inv)}
-                                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition shadow-xs flex items-center gap-1 cursor-pointer"
-                                >
-                                  <CreditCard className="w-3.5 h-3.5" />{' '}
-                                  {isStudent ? 'Thanh Toán' : 'Gạch Nợ'}
-                                </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse text-xs">
+                            <thead>
+                              <tr className="bg-gray-50 border-b border-gray-100 text-gray-500 font-semibold">
+                                <th className="py-2.5 px-3 text-center w-12">STT</th>
+                                <th className="py-2.5 px-3">Mã Lớp HP</th>
+                                <th className="py-2.5 px-3">Nội Dung Thu (Môn Học / Khoản Thu)</th>
+                                <th className="py-2.5 px-3 text-center">Số TC</th>
+                                <th className="py-2.5 px-3 text-right">Đơn Giá</th>
+                                <th className="py-2.5 px-3 text-right">Mức Phí (VNĐ)</th>
+                                <th className="py-2.5 px-3 text-center">Trạng Thái</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-100">
+                              {items.length > 0 ? (
+                                items.map((it: any, idx: number) => (
+                                  <tr key={idx} className="hover:bg-gray-50/50">
+                                    <td className="py-2.5 px-3 text-center text-gray-500">{idx + 1}</td>
+                                    <td className="py-2.5 px-3 font-mono font-semibold text-blue-600">
+                                      {it.classCode || '—'}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-medium text-gray-900">
+                                      {it.courseName || 'Học phần đăng ký'}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-center font-semibold">{it.credits ?? 0}</td>
+                                    <td className="py-2.5 px-3 text-right text-gray-500">
+                                      {formatCurrency(inv.pricePerCredit)}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-right font-semibold text-gray-900">
+                                      {formatCurrency(it.subtotal)}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-center text-gray-600">
+                                      {inv.status === 'PAID' ? 'Đã nộp' : 'Học phí tín chỉ'}
+                                    </td>
+                                  </tr>
+                                ))
+                              ) : (
+                                <tr>
+                                  <td className="py-2.5 px-3 text-center text-gray-500">1</td>
+                                  <td className="py-2.5 px-3 font-mono text-gray-500">
+                                    HK{inv.semester}
+                                  </td>
+                                  <td className="py-2.5 px-3 font-medium text-gray-900">
+                                    Học phí tín chỉ học kỳ {inv.semester} ({inv.academicYear})
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center font-semibold">{inv.totalCredits}</td>
+                                  <td className="py-2.5 px-3 text-right text-gray-500">
+                                    {formatCurrency(inv.pricePerCredit)}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-semibold text-gray-900">
+                                    {formatCurrency(inv.totalAmount)}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center">{renderStatusBadge(inv.status)}</td>
+                                </tr>
                               )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+
+                              {extraFees.map((f: any, idx: number) => (
+                                <tr key={`extra-${idx}`} className="bg-amber-50/30 hover:bg-amber-50/50">
+                                  <td className="py-2.5 px-3 text-center text-gray-500">
+                                    {(items.length || 1) + idx + 1}
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono text-amber-700">PHU_THU</td>
+                                  <td className="py-2.5 px-3 font-medium text-gray-900">{f.name}</td>
+                                  <td className="py-2.5 px-3 text-center">—</td>
+                                  <td className="py-2.5 px-3 text-right">—</td>
+                                  <td className="py-2.5 px-3 text-right font-semibold text-gray-900">
+                                    {formatCurrency(f.amount)}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center text-amber-700">Khoản thu khác</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                            <tfoot>
+                              <tr className="bg-gray-50 border-t border-gray-200 font-bold text-gray-900">
+                                <td colSpan={3} className="py-2.5 px-3 text-right">
+                                  Tổng kết đợt HK{inv.semester}:
+                                </td>
+                                <td className="py-2.5 px-3 text-center text-blue-700">
+                                  {inv.totalCredits} TC
+                                </td>
+                                <td className="py-2.5 px-3 text-right text-gray-500">
+                                  Đã nộp: {formatCurrency(inv.paidAmount || 0)}
+                                </td>
+                                <td className="py-2.5 px-3 text-right text-gray-900">
+                                  {formatCurrency(inv.totalAmount)}
+                                </td>
+                                <td className="py-2.5 px-3 text-center">
+                                  {remaining > 0 ? (
+                                    <span className="text-rose-600">Nợ: {formatCurrency(remaining)}</span>
+                                  ) : (
+                                    <span className="text-emerald-600">Hoàn tất</span>
+                                  )}
+                                </td>
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Bottom Grand Summary Bar */}
+                  <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-xs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                    <div>
+                      <span className="text-gray-500">Tổng học phí: </span>
+                      <strong className="text-sm font-extrabold text-gray-900">
+                        {formatCurrency(studentInvoiceSummary.totalTuition)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-gray-500">Tổng khoản thu khác: </span>
+                      <strong className="text-sm font-extrabold text-amber-700">
+                        {formatCurrency(studentInvoiceSummary.totalExtraFees)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-gray-500">Tổng đã nộp: </span>
+                      <strong className="text-sm font-extrabold text-emerald-700">
+                        {formatCurrency(studentInvoiceSummary.totalPaid)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-gray-500">Tổng công nợ học phí: </span>
+                      <strong
+                        className={`text-sm font-extrabold ${
+                          studentInvoiceSummary.totalDebt > 0 ? 'text-rose-600' : 'text-emerald-700'
+                        }`}
+                      >
+                        {formatCurrency(studentInvoiceSummary.totalDebt)}{' '}
+                        {studentInvoiceSummary.totalDebt > 0 ? '(Còn nợ)' : '(Đã đủ)'}
+                      </strong>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+              {loadingInvoices ? (
+                <div className="p-10 text-center text-sm text-gray-500">Đang tải danh sách hóa đơn...</div>
+              ) : invoices.length === 0 ? (
+                <div className="p-10 text-center text-sm text-gray-400">
+                  Chưa có hóa đơn học phí nào được phát hành.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-sm">
+                    <thead>
+                      <tr className="bg-gray-50 border-b border-gray-100 text-gray-500 font-semibold">
+                        <th className="py-3.5 px-4">Số Phiếu / Kỳ</th>
+                        <th className="py-3.5 px-4">Sinh Viên</th>
+                        <th className="py-3.5 px-4">Tín Chỉ</th>
+                        <th className="py-3.5 px-4">Đơn Giá / TC</th>
+                        <th className="py-3.5 px-4">Tổng / Còn Nợ</th>
+                        <th className="py-3.5 px-4">Trạng Thái</th>
+                        <th className="py-3.5 px-4 text-right">Thao Tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {invoices.map((inv) => {
+                        const remaining =
+                          inv.remainingAmount ??
+                          Math.max(0, Number(inv.totalAmount || 0) - Number(inv.paidAmount || 0));
+                        const stName =
+                          inv.student?.user?.profile?.fullName || inv.studentName || 'Sinh viên';
+                        const stCode = inv.student?.studentCode || inv.studentCode || '—';
+                        const stCohort = inv.student?.cohort || inv.cohort || '';
+
+                        return (
+                          <tr key={inv.id} className="hover:bg-gray-50/50 transition">
+                            <td className="py-3.5 px-4">
+                              <div className="font-mono font-bold text-gray-900">
+                                {inv.invoiceNumber || inv.id.slice(0, 8)}
+                              </div>
+                              <div className="text-xs text-gray-400">
+                                HK{inv.semester} ({inv.academicYear})
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <div className="font-semibold text-gray-900">{stName}</div>
+                              <div className="text-xs text-gray-400 font-mono">
+                                {stCode} {stCohort ? `(${stCohort})` : ''}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4 font-bold text-blue-600">{inv.totalCredits} TC</td>
+                            <td className="py-3.5 px-4 text-gray-600">{formatCurrency(inv.pricePerCredit)}</td>
+                            <td className="py-3.5 px-4">
+                              <div className="font-extrabold text-gray-900">{formatCurrency(inv.totalAmount)}</div>
+                              {remaining > 0 && (
+                                <div className="text-xs text-rose-600 font-semibold">
+                                  Còn lại: {formatCurrency(remaining)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4">{renderStatusBadge(inv.status)}</td>
+                            <td className="py-3.5 px-4 text-right">
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setDetailInvoice(inv)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                                >
+                                  <FileText className="w-3.5 h-3.5" /> Chi tiết
+                                </button>
+                                {inv.status !== 'PAID' && remaining > 0 && (
+                                  <button
+                                    onClick={() => openPaymentModal(inv)}
+                                    className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition shadow-xs flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <CreditCard className="w-3.5 h-3.5" /> Gạch Nợ
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -908,18 +1127,20 @@ export default function TuitionTab({ user }: TuitionTabProps) {
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-gray-700 mb-1">Lọc theo Ngành (tuỳ chọn)</label>
-                    <select
+                    <SearchableSelect
+                      minItemsForSearch={0}
                       value={generateForm.majorId}
-                      onChange={(e) => setGenerateForm({ ...generateForm, majorId: e.target.value })}
-                      className="w-full px-3 py-2 border border-gray-200 rounded-xl bg-white"
-                    >
-                      <option value="">Tất cả ngành</option>
-                      {majors.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setGenerateForm({ ...generateForm, majorId: val })}
+                      placeholder="Tất cả ngành"
+                      searchPlaceholder="Tìm theo mã hoặc tên ngành..."
+                      options={[
+                        { value: '', label: 'Tất cả ngành' },
+                        ...majors.map((m) => ({
+                          value: m.id,
+                          label: `${m.code} - ${m.name}`,
+                        })),
+                      ]}
+                    />
                   </div>
                 </div>
               )}

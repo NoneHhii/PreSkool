@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { academicService, type Class, type Course, type HomeroomClass, type Major, type Department } from '../../../services/academic.service';
 import { teacherService } from '../../../services/teacher.service';
+import { getApiErrorMessage } from '../../../utils/apiError';
 import {
   Layers,
   AlertCircle,
@@ -41,6 +42,9 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
   })();
   const isAdmin = currentUser?.role === 'ADMIN';
   const isTeacher = currentUser?.role === 'TEACHER';
+  const isAcademicLeader =
+    isAdmin ||
+    ['HEAD_OF_DEPARTMENT', 'DEAN', 'VICE_DEAN'].includes(currentUser?.teacher?.position || '');
 
   const [classes, setClasses] = useState<Class[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
@@ -75,6 +79,7 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
   const [assignTeacherLoading, setAssignTeacherLoading] = useState(false);
   const [autoAssignTeachersLoading, setAutoAssignTeachersLoading] = useState(false);
+  const [initPracticeLoadingId, setInitPracticeLoadingId] = useState<string | null>(null);
   const [autoAssignTeacherReport, setAutoAssignTeacherReport] = useState<{
     message?: string;
     assignedCount: number;
@@ -343,6 +348,33 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
   const getStudentCount = (cls: Class) => {
     const students = getClassStudents(cls);
     return Math.max(students.length, cls.students?.length || 0);
+  };
+
+  const handleInitPracticeGroups = async (cls: Class) => {
+    const existingCount = cls.practiceGroups?.length || 0;
+    const confirmMsg =
+      existingCount > 0
+        ? `Lớp ${cls.code} đã có ${existingCount} nhóm thực hành. Bạn có muốn khởi tạo / đồng bộ lại 2 nhóm TH1 & TH2 mặc định không?`
+        : `Khởi tạo 2 nhóm thực hành (TH1 & TH2) và chia đôi sĩ số cho lớp ${cls.code}?`;
+    if (!window.confirm(confirmMsg)) return;
+
+    setInitPracticeLoadingId(cls.id);
+    setMessage(null);
+    try {
+      const res = await academicService.initPracticeGroups(cls.id);
+      setMessage({
+        type: 'success',
+        text: res?.message || `Đã khởi tạo nhóm thực hành TH1 / TH2 cho lớp ${cls.code}!`,
+      });
+      await fetchData();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, `Không thể khởi tạo nhóm thực hành cho lớp ${cls.code}.`),
+      });
+    } finally {
+      setInitPracticeLoadingId(null);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -627,11 +659,6 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
           title="Bấm để xem danh sách sinh viên của lớp"
         >
           <span>{row.code}</span>
-          {isTeacher && isMyClass(row) && (
-            <span className="rounded bg-emerald-100 px-1 py-0.2 text-[9px] font-bold text-emerald-800">
-              Tôi dạy
-            </span>
-          )}
         </button>
       ),
     },
@@ -643,7 +670,14 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
       searchValue: (row) => `${row.course?.code || ''} ${row.course?.name || ''}`,
       render: (row) => (
         <div>
-          <div className="font-semibold text-gray-900">{row.course?.code}</div>
+          <div className="font-semibold text-gray-900">
+            {row.course?.code}
+            {row.course?.credits !== undefined && (
+              <span className="ml-1.5 text-[11px] font-medium text-gray-500">
+                ({row.course.credits} TC)
+              </span>
+            )}
+          </div>
           <div className="text-xs text-gray-500">{row.course?.name}</div>
         </div>
       ),
@@ -733,23 +767,31 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
         </button>
       ),
     },
-    {
-      key: 'assignmentStatus',
-      header: 'Trạng Thái Phân Công',
-      sortable: true,
-      sortValue: (row) => row.assignmentStatus || (row.teacherId || row.teacher ? 'DEPARTMENT_ASSIGNING' : 'UNASSIGNED'),
-      render: (row) => {
-        const meta = getAssignmentStatusMeta(row.assignmentStatus, Boolean(row.teacherId || row.teacher));
-        return (
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${meta.badgeClass}`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
-            <span>{meta.label}</span>
-          </span>
-        );
-      },
-    },
+    ...(isAcademicLeader
+      ? [
+          {
+            key: 'assignmentStatus',
+            header: 'Trạng Thái Phân Công',
+            sortable: true,
+            sortValue: (row: Class) =>
+              row.assignmentStatus || (row.teacherId || row.teacher ? 'DRAFT' : 'UNASSIGNED'),
+            render: (row: Class) => {
+              const meta = getAssignmentStatusMeta(
+                row.assignmentStatus,
+                Boolean(row.teacherId || row.teacher)
+              );
+              return (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${meta.badgeClass}`}
+                >
+                  <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
+                  <span>{meta.label}</span>
+                </span>
+              );
+            },
+          },
+        ]
+      : []),
     {
       key: 'enroll',
       header: isTeacher ? 'Tác Vụ Giảng Dạy' : 'Quản Trị Lớp Học Phần',
@@ -818,6 +860,22 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
                 <UserPlus className="h-3.5 w-3.5" />
                 <span>Gán SV</span>
               </button>
+              <button
+                type="button"
+                disabled={initPracticeLoadingId === row.id}
+                onClick={() => handleInitPracticeGroups(row)}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2 py-1 text-xs font-medium text-amber-700 hover:bg-amber-100 transition disabled:opacity-50 cursor-pointer"
+                title="Khởi tạo / đồng bộ 2 nhóm thực hành TH1 & TH2"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                <span>
+                  {initPracticeLoadingId === row.id
+                    ? 'Đang tách...'
+                    : row.practiceGroups && row.practiceGroups.length > 0
+                    ? `TH (${row.practiceGroups.length})`
+                    : 'Tách TH'}
+                </span>
+              </button>
             </>
           )}
         </div>
@@ -850,21 +908,25 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
         options: academicYears.map((y) => ({ value: y, label: y })),
         match: (row, val) => row.academicYear === val,
       },
-      {
-        key: 'assignmentStatus',
-        label: 'Trạng Thái Phân Công',
-        options: [
-          { value: 'UNASSIGNED', label: 'Chưa giao' },
-          { value: 'DRAFT', label: 'BM đang xếp' },
-          { value: 'PENDING_DEAN', label: 'Chờ Khoa duyệt' },
-          { value: 'APPROVED', label: 'Đã duyệt' },
-          { value: 'REJECTED', label: 'Yêu cầu sửa' },
-        ],
-        match: (row, val) => {
-          const eff = row.assignmentStatus || (row.teacherId || row.teacher ? 'DRAFT' : 'UNASSIGNED');
-          return eff === val;
-        },
-      },
+      ...(isAcademicLeader
+        ? [
+            {
+              key: 'assignmentStatus',
+              label: 'Trạng Thái Phân Công',
+              options: [
+                { value: 'UNASSIGNED', label: 'Chưa giao' },
+                { value: 'DRAFT', label: 'BM đang xếp' },
+                { value: 'PENDING_DEAN', label: 'Chờ Khoa duyệt' },
+                { value: 'APPROVED', label: 'Đã duyệt' },
+                { value: 'REJECTED', label: 'Yêu cầu sửa' },
+              ],
+              match: (row: Class, val: string) => {
+                const eff = row.assignmentStatus || (row.teacherId || row.teacher ? 'DRAFT' : 'UNASSIGNED');
+                return eff === val;
+              },
+            },
+          ]
+        : []),
     ];
     if (departments.length > 0) {
       list.unshift({
@@ -875,7 +937,7 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
       });
     }
     return list;
-  }, [classes, courses, departments]);
+  }, [classes, courses, departments, isAcademicLeader]);
 
   return (
     <div className="space-y-6">

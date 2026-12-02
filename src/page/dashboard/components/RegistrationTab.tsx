@@ -1,15 +1,19 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   registrationService,
   type RegistrationPeriod,
   type RegistrationPeriodData,
   type AvailableClassItem,
+  type PracticeGroupItem,
 } from '../../../services/registration.service';
 import {
   academicService,
   type Class,
   type HomeroomClass,
+  type MyCurriculumResponse,
+  type CurriculumCourseItem,
 } from '../../../services/academic.service';
+import { examinationService } from '../../../services/examination.service';
 import { studentService } from '../../../services/student.service';
 import { getApiErrorMessage } from '../../../utils/apiError';
 import { SearchableSelect } from '../../../components/common/SearchableSelect';
@@ -46,6 +50,20 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
   const [blockReason, setBlockReason] = useState<string | null>(null);
   const [classList, setClassList] = useState<AvailableClassItem[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
+  const [hideConflicts, setHideConflicts] = useState(false);
+  const [selectedPeriodId, setSelectedPeriodId] = useState<string>('');
+  const [registrationMode, setRegistrationMode] = useState<'NEW' | 'RETAKE' | 'IMPROVE'>('NEW');
+  const [selectedCourseId, setSelectedCourseId] = useState<string>('');
+  const [myCurriculum, setMyCurriculum] = useState<MyCurriculumResponse | null>(null);
+  const [passedCourseIds, setPassedCourseIds] = useState<Set<string>>(new Set());
+  const [passedCourseCodes, setPassedCourseCodes] = useState<Set<string>>(new Set());
+  const [failedCourseIds, setFailedCourseIds] = useState<Set<string>>(new Set());
+  const [inProgressCourseKeys, setInProgressCourseKeys] = useState<Set<string>>(new Set());
+  const [includeOutsideCurriculum, setIncludeOutsideCurriculum] = useState<boolean>(false);
+  const [selectedPracticeGroupByClass, setSelectedPracticeGroupByClass] = useState<
+    Record<string, string>
+  >({});
+  const [switchingGroupClassId, setSwitchingGroupClassId] = useState<string | null>(null);
   const [loadingClasses, setLoadingClasses] = useState(false);
   const [loadingPeriods, setLoadingPeriods] = useState(false);
   const [enrollingClassId, setEnrollingClassId] = useState<string | null>(null);
@@ -93,7 +111,15 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
     try {
       const res = await registrationService.getPeriods();
       const raw = res?.data?.data ?? res?.data;
-      setPeriods(Array.isArray(raw) ? raw : []);
+      const list: RegistrationPeriod[] = Array.isArray(raw) ? raw : [];
+      setPeriods(list);
+      setSelectedPeriodId((prev) => {
+        if (prev && list.some((p) => p.id === prev)) return prev;
+        const openP = list.find((p) => p.status === 'OPEN');
+        if (openP) return openP.id;
+        const upcomingP = list.find((p) => p.status === 'UPCOMING');
+        return upcomingP?.id || list[0]?.id || '';
+      });
     } catch (err: any) {
       setMessage({
         type: 'error',
@@ -104,32 +130,144 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
     }
   }, []);
 
-  const fetchAvailableClasses = useCallback(async (search?: string) => {
-    setLoadingClasses(true);
-    try {
-      const res = await registrationService.getAvailableClasses(
-        search?.trim() ? { search: search.trim() } : undefined
-      );
-      const payload = res?.data?.data ?? (res?.data as any);
-      if (payload) {
-        setActivePeriod(payload.activePeriod ?? null);
-        setCurrentEnrolledCredits(Number(payload.currentEnrolledCredits ?? 0));
-        setTuitionDebtBlocked(Boolean(payload.tuitionDebtBlocked));
-        setBlockReason(payload.blockReason ?? null);
-        setClassList(Array.isArray(payload.classes) ? payload.classes : []);
-      } else {
+  const fetchAvailableClasses = useCallback(
+    async (search?: string, academicYear?: string, semester?: number) => {
+      setLoadingClasses(true);
+      try {
+        const params: { search?: string; academicYear?: string; semester?: number } = {};
+        if (search?.trim()) params.search = search.trim();
+        if (academicYear) params.academicYear = academicYear;
+        if (semester !== undefined) params.semester = semester;
+
+        const res = await registrationService.getAvailableClasses(
+          Object.keys(params).length > 0 ? params : undefined
+        );
+        const payload = res?.data?.data ?? (res?.data as any);
+        if (payload) {
+          setActivePeriod(payload.activePeriod ?? null);
+          setCurrentEnrolledCredits(Number(payload.currentEnrolledCredits ?? 0));
+          setTuitionDebtBlocked(Boolean(payload.tuitionDebtBlocked));
+          setBlockReason(payload.blockReason ?? null);
+          setClassList(Array.isArray(payload.classes) ? payload.classes : []);
+        } else {
+          setClassList([]);
+        }
+      } catch (err: any) {
         setClassList([]);
+        setMessage({
+          type: 'error',
+          text: getApiErrorMessage(err, 'Không thể tải danh sách lớp học phần mở đăng ký.'),
+        });
+      } finally {
+        setLoadingClasses(false);
       }
-    } catch (err: any) {
-      setClassList([]);
-      setMessage({
-        type: 'error',
-        text: getApiErrorMessage(err, 'Không thể tải danh sách lớp học phần mở đăng ký.'),
+    },
+    []
+  );
+
+  const fetchStudentAcademicContext = useCallback(async () => {
+    if (isAdmin || isTeacher) return;
+    try {
+      const [curRes, gradesRes, schedRes, attRes] = await Promise.all([
+        academicService.getMyCurriculum().catch(() => null),
+        examinationService.getMyGrades().catch(() => null),
+        academicService.getStudentMySchedule().catch(() => null),
+        academicService.getMyAttendanceStats().catch(() => null),
+      ]);
+
+      const passedIds = new Set<string>();
+      const passedCodes = new Set<string>();
+      const failedIds = new Set<string>();
+      const inProgressKeys = new Set<string>();
+      const completedClassIds = new Set<string>();
+
+      const curPayload = ((curRes as any)?.data ?? curRes) as MyCurriculumResponse | null;
+      if (curPayload) {
+        setMyCurriculum(curPayload);
+        (curPayload.passedCourseIds || []).forEach((cid) => passedIds.add(String(cid)));
+        (curPayload.curriculum?.courses || []).forEach((item) => {
+          if (passedIds.has(item.courseId) && item.course?.code) {
+            passedCodes.add(String(item.course.code).toUpperCase());
+          }
+        });
+      }
+
+      const gradesPayload = gradesRes?.data?.data ?? gradesRes?.data;
+      const gradeItems: any[] = Array.isArray(gradesPayload)
+        ? gradesPayload
+        : Array.isArray(gradesPayload?.grades)
+        ? gradesPayload.grades
+        : Array.isArray(gradesPayload?.items)
+        ? gradesPayload.items
+        : Array.isArray(gradesPayload?.classes)
+        ? gradesPayload.classes
+        : [];
+
+      gradeItems.forEach((g: any) => {
+        const cid = g.classId || g.class?.id;
+        const cId = g.courseId || g.class?.courseId || g.class?.course?.id;
+        const cCode = g.courseCode || g.class?.course?.code;
+        const letter = String(g.letterGrade || '').toUpperCase();
+        const score = g.totalScore !== undefined && g.totalScore !== null ? Number(g.totalScore) : null;
+        if (cid && (score !== null || letter || g.isPassed !== undefined)) {
+          completedClassIds.add(String(cid));
+        }
+        const isPassed =
+          g.isPassed !== undefined
+            ? Boolean(g.isPassed)
+            : letter
+            ? letter !== 'F'
+            : score !== null
+            ? score >= 4.0
+            : false;
+
+        if (cId) {
+          if (isPassed) {
+            passedIds.add(String(cId));
+            failedIds.delete(String(cId));
+            if (cCode) passedCodes.add(String(cCode).toUpperCase());
+          } else if (!passedIds.has(String(cId))) {
+            failedIds.add(String(cId));
+          }
+        }
       });
-    } finally {
-      setLoadingClasses(false);
+
+      const addInProgress = (cId?: string | null, cCode?: string | null, cName?: string | null) => {
+        if (cId && !passedIds.has(String(cId)) && !failedIds.has(String(cId))) {
+          inProgressKeys.add(String(cId));
+        }
+        if (cCode && !passedCodes.has(String(cCode).toUpperCase())) {
+          inProgressKeys.add(String(cCode).trim().toUpperCase());
+        }
+        if (cName) {
+          inProgressKeys.add(String(cName).trim().toLowerCase());
+        }
+      };
+
+      const schedList = Array.isArray(schedRes?.data) ? schedRes.data : [];
+      schedList.forEach((s: any) => {
+        const clsId = s.classId || s.classInfo?.id || s.class?.id;
+        if (clsId && completedClassIds.has(String(clsId))) return;
+        const c = s.classInfo?.course || s.class?.course;
+        const cId = s.classInfo?.courseId || s.class?.courseId || c?.id;
+        addInProgress(cId, c?.code, c?.name);
+      });
+
+      const attByClass = Array.isArray(attRes?.data?.byClass) ? attRes.data.byClass : [];
+      attByClass.forEach((cls: any) => {
+        if (cls.classId && completedClassIds.has(String(cls.classId))) return;
+        const prefixCode = String(cls.classCode || '').split('_')[0];
+        addInProgress(null, prefixCode, cls.courseName);
+      });
+
+      setPassedCourseIds(passedIds);
+      setPassedCourseCodes(passedCodes);
+      setFailedCourseIds(failedIds);
+      setInProgressCourseKeys(inProgressKeys);
+    } catch {
+      // ignore optional student curriculum/grades failure
     }
-  }, []);
+  }, [isAdmin, isTeacher]);
 
   const fetchAdminLookups = useCallback(async () => {
     if (!isAdmin) return;
@@ -152,8 +290,268 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
     if (isTeacher) return;
     fetchPeriods();
     fetchAvailableClasses();
+    fetchStudentAcademicContext();
     fetchAdminLookups();
-  }, [isTeacher, fetchPeriods, fetchAvailableClasses, fetchAdminLookups]);
+  }, [isTeacher, fetchPeriods, fetchAvailableClasses, fetchStudentAcademicContext, fetchAdminLookups]);
+
+  const selectablePeriods = useMemo(() => {
+    if (periods.length === 0) return [];
+    const openPeriod = periods.find((p) => p.status === 'OPEN') || activePeriod;
+    const sorted = [...periods].sort((a, b) => {
+      if (a.academicYear !== b.academicYear) return a.academicYear.localeCompare(b.academicYear);
+      return Number(a.semester) - Number(b.semester);
+    });
+    const currentToFuture = sorted.filter((p) => {
+      if (p.status === 'OPEN' || p.status === 'UPCOMING') return true;
+      if (openPeriod) {
+        if (p.academicYear > openPeriod.academicYear) return true;
+        if (p.academicYear === openPeriod.academicYear && Number(p.semester) >= Number(openPeriod.semester)) {
+          return true;
+        }
+      }
+      return false;
+    });
+    if (currentToFuture.length > 0) return currentToFuture;
+    return [sorted[sorted.length - 1]];
+  }, [periods, activePeriod]);
+
+  const selectedPeriod = useMemo(() => {
+    return (
+      selectablePeriods.find((p) => p.id === selectedPeriodId) ||
+      periods.find((p) => p.id === selectedPeriodId) ||
+      activePeriod ||
+      null
+    );
+  }, [selectablePeriods, periods, selectedPeriodId, activePeriod]);
+
+  const isSelectedPeriodOpen = useMemo(() => {
+    return Boolean(
+      selectedPeriod &&
+        selectedPeriod.status === 'OPEN' &&
+        (!activePeriod || activePeriod.id === selectedPeriod.id)
+    );
+  }, [selectedPeriod, activePeriod]);
+
+  const curriculumCourseMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { isRequired: boolean; semester: number; course?: CurriculumCourseItem['course'] }
+    >();
+    (myCurriculum?.curriculum?.courses || []).forEach((item) => {
+      const sem = Number(item.semester ?? item.semesterNumber ?? 1) || 1;
+      const isReq = item.isRequired !== undefined ? Boolean(item.isRequired) : item.isCompulsory !== false;
+      map.set(item.courseId, {
+        isRequired: isReq,
+        semester: sem,
+        course: item.course,
+      });
+    });
+    return map;
+  }, [myCurriculum]);
+
+  const enrolledClasses = useMemo(
+    () => classList.filter((c) => c.isEnrolled),
+    [classList]
+  );
+
+  const enrolledCourseIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    enrolledClasses.forEach((cls) => {
+      if (cls.course?.id) ids.add(cls.course.id);
+    });
+    return ids;
+  }, [enrolledClasses]);
+
+  const enrolledSlotSet = useMemo(() => {
+    const slots = new Set<string>();
+    enrolledClasses.forEach((cls) => {
+      if (cls.requiresPracticeGroup && cls.practiceGroups && cls.practiceGroups.length > 0) {
+        (cls.schedules || [])
+          .filter((s) => s.sessionType !== 'PRACTICE')
+          .forEach((s) => {
+            if (s.dayOfWeek !== undefined && s.shift) {
+              slots.add(`${s.dayOfWeek}__${s.shift}`);
+            }
+          });
+        const myGroup = cls.practiceGroups.find(
+          (pg) => pg.id === cls.myPracticeGroupId || pg.isMyGroup
+        );
+        (myGroup?.schedules || []).forEach((s) => {
+          if (s.dayOfWeek !== undefined && s.shift) {
+            slots.add(`${s.dayOfWeek}__${s.shift}`);
+          }
+        });
+      } else {
+        (cls.schedules || []).forEach((s) => {
+          if (s.dayOfWeek !== undefined && s.shift) {
+            slots.add(`${s.dayOfWeek}__${s.shift}`);
+          }
+        });
+      }
+    });
+    return slots;
+  }, [enrolledClasses]);
+
+  const isPracticeGroupConflicting = useCallback(
+    (pg: PracticeGroupItem) => {
+      const reason = String(pg.disabledReason || '').toLowerCase();
+      if (reason.includes('trùng lịch') || reason.includes('conflict')) return true;
+      return (pg.schedules || []).some(
+        (s) => s.dayOfWeek !== undefined && s.shift && enrolledSlotSet.has(`${s.dayOfWeek}__${s.shift}`)
+      );
+    },
+    [enrolledSlotSet]
+  );
+
+  const isScheduleConflicting = useCallback(
+    (cls: AvailableClassItem) => {
+      if (cls.isEnrolled) return false;
+      const reason = String(cls.disabledReason || '').toLowerCase();
+      if (reason.includes('trùng lịch') || reason.includes('conflict')) return true;
+
+      if (cls.requiresPracticeGroup && cls.practiceGroups && cls.practiceGroups.length > 0) {
+        const theoryConflicts = (cls.schedules || [])
+          .filter((s) => s.sessionType !== 'PRACTICE')
+          .some(
+            (s) => s.dayOfWeek !== undefined && s.shift && enrolledSlotSet.has(`${s.dayOfWeek}__${s.shift}`)
+          );
+        if (theoryConflicts) return true;
+        return cls.practiceGroups.every((pg) => isPracticeGroupConflicting(pg));
+      }
+
+      return (cls.schedules || []).some(
+        (s) => s.dayOfWeek !== undefined && s.shift && enrolledSlotSet.has(`${s.dayOfWeek}__${s.shift}`)
+      );
+    },
+    [enrolledSlotSet, isPracticeGroupConflicting]
+  );
+
+  const isAlreadyEnrolledElsewhere = useCallback((cls: AvailableClassItem) => {
+    const reason = String(cls.disabledReason || '').toLowerCase();
+    return (
+      reason.includes('đã đăng ký một lớp khác') ||
+      reason.includes('đã đăng ký môn') ||
+      reason.includes('already enrolled')
+    );
+  }, []);
+
+  const waitingCourseRows = useMemo(() => {
+    const grouped = new Map<
+      string,
+      {
+        courseId: string;
+        courseCode: string;
+        courseName: string;
+        credits: number;
+        theoryCredits?: number;
+        practiceCredits?: number;
+        inCurriculum: boolean;
+        curriculumSemester: number | null;
+        isRequired: boolean | null;
+        prerequisites: string[];
+        classes: AvailableClassItem[];
+      }
+    >();
+
+    classList.forEach((cls) => {
+      if (!isAdmin && cls.isEnrolled) return;
+      const courseId = cls.course?.id || cls.code;
+      if (!isAdmin && enrolledCourseIdSet.has(courseId)) return;
+
+      if (!grouped.has(courseId)) {
+        const curMeta = curriculumCourseMap.get(courseId);
+        const courseData = cls.course as any;
+        const prereqList: string[] = Array.isArray(courseData?.prerequisites)
+          ? courseData.prerequisites
+          : Array.isArray(curMeta?.course?.prerequisites)
+          ? curMeta!.course!.prerequisites!
+          : [];
+
+        grouped.set(courseId, {
+          courseId,
+          courseCode: cls.course?.code || cls.code,
+          courseName: cls.course?.name || curMeta?.course?.name || cls.code,
+          credits: Number(cls.course?.credits ?? curMeta?.course?.credits ?? 0),
+          theoryCredits:
+            courseData?.theoryCredits !== undefined
+              ? Number(courseData.theoryCredits)
+              : curMeta?.course?.theoryCredits,
+          practiceCredits:
+            courseData?.practiceCredits !== undefined
+              ? Number(courseData.practiceCredits)
+              : curMeta?.course?.practiceCredits,
+          inCurriculum: Boolean(curMeta),
+          curriculumSemester: curMeta ? curMeta.semester : null,
+          isRequired: curMeta ? curMeta.isRequired : null,
+          prerequisites: prereqList,
+          classes: [],
+        });
+      }
+      grouped.get(courseId)!.classes.push(cls);
+    });
+
+    const keyword = searchTerm.trim().toLowerCase();
+
+    return Array.from(grouped.values())
+      .filter((row) => {
+        if (keyword) {
+          const matchesText =
+            row.courseCode.toLowerCase().includes(keyword) ||
+            row.courseName.toLowerCase().includes(keyword) ||
+            row.classes.some((c) => c.code.toLowerCase().includes(keyword));
+          if (!matchesText) return false;
+        }
+        if (isAdmin) return true;
+
+        const isEnrolledInProgress =
+          inProgressCourseKeys.has(row.courseId) ||
+          inProgressCourseKeys.has(row.courseCode.toUpperCase()) ||
+          inProgressCourseKeys.has(row.courseName.trim().toLowerCase()) ||
+          row.classes.every((c) => isAlreadyEnrolledElsewhere(c));
+        if (isEnrolledInProgress) return false;
+
+        if (curriculumCourseMap.size > 0 && !includeOutsideCurriculum && !row.inCurriculum) {
+          return false;
+        }
+
+        if (registrationMode === 'NEW') {
+          return !passedCourseIds.has(row.courseId) && !failedCourseIds.has(row.courseId);
+        }
+        if (registrationMode === 'RETAKE') {
+          return failedCourseIds.has(row.courseId) && !passedCourseIds.has(row.courseId);
+        }
+        return passedCourseIds.has(row.courseId);
+      })
+      .sort((a, b) => {
+        const semA = a.curriculumSemester ?? 99;
+        const semB = b.curriculumSemester ?? 99;
+        if (semA !== semB) return semA - semB;
+        return a.courseCode.localeCompare(b.courseCode);
+      });
+  }, [
+    classList,
+    isAdmin,
+    enrolledCourseIdSet,
+    curriculumCourseMap,
+    searchTerm,
+    inProgressCourseKeys,
+    isAlreadyEnrolledElsewhere,
+    includeOutsideCurriculum,
+    registrationMode,
+    passedCourseIds,
+    failedCourseIds,
+  ]);
+
+  const selectedCourseRow = useMemo(() => {
+    return waitingCourseRows.find((r) => r.courseId === selectedCourseId) || null;
+  }, [waitingCourseRows, selectedCourseId]);
+
+  const selectedCourseOpenClasses = useMemo(() => {
+    if (!selectedCourseRow) return [];
+    const base = selectedCourseRow.classes;
+    if (!hideConflicts) return base;
+    return base.filter((c) => !isScheduleConflicting(c));
+  }, [selectedCourseRow, hideConflicts, isScheduleConflicting]);
 
   if (isTeacher) {
     return (
@@ -171,23 +569,66 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
     );
   }
 
-  const handleEnroll = async (classItem: AvailableClassItem) => {
+  const handleEnroll = async (classItem: AvailableClassItem, practiceGroupId?: string) => {
+    if (classItem.requiresPracticeGroup && !practiceGroupId) {
+      setMessage({
+        type: 'error',
+        text: `Vui lòng chọn Nhóm thực hành (TH1 / TH2) cho lớp ${classItem.code} trước khi đăng ký.`,
+      });
+      return;
+    }
     setEnrollingClassId(classItem.id);
     setMessage(null);
     try {
-      const res = await registrationService.selfEnroll(classItem.id);
+      const res = await registrationService.selfEnroll(classItem.id, practiceGroupId);
       setMessage({
         type: 'success',
         text: res.data?.message || `Đăng ký lớp ${classItem.code} thành công!`,
       });
-      await fetchAvailableClasses(searchTerm);
+      setSelectedCourseId('');
+      await Promise.all([
+        fetchPeriods(),
+        fetchAvailableClasses(searchTerm, selectedPeriod?.academicYear, selectedPeriod?.semester),
+      ]);
     } catch (err: any) {
       setMessage({
         type: 'error',
         text: getApiErrorMessage(err, `Không thể đăng ký lớp ${classItem.code}.`),
       });
+      await Promise.all([
+        fetchPeriods(),
+        fetchAvailableClasses(searchTerm, selectedPeriod?.academicYear, selectedPeriod?.semester),
+      ]);
     } finally {
       setEnrollingClassId(null);
+    }
+  };
+
+  const handleSwitchPracticeGroup = async (classItem: AvailableClassItem, practiceGroupId: string) => {
+    if (!practiceGroupId || practiceGroupId === classItem.myPracticeGroupId) return;
+    setSwitchingGroupClassId(classItem.id);
+    setMessage(null);
+    try {
+      const res = await registrationService.switchPracticeGroup(classItem.id, practiceGroupId);
+      setMessage({
+        type: 'success',
+        text: res.data?.message || `Đã đổi nhóm thực hành cho lớp ${classItem.code}!`,
+      });
+      await Promise.all([
+        fetchPeriods(),
+        fetchAvailableClasses(searchTerm, selectedPeriod?.academicYear, selectedPeriod?.semester),
+      ]);
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, `Không thể đổi nhóm thực hành cho lớp ${classItem.code}.`),
+      });
+      await Promise.all([
+        fetchPeriods(),
+        fetchAvailableClasses(searchTerm, selectedPeriod?.academicYear, selectedPeriod?.semester),
+      ]);
+    } finally {
+      setSwitchingGroupClassId(null);
     }
   };
 
@@ -200,12 +641,19 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
         type: 'success',
         text: res.data?.message || `Đã hủy đăng ký lớp ${classItem.code} thành công!`,
       });
-      await fetchAvailableClasses(searchTerm);
+      await Promise.all([
+        fetchPeriods(),
+        fetchAvailableClasses(searchTerm, selectedPeriod?.academicYear, selectedPeriod?.semester),
+      ]);
     } catch (err: any) {
       setMessage({
         type: 'error',
         text: getApiErrorMessage(err, `Không thể hủy môn ${classItem.code}.`),
       });
+      await Promise.all([
+        fetchPeriods(),
+        fetchAvailableClasses(searchTerm, selectedPeriod?.academicYear, selectedPeriod?.semester),
+      ]);
     } finally {
       setEnrollingClassId(null);
     }
@@ -471,117 +919,254 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
             </div>
           )}
 
-          <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm flex flex-col sm:flex-row gap-3 items-center justify-between">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                fetchAvailableClasses(searchTerm);
-              }}
-              className="relative w-full sm:max-w-md"
-            >
-              <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Tìm theo mã lớp, mã môn hoặc tên môn học..."
-                className="w-full pl-10 pr-24 py-2 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-              <button
-                type="submit"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 px-3 py-1 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
+          {/* Thanh lọc Đợt đăng ký & Chế độ (HỌC MỚI / HỌC LẠI / HỌC CẢI THIỆN) */}
+          <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-bold text-gray-700 whitespace-nowrap">Đợt đăng ký:</label>
+                  <select
+                    value={selectedPeriod?.id || ''}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedPeriodId(nextId);
+                      setSelectedCourseId('');
+                      const targetP = selectablePeriods.find((p) => p.id === nextId);
+                      if (targetP) {
+                        fetchAvailableClasses(searchTerm, targetP.academicYear, targetP.semester);
+                      }
+                    }}
+                    className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs font-semibold text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                  >
+                    {selectablePeriods.length === 0 ? (
+                      <option value="">Chưa có đợt đăng ký</option>
+                    ) : (
+                      selectablePeriods.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          HK{p.semester} ({p.academicYear}) — {p.name}{' '}
+                          {p.status === 'OPEN' ? '(Đang mở)' : p.status === 'UPCOMING' ? '(Sắp mở)' : '(Đã đóng)'}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+
+                {!isAdmin && (
+                  <div className="flex flex-wrap items-center gap-4 text-xs font-bold">
+                    {(
+                      [
+                        { id: 'NEW', label: 'HỌC MỚI' },
+                        { id: 'RETAKE', label: 'HỌC LẠI' },
+                        { id: 'IMPROVE', label: 'HỌC CẢI THIỆN' },
+                      ] as const
+                    ).map((mode) => (
+                      <label
+                        key={mode.id}
+                        className={`inline-flex items-center gap-1.5 cursor-pointer select-none ${
+                          registrationMode === mode.id ? 'text-rose-700' : 'text-gray-600 hover:text-gray-900'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="registrationMode"
+                          checked={registrationMode === mode.id}
+                          onChange={() => {
+                            setRegistrationMode(mode.id);
+                            setSelectedCourseId('');
+                          }}
+                          className="h-3.5 w-3.5 text-blue-600 focus:ring-blue-500"
+                        />
+                        {mode.label}
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  fetchAvailableClasses(
+                    searchTerm,
+                    selectedPeriod?.academicYear,
+                    selectedPeriod?.semester
+                  );
+                }}
+                className="relative w-full lg:w-80"
               >
-                Tìm
-              </button>
-            </form>
-            <div className="text-xs text-gray-500">
-              Hiển thị <strong>{classList.length}</strong> lớp đã duyệt mở đăng ký
+                <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Tìm mã môn, tên môn, mã lớp..."
+                  className="w-full pl-9 pr-16 py-1.5 border border-gray-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <button
+                  type="submit"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[11px] font-semibold hover:bg-blue-700 cursor-pointer"
+                >
+                  Tìm
+                </button>
+              </form>
             </div>
+
+            {!isAdmin && curriculumCourseMap.size > 0 && (
+              <div className="flex items-center justify-between pt-2 border-t border-gray-100 text-xs">
+                <span className="text-gray-500">
+                  Mặc định hiển thị học phần thuộc <strong>Chương trình khung</strong> và ẩn các môn bạn đang theo học.
+                </span>
+                <label className="inline-flex items-center gap-2 font-semibold text-gray-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={includeOutsideCurriculum}
+                    onChange={(e) => {
+                      setIncludeOutsideCurriculum(e.target.checked);
+                      setSelectedCourseId('');
+                    }}
+                    className="h-3.5 w-3.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  Xem thêm môn ngoài CTĐT
+                </label>
+              </div>
+            )}
+
+            {!isAdmin && selectedPeriod && !isSelectedPeriodOpen && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  Đợt <strong>HK{selectedPeriod.semester} ({selectedPeriod.academicYear})</strong> hiện ở trạng thái{' '}
+                  <strong>{selectedPeriod.status === 'UPCOMING' ? 'Sắp mở' : 'Đã đóng'}</strong>. Bạn chỉ có thể xem danh sách dự kiến; thao tác Đăng ký / Hủy môn chỉ mở trong đợt đang hoạt động.
+                </span>
+              </div>
+            )}
           </div>
 
+          {/* Bảng 1: MÔN HỌC PHẦN ĐANG CHỜ ĐĂNG KÝ (Mỗi môn chỉ hiện 1 dòng) */}
           <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            <div className="px-5 py-3 bg-sky-600 text-white flex items-center justify-between">
+              <h3 className="text-xs font-bold uppercase tracking-wider">
+                Môn Học Phần Đang Chờ Đăng Ký
+              </h3>
+              <span className="text-xs font-semibold text-sky-100">
+                {waitingCourseRows.length} môn học phần
+              </span>
+            </div>
             {loadingClasses ? (
-              <div className="p-10 text-center text-sm text-gray-500">Đang tải danh sách lớp mở đăng ký...</div>
-            ) : classList.length === 0 ? (
+              <div className="p-10 text-center text-sm text-gray-500">Đang tải danh sách môn học phần...</div>
+            ) : waitingCourseRows.length === 0 ? (
               <div className="p-10 text-center text-sm text-gray-400">
-                Hiện chưa có lớp học phần nào mở đăng ký (lớp phải ở trạng thái Đã duyệt và nằm trong đợt đang mở).
+                {registrationMode === 'RETAKE'
+                  ? 'Không có môn học phần nào cần học lại đang mở lớp trong đợt này.'
+                  : registrationMode === 'IMPROVE'
+                  ? 'Không có môn học phần nào đã đạt để đăng ký học cải thiện trong đợt này.'
+                  : 'Hiện chưa có môn học phần phù hợp đang mở lớp trong đợt đã chọn.'}
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-sm">
+                <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="bg-gray-50 border-b border-gray-100 text-gray-500 font-semibold">
-                      <th className="py-3.5 px-4">Mã Lớp HP</th>
-                      <th className="py-3.5 px-4">Môn Học / Giảng Viên</th>
-                      <th className="py-3.5 px-4">Số TC</th>
-                      <th className="py-3.5 px-4">Thời Khóa Biểu</th>
-                      <th className="py-3.5 px-4">Sĩ Số</th>
-                      <th className="py-3.5 px-4 text-right">Trạng Thái / Thao Tác</th>
+                    <tr className="bg-sky-700 text-white font-semibold">
+                      <th className="py-2.5 px-3 text-center w-10">Chọn</th>
+                      <th className="py-2.5 px-3 text-center w-12">STT</th>
+                      <th className="py-2.5 px-3">Mã HP</th>
+                      <th className="py-2.5 px-3">Tên Môn Học</th>
+                      <th className="py-2.5 px-3 text-center">TC</th>
+                      <th className="py-2.5 px-3 text-center">Bắt Buộc</th>
+                      <th className="py-2.5 px-3">Học Phần Tiên Quyết</th>
+                      <th className="py-2.5 px-3 text-center">Số Lớp Mở</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {classList.map((item) => {
-                      const isFull = item.enrolledCount >= item.maxCapacity;
-                      const isBusy = enrollingClassId === item.id;
-                      const isDisabled = !item.isEnrolled && (item.canEnroll === false || isFull || tuitionDebtBlocked);
-
+                    {waitingCourseRows.map((row, idx) => {
+                      const isSelected = selectedCourseId === row.courseId;
                       return (
-                        <tr key={item.id} className="hover:bg-gray-50/50 transition">
-                          <td className="py-3.5 px-4 font-mono font-medium text-blue-600">{item.code}</td>
-                          <td className="py-3.5 px-4">
-                            <div className="font-semibold text-gray-900">
-                              {item.course?.code ? `[${item.course.code}] ` : ''}
-                              {item.course?.name || item.code}
-                            </div>
-                            <div className="text-xs text-gray-400">GV: {getTeacherName(item)}</div>
+                        <tr
+                          key={row.courseId}
+                          onClick={() => setSelectedCourseId(row.courseId)}
+                          className={`cursor-pointer transition ${
+                            isSelected ? 'bg-amber-50/90 hover:bg-amber-50' : 'hover:bg-gray-50/70'
+                          }`}
+                        >
+                          <td className="py-2.5 px-3 text-center">
+                            <input
+                              type="radio"
+                              name="selectedWaitingCourse"
+                              checked={isSelected}
+                              onChange={() => setSelectedCourseId(row.courseId)}
+                              onClick={(e) => e.stopPropagation()}
+                              className="h-3.5 w-3.5 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                            />
                           </td>
-                          <td className="py-3.5 px-4 font-bold text-gray-700">{item.course?.credits ?? 0}</td>
-                          <td className="py-3.5 px-4 text-gray-600 text-xs">
-                            {item.scheduleSummary ||
-                              (item.schedules && item.schedules.length > 0
-                                ? item.schedules.map((s) => `${s.shift} (${s.room})`).join('; ')
-                                : 'Chưa xếp lịch cụ thể')}
+                          <td className="py-2.5 px-3 text-center text-gray-500">{idx + 1}</td>
+                          <td className="py-2.5 px-3 font-mono font-bold text-blue-700">
+                            {row.courseCode}
                           </td>
-                          <td className="py-3.5 px-4">
-                            <span
-                              className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
-                                isFull ? 'bg-rose-100 text-rose-700' : 'bg-gray-100 text-gray-700'
-                              }`}
-                            >
-                              {item.enrolledCount} / {item.maxCapacity}
-                            </span>
+                          <td className="py-2.5 px-3">
+                            <div className="font-semibold text-gray-900">{row.courseName}</div>
+                            {row.curriculumSemester && (
+                              <span className="inline-block mt-0.5 text-[10px] font-semibold text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded">
+                                HK{row.curriculumSemester} (CTĐT)
+                              </span>
+                            )}
                           </td>
-                          <td className="py-3.5 px-4 text-right">
-                            {isAdmin ? (
-                              <span className="text-xs text-gray-400 italic">Chỉ SV tự đăng ký</span>
-                            ) : item.isEnrolled ? (
-                              <button
-                                disabled={isBusy}
-                                onClick={() => handleUnenroll(item)}
-                                className="bg-rose-50 hover:bg-rose-100 text-rose-700 px-3 py-1.5 rounded-lg text-xs font-semibold transition border border-rose-200 disabled:opacity-50 cursor-pointer"
-                              >
-                                {isBusy ? 'Đang xử lý...' : 'Hủy Môn'}
-                              </button>
-                            ) : (
-                              <div className="flex flex-col items-end gap-1">
-                                <button
-                                  disabled={isDisabled || isBusy}
-                                  onClick={() => handleEnroll(item)}
-                                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-                                    isDisabled || isBusy
-                                      ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                                      : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer'
-                                  }`}
-                                >
-                                  {isBusy ? 'Đang xử lý...' : isFull ? 'Đã Hết Chỗ' : 'Đăng Ký'}
-                                </button>
-                                {item.disabledReason && !item.isEnrolled && (
-                                  <span className="text-[11px] text-rose-600 max-w-[220px] text-right">
-                                    {item.disabledReason}
-                                  </span>
-                                )}
+                          <td className="py-2.5 px-3 text-center">
+                            <div className="font-bold text-gray-800">{row.credits}</div>
+                            {(row.theoryCredits !== undefined || row.practiceCredits !== undefined) && (
+                              <div className="text-[10px] text-gray-400">
+                                {row.theoryCredits ?? row.credits} LT • {row.practiceCredits ?? 0} TH
                               </div>
                             )}
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            {row.isRequired === true ? (
+                              <span
+                                className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-white"
+                                title="Học phần bắt buộc"
+                              >
+                                <CheckCircle className="h-3.5 w-3.5" />
+                              </span>
+                            ) : row.isRequired === false ? (
+                              <span
+                                className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-rose-500 text-white"
+                                title="Học phần tự chọn"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </span>
+                            ) : (
+                              <span className="text-gray-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {row.prerequisites.length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {row.prerequisites.map((pre) => {
+                                  const met =
+                                    passedCourseIds.has(pre) ||
+                                    passedCourseCodes.has(String(pre).toUpperCase());
+                                  return (
+                                    <span
+                                      key={pre}
+                                      className={`font-mono px-1.5 py-0.5 rounded text-[11px] font-semibold ${
+                                        met
+                                          ? 'bg-emerald-50 text-emerald-700'
+                                          : 'bg-rose-50 text-rose-700'
+                                      }`}
+                                      title={met ? 'Đã đạt môn tiên quyết' : 'Chưa đạt môn tiên quyết'}
+                                    >
+                                      {pre}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <span className="text-gray-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            <span className="inline-flex items-center rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700">
+                              {row.classes.length} lớp
+                            </span>
                           </td>
                         </tr>
                       );
@@ -591,6 +1176,392 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
               </div>
             )}
           </div>
+
+          {/* Bảng 2: LỚP HỌC PHẦN CHỜ ĐĂNG KÝ (Chỉ hiện khi click chọn 1 môn ở Bảng 1) */}
+          {selectedCourseRow && (
+            <div className="bg-white rounded-2xl border border-sky-200 shadow-sm overflow-hidden">
+              <div className="px-5 py-3 bg-sky-700 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider">
+                  Lớp Học Phần Chờ Đăng Ký — {selectedCourseRow.courseCode} ({selectedCourseRow.courseName})
+                </h3>
+                {!isAdmin && (
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-amber-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={hideConflicts}
+                      onChange={(e) => setHideConflicts(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-white text-blue-600 focus:ring-blue-500"
+                    />
+                    HIỂN THỊ LỚP HỌC PHẦN KHÔNG TRÙNG LỊCH
+                  </label>
+                )}
+              </div>
+
+              {selectedCourseOpenClasses.length === 0 ? (
+                <div className="p-8 text-center text-sm text-gray-400">
+                  Không còn lớp học phần nào của môn này không trùng lịch với các lớp bạn đã đăng ký.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-gray-50 border-b border-gray-100 text-gray-600 font-semibold">
+                        <th className="py-3 px-3 text-center w-12">STT</th>
+                        <th className="py-3 px-3">Mã LHP</th>
+                        <th className="py-3 px-3">Giảng Viên & Lịch Lý Thuyết</th>
+                        <th className="py-3 px-3">Chọn Nhóm Thực Hành (Nếu có)</th>
+                        <th className="py-3 px-3 text-center">Sĩ Số Lớp</th>
+                        <th className="py-3 px-3 text-center">Trạng Thái</th>
+                        <th className="py-3 px-3 text-right">Thao Tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {selectedCourseOpenClasses.map((item, idx) => {
+                        const isFull = item.enrolledCount >= item.maxCapacity;
+                        const isConflict = isScheduleConflicting(item);
+                        const isBusy = enrollingClassId === item.id;
+                        const practiceGroups = item.practiceGroups || [];
+                        const hasPracticeGroups = Boolean(item.requiresPracticeGroup && practiceGroups.length > 0);
+                        const visibleGroups = hideConflicts
+                          ? practiceGroups.filter((pg) => !isPracticeGroupConflicting(pg))
+                          : practiceGroups;
+                        const selectedPgId = selectedPracticeGroupByClass[item.id] || '';
+                        const selectedPg = practiceGroups.find((pg) => pg.id === selectedPgId) || null;
+                        const isSelectedPgInvalid = hasPracticeGroups
+                          ? !selectedPg ||
+                            selectedPg.enrolledCount >= selectedPg.maxCapacity ||
+                            selectedPg.canEnroll === false
+                          : false;
+                        const isDisabled =
+                          !isSelectedPeriodOpen ||
+                          (!item.isEnrolled &&
+                            (item.canEnroll === false ||
+                              isFull ||
+                              tuitionDebtBlocked ||
+                              isSelectedPgInvalid));
+                        const theorySchedules = (item.schedules || []).filter(
+                          (s) => s.sessionType !== 'PRACTICE'
+                        );
+
+                        return (
+                          <tr key={item.id} className="hover:bg-gray-50/60 transition align-top">
+                            <td className="py-3 px-3 text-center text-gray-500">{idx + 1}</td>
+                            <td className="py-3 px-3 font-mono font-bold text-blue-700">{item.code}</td>
+                            <td className="py-3 px-3 text-gray-700 space-y-1.5">
+                              <div className="font-semibold text-gray-900">GV LT: {getTeacherName(item)}</div>
+                              {theorySchedules.length > 0 ? (
+                                <div className="space-y-1">
+                                  {theorySchedules.map((s, sIdx) => (
+                                    <div key={sIdx} className="flex flex-wrap items-center gap-1">
+                                      <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+                                        {s.type === 'ONLINE' ? 'LT Online' : 'Lý thuyết'}
+                                      </span>
+                                      <span>
+                                        {s.dayOfWeek !== undefined
+                                          ? `Thứ ${s.dayOfWeek === 0 ? 'CN' : s.dayOfWeek + 1} • `
+                                          : ''}
+                                        {s.shift} ({s.room})
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <div className="text-gray-600">
+                                  {item.theoryScheduleSummary ||
+                                    item.scheduleSummary ||
+                                    'Chưa xếp lịch lý thuyết cụ thể'}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 min-w-[260px]">
+                              {!hasPracticeGroups ? (
+                                <span className="text-gray-400">Không chia nhóm thực hành</span>
+                              ) : visibleGroups.length === 0 ? (
+                                <span className="text-rose-600 font-medium">
+                                  Tất cả nhóm TH đều bị trùng lịch
+                                </span>
+                              ) : (
+                                <div className="space-y-1.5">
+                                  {visibleGroups.map((pg) => {
+                                    const pgFull = pg.enrolledCount >= pg.maxCapacity;
+                                    const pgConflict = isPracticeGroupConflicting(pg);
+                                    const pgDisabled = pgFull || pg.canEnroll === false;
+                                    const pgTeacher =
+                                      pg.teacher?.fullName || pg.teacher?.user?.profile?.fullName;
+                                    const checked = selectedPgId === pg.id;
+
+                                    return (
+                                      <label
+                                        key={pg.id}
+                                        className={`flex items-start gap-2 rounded-lg border p-2 text-[11px] transition ${
+                                          checked
+                                            ? 'border-blue-500 bg-blue-50/70'
+                                            : pgDisabled
+                                            ? 'border-gray-200 bg-gray-50 opacity-65 cursor-not-allowed'
+                                            : 'border-gray-200 bg-white hover:border-blue-300 cursor-pointer'
+                                        }`}
+                                      >
+                                        <input
+                                          type="radio"
+                                          name={`pg-${item.id}`}
+                                          checked={checked}
+                                          disabled={pgDisabled}
+                                          onChange={() =>
+                                            setSelectedPracticeGroupByClass((prev) => ({
+                                              ...prev,
+                                              [item.id]: pg.id,
+                                            }))
+                                          }
+                                          className="mt-0.5 h-3.5 w-3.5 text-blue-600 focus:ring-blue-500"
+                                        />
+                                        <div className="flex-1 space-y-0.5">
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="font-bold text-gray-900">
+                                              {pg.code} — {pg.name}
+                                            </span>
+                                            <span
+                                              className={`font-semibold ${
+                                                pgFull ? 'text-rose-600' : 'text-emerald-700'
+                                              }`}
+                                            >
+                                              {pg.enrolledCount}/{pg.maxCapacity}
+                                            </span>
+                                          </div>
+                                          <div className="text-gray-600">
+                                            {pg.scheduleSummary ||
+                                              (pg.schedules && pg.schedules.length > 0
+                                                ? pg.schedules
+                                                    .map((s) => `${s.shift} (${s.room})`)
+                                                    .join('; ')
+                                                : 'Chưa xếp lịch thực hành')}
+                                          </div>
+                                          {pgTeacher && (
+                                            <div className="text-gray-400">GV TH: {pgTeacher}</div>
+                                          )}
+                                          {(pgConflict || pg.disabledReason) && (
+                                            <div className="text-[10px] font-semibold text-rose-600">
+                                              {pg.disabledReason || 'Trùng lịch học'}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 text-center font-semibold">
+                              <span
+                                className={`font-bold ${
+                                  isFull ? 'text-rose-600' : 'text-blue-700'
+                                }`}
+                              >
+                                {item.enrolledCount} / {item.maxCapacity}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              {isConflict ? (
+                                <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-700">
+                                  Trùng lịch
+                                </span>
+                              ) : isFull ? (
+                                <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-700">
+                                  Hết chỗ
+                                </span>
+                              ) : item.canEnroll === false || item.disabledReason ? (
+                                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                                  Không đủ ĐK
+                                </span>
+                              ) : (
+                                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                                  Chờ đăng ký
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 text-right">
+                              {isAdmin ? (
+                                <span className="text-gray-400 italic">Chỉ SV tự đăng ký</span>
+                              ) : (
+                                <div className="flex flex-col items-end gap-1">
+                                  <button
+                                    disabled={isDisabled || isBusy}
+                                    onClick={() => handleEnroll(item, selectedPgId || undefined)}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                                      isDisabled || isBusy
+                                        ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                                        : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer'
+                                    }`}
+                                  >
+                                    {isBusy ? 'Đang xử lý...' : isFull ? 'Đã Hết Chỗ' : 'Đăng Ký'}
+                                  </button>
+                                  {hasPracticeGroups && !selectedPg && (
+                                    <span className="text-[11px] text-amber-700 text-right">
+                                      Chọn nhóm TH1 hoặc TH2
+                                    </span>
+                                  )}
+                                  {item.disabledReason && (
+                                    <span className="text-[11px] text-rose-600 max-w-[200px] text-right">
+                                      {item.disabledReason}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Bảng 3: LỚP HỌC PHẦN ĐÃ ĐĂNG KÝ TRONG HỌC KỲ NÀY (Hình 3) */}
+          {!isAdmin && (
+            <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+              <div className="px-5 py-3 bg-emerald-600 text-white flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wider">
+                  Lớp Học Phần Đã Đăng Ký Trong Học Kỳ Này
+                </h3>
+                <span className="text-xs font-semibold text-emerald-100">
+                  {enrolledClasses.length} lớp • {currentEnrolledCredits} Tín chỉ
+                </span>
+              </div>
+
+              {enrolledClasses.length === 0 ? (
+                <div className="p-8 text-center text-sm text-gray-400">
+                  Bạn chưa đăng ký lớp học phần nào trong học kỳ này.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-sky-700 text-white font-semibold">
+                        <th className="py-2.5 px-3 text-center">Thao Tác</th>
+                        <th className="py-2.5 px-3 text-center w-12">STT</th>
+                        <th className="py-2.5 px-3">Mã LHP</th>
+                        <th className="py-2.5 px-3">Tên Môn Học</th>
+                        <th className="py-2.5 px-3 text-center">Số TC</th>
+                        <th className="py-2.5 px-3 text-center">Nhóm TH</th>
+                        <th className="py-2.5 px-3 text-center">Tính Chất</th>
+                        <th className="py-2.5 px-3">Lịch Học</th>
+                        <th className="py-2.5 px-3 text-center">Trạng Thái ĐK</th>
+                        <th className="py-2.5 px-3 text-center">Trạng Thái LHP</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {enrolledClasses.map((item, idx) => {
+                        const isBusy = enrollingClassId === item.id;
+                        const isSwitching = switchingGroupClassId === item.id;
+                        const courseId = item.course?.id || '';
+                        const curMeta = curriculumCourseMap.get(courseId);
+                        const practiceGroups = item.practiceGroups || [];
+                        const myGroup = practiceGroups.find(
+                          (pg) => pg.id === item.myPracticeGroupId || pg.isMyGroup
+                        );
+                        const regStatusLabel = passedCourseIds.has(courseId)
+                          ? 'Học cải thiện'
+                          : failedCourseIds.has(courseId)
+                          ? 'Học lại'
+                          : 'Đăng ký mới';
+
+                        return (
+                          <tr key={item.id} className="hover:bg-gray-50/50 transition">
+                            <td className="py-3 px-3 text-center">
+                              <button
+                                disabled={isBusy || !isSelectedPeriodOpen}
+                                onClick={() => handleUnenroll(item)}
+                                title={
+                                  !isSelectedPeriodOpen
+                                    ? 'Đợt đăng ký hiện không mở'
+                                    : 'Hủy lớp học phần này (có thể đăng ký lại lớp khác còn chỗ)'
+                                }
+                                className="bg-rose-50 hover:bg-rose-100 text-rose-700 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition border border-rose-200 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                              >
+                                {isBusy ? 'Đang hủy...' : 'Hủy'}
+                              </button>
+                            </td>
+                            <td className="py-3 px-3 text-center text-gray-500">{idx + 1}</td>
+                            <td className="py-3 px-3 font-mono font-bold text-emerald-700">{item.code}</td>
+                            <td className="py-3 px-3">
+                              <div className="font-semibold text-gray-900">
+                                {item.course?.name || item.code}
+                              </div>
+                              <div className="text-[11px] text-gray-400">
+                                {item.course?.code ? `${item.course.code} • ` : ''}GV: {getTeacherName(item)}
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 text-center font-bold text-gray-800">
+                              {item.course?.credits ?? 0}
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              {practiceGroups.length === 0 ? (
+                                <span className="text-gray-400">—</span>
+                              ) : isSelectedPeriodOpen && practiceGroups.length > 1 ? (
+                                <select
+                                  disabled={isSwitching}
+                                  value={myGroup?.id || item.myPracticeGroupId || ''}
+                                  onChange={(e) => handleSwitchPracticeGroup(item, e.target.value)}
+                                  className="rounded-lg border border-purple-200 bg-purple-50/60 px-2 py-1 text-[11px] font-bold text-purple-800 outline-none focus:border-purple-500 disabled:opacity-50"
+                                >
+                                  {practiceGroups.map((pg) => {
+                                    const full = pg.id !== myGroup?.id && pg.enrolledCount >= pg.maxCapacity;
+                                    return (
+                                      <option key={pg.id} value={pg.id} disabled={full}>
+                                        {pg.code} ({pg.enrolledCount}/{pg.maxCapacity})
+                                      </option>
+                                    );
+                                  })}
+                                </select>
+                              ) : (
+                                <span className="font-bold text-purple-700">
+                                  {myGroup?.code || 'TH'}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              {curMeta ? (
+                                curMeta.isRequired ? (
+                                  <span className="text-[11px] font-semibold text-blue-700">Bắt buộc</span>
+                                ) : (
+                                  <span className="text-[11px] font-semibold text-amber-700">Tự chọn</span>
+                                )
+                              ) : (
+                                <span className="text-gray-400">—</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 text-gray-600 space-y-0.5">
+                              <div>
+                                {item.theoryScheduleSummary ||
+                                  item.scheduleSummary ||
+                                  (item.schedules && item.schedules.length > 0
+                                    ? item.schedules.map((s) => `${s.shift} (${s.room})`).join('; ')
+                                    : 'Chưa xếp lịch cụ thể')}
+                              </div>
+                              {myGroup?.scheduleSummary && (
+                                <div className="text-[11px] font-medium text-purple-700">
+                                  {myGroup.code}: {myGroup.scheduleSummary}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 text-center font-medium text-gray-700">
+                              {regStatusLabel}
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                Chấp nhận mở lớp
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

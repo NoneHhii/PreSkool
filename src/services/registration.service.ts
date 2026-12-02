@@ -20,6 +20,27 @@ export interface AvailableClassScheduleSummary {
   shift?: string;
   room?: string;
   type?: string;
+  sessionType?: 'THEORY' | 'PRACTICE' | string;
+  practiceGroupId?: string | null;
+}
+
+export interface PracticeGroupItem {
+  id: string;
+  groupNumber: number;
+  code: string;
+  name: string;
+  enrolledCount: number;
+  maxCapacity: number;
+  isMyGroup?: boolean;
+  teacher?: {
+    id: string;
+    fullName?: string;
+    user?: { profile?: { fullName?: string } };
+  } | null;
+  scheduleSummary?: string;
+  schedules?: AvailableClassScheduleSummary[];
+  canEnroll?: boolean;
+  disabledReason?: string | null;
 }
 
 export interface AvailableClassItem {
@@ -32,6 +53,9 @@ export interface AvailableClassItem {
     code: string;
     name: string;
     credits: number;
+    theoryCredits?: number;
+    practiceCredits?: number;
+    prerequisites?: string[];
   };
   teacher?: {
     id: string;
@@ -41,8 +65,12 @@ export interface AvailableClassItem {
   enrolledCount: number;
   maxCapacity: number;
   isEnrolled: boolean;
+  requiresPracticeGroup?: boolean;
+  myPracticeGroupId?: string | null;
+  theoryScheduleSummary?: string;
   scheduleSummary?: string;
   schedules?: AvailableClassScheduleSummary[];
+  practiceGroups?: PracticeGroupItem[];
   canEnroll?: boolean;
   disabledReason?: string | null;
 }
@@ -94,8 +122,15 @@ export const registrationService = {
     return api.post('/v1/registration/auto-enroll-batch', data);
   },
 
-  selfEnroll: (classId: string) => {
-    return api.post(`/v1/registration/classes/${classId}/enroll`);
+  selfEnroll: (classId: string, practiceGroupId?: string) => {
+    return api.post(
+      `/v1/registration/classes/${classId}/enroll`,
+      practiceGroupId ? { practiceGroupId } : {}
+    );
+  },
+
+  switchPracticeGroup: (classId: string, practiceGroupId: string) => {
+    return api.patch(`/v1/registration/classes/${classId}/practice-group`, { practiceGroupId });
   },
 
   selfUnenroll: (classId: string) => {

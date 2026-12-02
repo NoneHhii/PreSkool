@@ -39,18 +39,26 @@ export const authService = {
     return response.data;
   },
 
-  logout: async () => {
+  logout: () => {
     const refreshToken = localStorage.getItem('refreshToken');
-    try {
-      await api.post('/auth/logout', refreshToken ? { refreshToken } : {});
-    } catch {
-      // Ignore network/401 errors during logout cleanup
-    } finally {
-      disconnectSocket();
-      localStorage.removeItem('token');
-      localStorage.removeItem('refreshToken');
-      localStorage.removeItem('user');
-    }
+    const accessToken = localStorage.getItem('token');
+
+    // Clear auth state & socket synchronously so route guards immediately treat user as logged out
+    disconnectSocket();
+    localStorage.removeItem('token');
+    localStorage.removeItem('refreshToken');
+    localStorage.removeItem('user');
+
+    // Revoke token on backend in background without blocking navigation
+    api
+      .post(
+        '/auth/logout',
+        refreshToken ? { refreshToken } : {},
+        accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : undefined
+      )
+      .catch(() => {
+        // Ignore network/401 errors during background logout cleanup
+      });
   },
 
   isAuthenticated: () => {

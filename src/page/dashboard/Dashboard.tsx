@@ -14,6 +14,7 @@ import PageHeader from '../../components/common/PageHeader';
 import Button from '../../components/common/Button';
 import AdminOverview from './components/AdminOverview';
 import TeacherOverview from './components/TeacherOverview';
+import StudentOverview from './components/StudentOverview';
 import FacultiesTab from './components/FacultiesTab';
 import TeachersTab from './components/TeachersTab';
 import MajorsTab from './components/MajorsTab';
@@ -86,7 +87,7 @@ export default function Dashboard() {
         if (parsedUser.role === 'TEACHER') {
           setActiveTab('teacher-overview');
         } else if (parsedUser.role === 'STUDENT') {
-          setActiveTab('schedule');
+          setActiveTab('student-overview');
         } else {
           setActiveTab('overview');
         }
@@ -194,6 +195,11 @@ export default function Dashboard() {
       {/* 2. Teacher Overview Dashboard */}
       {activeTab === 'teacher-overview' && (
         <TeacherOverview onNavigateTab={handleSelectTab} user={user} />
+      )}
+
+      {/* 2b. Student Overview Dashboard */}
+      {activeTab === 'student-overview' && isStudent && (
+        <StudentOverview onNavigateTab={handleSelectTab} user={user} />
       )}
 
       {/* 3. Import Users Tab */}
@@ -496,13 +502,13 @@ export default function Dashboard() {
       {activeTab === 'teachers' && isAdmin && <TeachersTab />}
       {activeTab === 'majors' && isAdmin && <MajorsTab />}
       {activeTab === 'homerooms' && (isAdmin || isTeacher) && <HomeroomsTab user={user} onNavigateTab={handleSelectTab} />}
-      {activeTab === 'curriculums' && isAdmin && <CurriculumsTab />}
+      {activeTab === 'curriculums' && <CurriculumsTab user={user} />}
       {activeTab === 'courses' && isAdmin && <CoursesTab />}
       {activeTab === 'classes' && (isAdmin || isTeacher) && <ClassesTab user={user} onNavigateTab={handleSelectTab} />}
       {activeTab === 'department-assignment' && isHeadOfDepartment && <DepartmentAssignmentTab user={user} />}
       {activeTab === 'faculty-approval' && isDeanOrViceDean && <FacultyApprovalTab user={user} />}
       {activeTab === 'schedule' && <ScheduleTab user={user} onNavigateTab={handleSelectTab} />}
-      {activeTab === 'attendance' && (isAdmin || isTeacher) && <AttendanceTab user={user} onNavigateTab={handleSelectTab} />}
+      {activeTab === 'attendance' && <AttendanceTab user={user} onNavigateTab={handleSelectTab} />}
 
       {/* 6. ERP Submodules */}
       {activeTab === 'registration' && (isAdmin || isStudent) && <RegistrationTab user={user} onNavigateTab={handleSelectTab} />}

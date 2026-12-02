@@ -25,6 +25,10 @@ import StatusBadge from '../../../components/common/StatusBadge';
 import Button from '../../../components/common/Button';
 import { SearchableSelect } from '../../../components/common/SearchableSelect';
 import { ACADEMIC_DEGREE_SHORT, getTeacherDisplayName } from '../../../utils/academicHelpers';
+import { getApiErrorMessage } from '../../../utils/apiError';
+
+const normalizeCode = (s: string) => s.trim().toUpperCase();
+const normalizeName = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
 
 export default function FacultiesTab() {
   const [faculties, setFaculties] = useState<Faculty[]>([]);
@@ -39,6 +43,7 @@ export default function FacultiesTab() {
   const [showFacultyModal, setShowFacultyModal] = useState(false);
   const [facultyForm, setFacultyForm] = useState({ code: '', name: '', description: '' });
   const [facultySubmitLoading, setFacultySubmitLoading] = useState(false);
+  const [facultyModalError, setFacultyModalError] = useState<string | null>(null);
 
   // Faculty Leadership Modal (Dean & Vice Dean)
   const [leadershipFaculty, setLeadershipFaculty] = useState<Faculty | null>(null);
@@ -51,6 +56,7 @@ export default function FacultiesTab() {
   const [editingDept, setEditingDept] = useState<Department | null>(null);
   const [deptForm, setDeptForm] = useState({ code: '', name: '', facultyId: '', description: '' });
   const [deptSubmitLoading, setDeptSubmitLoading] = useState(false);
+  const [deptModalError, setDeptModalError] = useState<string | null>(null);
 
   // Assign Department Head Modal
   const [headModalDept, setHeadModalDept] = useState<Department | null>(null);
@@ -111,19 +117,78 @@ export default function FacultiesTab() {
 
   const findTeacherById = (id?: string) => (id ? teachers.find((t) => t.id === id) : undefined);
 
+  const duplicateFacultyCode = useMemo(() => {
+    const code = normalizeCode(facultyForm.code);
+    if (!code) return null;
+    return faculties.find((f) => normalizeCode(f.code || '') === code) || null;
+  }, [faculties, facultyForm.code]);
+
+  const duplicateFacultyName = useMemo(() => {
+    const name = normalizeName(facultyForm.name);
+    if (!name) return null;
+    return faculties.find((f) => normalizeName(f.name || '') === name) || null;
+  }, [faculties, facultyForm.name]);
+
+  const duplicateDeptCode = useMemo(() => {
+    const code = normalizeCode(deptForm.code);
+    if (!code) return null;
+    return (
+      departments.find((d) => d.id !== editingDept?.id && normalizeCode(d.code || '') === code) ||
+      null
+    );
+  }, [departments, editingDept?.id, deptForm.code]);
+
+  const duplicateDeptName = useMemo(() => {
+    const name = normalizeName(deptForm.name);
+    if (!name) return null;
+    return (
+      departments.find(
+        (d) =>
+          d.id !== editingDept?.id &&
+          (!deptForm.facultyId || d.facultyId === deptForm.facultyId) &&
+          normalizeName(d.name || '') === name
+      ) || null
+    );
+  }, [departments, editingDept?.id, deptForm.facultyId, deptForm.name]);
+
+  const openCreateFacultyModal = () => {
+    setFacultyModalError(null);
+    setShowFacultyModal(true);
+  };
+
   // Create Faculty
   const handleCreateFaculty = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFacultyModalError(null);
+
+    if (duplicateFacultyCode) {
+      setFacultyModalError(
+        `Mã khoa "${duplicateFacultyCode.code}" đã tồn tại (${duplicateFacultyCode.name}).`
+      );
+      return;
+    }
+    if (duplicateFacultyName) {
+      setFacultyModalError(
+        `Tên khoa "${duplicateFacultyName.name}" đã tồn tại (mã ${duplicateFacultyName.code}).`
+      );
+      return;
+    }
+
     setFacultySubmitLoading(true);
     setMessage(null);
     try {
-      await academicService.createFaculty(facultyForm);
+      const payload = {
+        ...facultyForm,
+        code: facultyForm.code.trim(),
+        name: facultyForm.name.trim().replace(/\s+/g, ' '),
+      };
+      await academicService.createFaculty(payload);
       setMessage({ type: 'success', text: 'Tạo Khoa mới thành công!' });
       setFacultyForm({ code: '', name: '', description: '' });
       setShowFacultyModal(false);
       fetchData();
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.response?.data?.message || 'Không thể tạo Khoa' });
+      setFacultyModalError(getApiErrorMessage(err, 'Không thể tạo Khoa'));
     } finally {
       setFacultySubmitLoading(false);
     }
@@ -165,6 +230,7 @@ export default function FacultiesTab() {
       facultyId: defaultFacultyId || selectedFacultyId || faculties[0]?.id || '',
       description: '',
     });
+    setDeptModalError(null);
     setShowDeptModal(true);
   };
 
@@ -176,25 +242,46 @@ export default function FacultiesTab() {
       facultyId: dept.facultyId,
       description: dept.description || '',
     });
+    setDeptModalError(null);
     setShowDeptModal(true);
   };
 
   const handleSaveDepartment = async (e: React.FormEvent) => {
     e.preventDefault();
+    setDeptModalError(null);
+
+    if (duplicateDeptCode) {
+      setDeptModalError(
+        `Mã bộ môn "${duplicateDeptCode.code}" đã tồn tại (${duplicateDeptCode.name}).`
+      );
+      return;
+    }
+    if (duplicateDeptName) {
+      setDeptModalError(
+        `Tên bộ môn "${duplicateDeptName.name}" đã tồn tại trong khoa này (mã ${duplicateDeptName.code}).`
+      );
+      return;
+    }
+
     setDeptSubmitLoading(true);
     setMessage(null);
     try {
+      const payload = {
+        ...deptForm,
+        code: deptForm.code.trim(),
+        name: deptForm.name.trim().replace(/\s+/g, ' '),
+      };
       if (editingDept) {
-        await academicService.updateDepartment(editingDept.id, deptForm);
-        setMessage({ type: 'success', text: `Đã cập nhật Bộ môn ${deptForm.name}!` });
+        await academicService.updateDepartment(editingDept.id, payload);
+        setMessage({ type: 'success', text: `Đã cập nhật Bộ môn ${payload.name}!` });
       } else {
-        await academicService.createDepartment(deptForm);
-        setMessage({ type: 'success', text: `Tạo Bộ môn ${deptForm.name} thành công!` });
+        await academicService.createDepartment(payload);
+        setMessage({ type: 'success', text: `Tạo Bộ môn ${payload.name} thành công!` });
       }
       setShowDeptModal(false);
       fetchData();
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.response?.data?.message || 'Không thể lưu Bộ môn' });
+      setDeptModalError(getApiErrorMessage(err, 'Không thể lưu Bộ môn'));
     } finally {
       setDeptSubmitLoading(false);
     }
@@ -494,7 +581,7 @@ export default function FacultiesTab() {
         ]}
         actionLabel={viewLevel === 'FACULTIES' ? 'Thêm Khoa Mới' : 'Thêm Bộ Môn Mới'}
         onActionClick={() =>
-          viewLevel === 'FACULTIES' ? setShowFacultyModal(true) : openCreateDeptModal()
+          viewLevel === 'FACULTIES' ? openCreateFacultyModal() : openCreateDeptModal()
         }
         onRefresh={fetchData}
         extraActions={
@@ -502,7 +589,7 @@ export default function FacultiesTab() {
             variant="secondary"
             leftIcon={<Plus className="h-4 w-4 text-purple-600" />}
             onClick={() =>
-              viewLevel === 'FACULTIES' ? openCreateDeptModal() : setShowFacultyModal(true)
+              viewLevel === 'FACULTIES' ? openCreateDeptModal() : openCreateFacultyModal()
             }
             className="border border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100"
           >
@@ -558,19 +645,23 @@ export default function FacultiesTab() {
 
         {viewLevel === 'DEPARTMENTS' && (
           <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold text-gray-600">Lọc theo Khoa:</span>
-            <select
-              value={selectedFacultyId}
-              onChange={(e) => setSelectedFacultyId(e.target.value)}
-              className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs text-gray-800 outline-none focus:border-purple-500 focus:bg-white"
-            >
-              <option value="">-- Tất cả Khoa / Viện --</option>
-              {faculties.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.code} - {f.name}
-                </option>
-              ))}
-            </select>
+            <span className="text-xs font-semibold text-gray-600 whitespace-nowrap">Lọc theo Khoa:</span>
+            <div className="min-w-[230px]">
+              <SearchableSelect
+                minItemsForSearch={0}
+                value={selectedFacultyId}
+                onChange={setSelectedFacultyId}
+                placeholder="-- Tất cả Khoa / Viện --"
+                searchPlaceholder="Tìm theo mã hoặc tên khoa..."
+                options={[
+                  { value: '', label: '-- Tất cả Khoa / Viện --' },
+                  ...faculties.map((f) => ({
+                    value: f.id,
+                    label: `${f.code} - ${f.name}`,
+                  })),
+                ]}
+              />
+            </div>
           </div>
         )}
       </div>
@@ -598,16 +689,35 @@ export default function FacultiesTab() {
             </div>
 
             <form onSubmit={handleCreateFaculty} className="mt-4 space-y-4">
+              {facultyModalError && (
+                <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{facultyModalError}</span>
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-gray-700">Mã Khoa (Code) *</label>
                 <input
                   required
                   value={facultyForm.code}
-                  onChange={(e) => setFacultyForm({ ...facultyForm, code: e.target.value })}
+                  onChange={(e) => {
+                    setFacultyForm({ ...facultyForm, code: e.target.value });
+                    if (facultyModalError) setFacultyModalError(null);
+                  }}
                   type="text"
                   placeholder="Ví dụ: F-IT, F-BA..."
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                  className={`w-full rounded-lg border px-3.5 py-2 text-xs text-gray-800 outline-none ${
+                    duplicateFacultyCode
+                      ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                      : 'border-gray-200 bg-gray-50/50 focus:border-blue-500 focus:bg-white'
+                  }`}
                 />
+                {duplicateFacultyCode && (
+                  <p className="text-[11px] font-medium text-rose-600">
+                    Trùng mã với khoa {duplicateFacultyCode.code} ({duplicateFacultyCode.name}).
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -615,11 +725,23 @@ export default function FacultiesTab() {
                 <input
                   required
                   value={facultyForm.name}
-                  onChange={(e) => setFacultyForm({ ...facultyForm, name: e.target.value })}
+                  onChange={(e) => {
+                    setFacultyForm({ ...facultyForm, name: e.target.value });
+                    if (facultyModalError) setFacultyModalError(null);
+                  }}
                   type="text"
                   placeholder="Khoa Công Nghệ Thông Tin..."
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                  className={`w-full rounded-lg border px-3.5 py-2 text-xs text-gray-800 outline-none ${
+                    duplicateFacultyName
+                      ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                      : 'border-gray-200 bg-gray-50/50 focus:border-blue-500 focus:bg-white'
+                  }`}
                 />
+                {duplicateFacultyName && (
+                  <p className="text-[11px] font-medium text-rose-600">
+                    Tên khoa đã tồn tại (mã {duplicateFacultyName.code}).
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -637,7 +759,11 @@ export default function FacultiesTab() {
                 <Button type="button" variant="outline" onClick={() => setShowFacultyModal(false)}>
                   Hủy
                 </Button>
-                <Button type="submit" isLoading={facultySubmitLoading}>
+                <Button
+                  type="submit"
+                  disabled={Boolean(duplicateFacultyCode) || Boolean(duplicateFacultyName)}
+                  isLoading={facultySubmitLoading}
+                >
                   Lưu Khoa Mới
                 </Button>
               </div>
@@ -729,13 +855,22 @@ export default function FacultiesTab() {
             </div>
 
             <form onSubmit={handleSaveDepartment} className="mt-4 space-y-4">
+              {deptModalError && (
+                <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{deptModalError}</span>
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-gray-700">Thuộc Khoa / Viện *</label>
                 <SearchableSelect
+                  minItemsForSearch={0}
                   options={faculties.map((f) => ({ value: f.id, label: `${f.code} - ${f.name}` }))}
                   value={deptForm.facultyId}
                   onChange={(val) => setDeptForm({ ...deptForm, facultyId: val })}
                   placeholder="-- Chọn Khoa Trực Thuộc --"
+                  searchPlaceholder="Tìm theo mã hoặc tên khoa..."
                   required
                 />
               </div>
@@ -746,20 +881,44 @@ export default function FacultiesTab() {
                   <input
                     required
                     value={deptForm.code}
-                    onChange={(e) => setDeptForm({ ...deptForm, code: e.target.value })}
+                    onChange={(e) => {
+                      setDeptForm({ ...deptForm, code: e.target.value });
+                      if (deptModalError) setDeptModalError(null);
+                    }}
                     placeholder="VD: BM-CNPM"
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-purple-500 focus:bg-white"
+                    className={`w-full rounded-lg border px-3.5 py-2 text-xs text-gray-800 outline-none ${
+                      duplicateDeptCode
+                        ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                        : 'border-gray-200 bg-gray-50/50 focus:border-purple-500 focus:bg-white'
+                    }`}
                   />
+                  {duplicateDeptCode && (
+                    <p className="text-[11px] font-medium text-rose-600">
+                      Trùng mã với bộ môn {duplicateDeptCode.code}.
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-gray-700">Tên Bộ Môn *</label>
                   <input
                     required
                     value={deptForm.name}
-                    onChange={(e) => setDeptForm({ ...deptForm, name: e.target.value })}
+                    onChange={(e) => {
+                      setDeptForm({ ...deptForm, name: e.target.value });
+                      if (deptModalError) setDeptModalError(null);
+                    }}
                     placeholder="VD: Bộ môn Công nghệ Phần mềm"
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-purple-500 focus:bg-white"
+                    className={`w-full rounded-lg border px-3.5 py-2 text-xs text-gray-800 outline-none ${
+                      duplicateDeptName
+                        ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                        : 'border-gray-200 bg-gray-50/50 focus:border-purple-500 focus:bg-white'
+                    }`}
                   />
+                  {duplicateDeptName && (
+                    <p className="text-[11px] font-medium text-rose-600">
+                      Tên bộ môn đã tồn tại trong khoa này.
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -781,7 +940,7 @@ export default function FacultiesTab() {
                 <Button
                   type="submit"
                   isLoading={deptSubmitLoading}
-                  disabled={!deptForm.facultyId}
+                  disabled={!deptForm.facultyId || Boolean(duplicateDeptCode) || Boolean(duplicateDeptName)}
                   className="bg-purple-600 hover:bg-purple-700"
                 >
                   {editingDept ? 'Cập Nhật Bộ Môn' : 'Lưu Bộ Môn Mới'}

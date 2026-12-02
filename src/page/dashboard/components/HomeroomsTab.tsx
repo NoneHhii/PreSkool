@@ -5,6 +5,7 @@ import PageHeader from '../../../components/common/PageHeader';
 import DataTable, { type Column } from '../../../components/common/DataTable';
 import StatusBadge from '../../../components/common/StatusBadge';
 import Button from '../../../components/common/Button';
+import { SearchableSelect } from '../../../components/common/SearchableSelect';
 
 interface HomeroomsTabProps {
   user?: any;
@@ -438,19 +439,18 @@ export default function HomeroomsTab(_props: HomeroomsTabProps = {}) {
 
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-gray-700">Chọn Giảng viên làm Cố vấn học tập *</label>
-                <select
+                <SearchableSelect
                   required
+                  minItemsForSearch={0}
                   value={selectedAdvisorId}
-                  onChange={(e) => setSelectedAdvisorId(e.target.value)}
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2.5 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                >
-                  <option value="" disabled>-- Chọn Giảng Viên --</option>
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {formatTeacherLabel(t)}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedAdvisorId}
+                  placeholder="-- Chọn Giảng Viên --"
+                  searchPlaceholder="Tìm theo tên hoặc mã giảng viên..."
+                  options={teachers.map((t) => ({
+                    value: t.id,
+                    label: formatTeacherLabel(t),
+                  }))}
+                />
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
@@ -513,17 +513,19 @@ export default function HomeroomsTab(_props: HomeroomsTabProps = {}) {
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-gray-700">Ngành Học *</label>
-                  <select
+                  <SearchableSelect
                     required
+                    minItemsForSearch={0}
                     value={autoAssignData.majorId}
-                    onChange={(e) => setAutoAssignData({ ...autoAssignData, majorId: e.target.value })}
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                  >
-                    <option value="" disabled>-- Chọn Ngành --</option>
-                    {majors.map((m) => (
-                      <option key={m.id} value={m.id}>{m.code} - {m.name}</option>
-                    ))}
-                  </select>
+                    onChange={(val) => setAutoAssignData({ ...autoAssignData, majorId: val })}
+                    placeholder="-- Chọn Ngành --"
+                    searchPlaceholder="Tìm theo mã hoặc tên ngành..."
+                    options={majors.map((m) => ({
+                      value: m.id,
+                      label: `${m.code} - ${m.name}`,
+                      subLabel: m.faculty?.name ? `Khoa: ${m.faculty.name}` : undefined,
+                    }))}
+                  />
                 </div>
               </div>
 
@@ -700,33 +702,37 @@ export default function HomeroomsTab(_props: HomeroomsTabProps = {}) {
 
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-gray-700">Ngành Học *</label>
-                <select
+                <SearchableSelect
                   required
+                  minItemsForSearch={0}
                   value={formData.majorId}
-                  onChange={(e) => setFormData({ ...formData, majorId: e.target.value })}
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                >
-                  <option value="" disabled>-- Chọn Ngành Học --</option>
-                  {majors.map((m) => (
-                    <option key={m.id} value={m.id}>{m.code} - {m.name}</option>
-                  ))}
-                </select>
+                  onChange={(val) => setFormData({ ...formData, majorId: val })}
+                  placeholder="-- Chọn Ngành Học --"
+                  searchPlaceholder="Tìm theo mã hoặc tên ngành..."
+                  options={majors.map((m) => ({
+                    value: m.id,
+                    label: `${m.code} - ${m.name}`,
+                    subLabel: m.faculty?.name ? `Khoa: ${m.faculty.name}` : undefined,
+                  }))}
+                />
               </div>
 
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-gray-700">Cố Vấn Học Tập (Giảng viên)</label>
-                <select
+                <SearchableSelect
+                  minItemsForSearch={0}
                   value={formData.advisorId}
-                  onChange={(e) => setFormData({ ...formData, advisorId: e.target.value })}
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                >
-                  <option value="">-- Chưa chỉ định --</option>
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {formatTeacherLabel(t)}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setFormData({ ...formData, advisorId: val })}
+                  placeholder="-- Chưa chỉ định --"
+                  searchPlaceholder="Tìm theo tên hoặc mã giảng viên..."
+                  options={[
+                    { value: '', label: '-- Chưa chỉ định --' },
+                    ...teachers.map((t) => ({
+                      value: t.id,
+                      label: formatTeacherLabel(t),
+                    })),
+                  ]}
+                />
               </div>
 
               <div className="flex items-center justify-end gap-2 border-t border-gray-100 pt-4">

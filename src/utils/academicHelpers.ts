@@ -65,6 +65,13 @@ export const ASSIGNMENT_STATUS_META: Record<
 };
 
 export function getAssignmentStatusMeta(status?: string, hasTeacher?: boolean) {
+  if ((!status || status === 'UNASSIGNED') && hasTeacher) {
+    return {
+      label: 'Đã gán GV (Chưa duyệt)',
+      badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
+      dotClass: 'bg-sky-500',
+    };
+  }
   if (status && ASSIGNMENT_STATUS_META[status]) {
     return ASSIGNMENT_STATUS_META[status];
   }

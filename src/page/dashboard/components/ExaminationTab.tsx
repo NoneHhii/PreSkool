@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   examinationService,
   type ExamData,
@@ -552,6 +552,116 @@ export default function ExaminationTab({ user }: { user: any }) {
     }
   };
 
+  const toScale4 = (letter?: string, score10?: number | null): number | null => {
+    const l = String(letter || '').toUpperCase().trim();
+    if (l === 'A+' || l === 'A') return 4.0;
+    if (l === 'B+') return 3.5;
+    if (l === 'B') return 3.0;
+    if (l === 'C+') return 2.5;
+    if (l === 'C') return 2.0;
+    if (l === 'D+') return 1.5;
+    if (l === 'D') return 1.0;
+    if (l === 'F') return 0.0;
+    if (score10 === null || score10 === undefined || Number.isNaN(Number(score10))) return null;
+    const s = Number(score10);
+    if (s >= 8.5) return 4.0;
+    if (s >= 8.0) return 3.5;
+    if (s >= 7.0) return 3.0;
+    if (s >= 6.5) return 2.5;
+    if (s >= 5.5) return 2.0;
+    if (s >= 5.0) return 1.5;
+    if (s >= 4.0) return 1.0;
+    return 0.0;
+  };
+
+  const getAcademicStanding = (gpa4: number | null) => {
+    if (gpa4 === null) return 'Chưa xếp loại';
+    if (gpa4 >= 3.6) return 'Xuất sắc';
+    if (gpa4 >= 3.2) return 'Giỏi';
+    if (gpa4 >= 2.5) return 'Khá';
+    if (gpa4 >= 2.0) return 'Trung bình';
+    return 'Yếu / Cảnh báo';
+  };
+
+  const groupedStudentGrades = useMemo(() => {
+    const groups = new Map<
+      string,
+      {
+        key: string;
+        academicYear: string;
+        semester: number;
+        label: string;
+        items: any[];
+      }
+    >();
+
+    (myGradesSummary.grades || []).forEach((g: any) => {
+      const academicYear = String(g.academicYear || g.class?.academicYear || 'Chưa xác định');
+      const semester = Number(g.semester || g.class?.semester || 0);
+      const key = `${academicYear}__${semester}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          academicYear,
+          semester,
+          label: semester > 0 ? `HK${semester} (${academicYear})` : `Học kỳ (${academicYear})`,
+          items: [],
+        });
+      }
+      groups.get(key)!.items.push(g);
+    });
+
+    return Array.from(groups.values())
+      .sort((a, b) => {
+        if (a.academicYear !== b.academicYear) return a.academicYear.localeCompare(b.academicYear);
+        return a.semester - b.semester;
+      })
+      .map((grp) => {
+        let totalCredits = 0;
+        let passedCredits = 0;
+        let debtCredits = 0;
+        let weightedScore10 = 0;
+        let creditsForAvg10 = 0;
+        let weightedScore4 = 0;
+        let creditsForAvg4 = 0;
+
+        grp.items.forEach((g) => {
+          const credits = Number(g.credits ?? g.class?.course?.credits ?? 0);
+          totalCredits += credits;
+          const totalScore =
+            g.totalScore !== undefined && g.totalScore !== null ? Number(g.totalScore) : null;
+          const letter = String(g.letterGrade || '').toUpperCase();
+          const isPass = letter ? letter !== 'F' : totalScore !== null ? totalScore >= 4.0 : false;
+          if (totalScore !== null || letter) {
+            if (isPass) passedCredits += credits;
+            else debtCredits += credits;
+          }
+          if (totalScore !== null && credits > 0) {
+            weightedScore10 += totalScore * credits;
+            creditsForAvg10 += credits;
+          }
+          const g4 = g.gpa4 !== undefined && g.gpa4 !== null ? Number(g.gpa4) : toScale4(letter, totalScore);
+          if (g4 !== null && credits > 0) {
+            weightedScore4 += g4 * credits;
+            creditsForAvg4 += credits;
+          }
+        });
+
+        const avg10 = creditsForAvg10 > 0 ? Number((weightedScore10 / creditsForAvg10).toFixed(2)) : null;
+        const avg4 = creditsForAvg4 > 0 ? Number((weightedScore4 / creditsForAvg4).toFixed(2)) : null;
+
+        return {
+          ...grp,
+          totalCredits,
+          passedCredits,
+          debtCredits,
+          avg10,
+          avg4,
+          standing: getAcademicStanding(avg4),
+        };
+      });
+  }, [myGradesSummary.grades]);
+
   const renderGradeBadge = (letter?: string) => {
     if (!letter) return <span className="text-gray-400">—</span>;
     const isGood = letter.startsWith('A') || letter.startsWith('B');
@@ -670,13 +780,13 @@ export default function ExaminationTab({ user }: { user: any }) {
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-xs">
-              <span className="text-xs text-gray-500">GPA Học Kỳ</span>
+              <span className="text-xs text-gray-500">GPA Học Kỳ Gần Nhất</span>
               <div className="text-2xl font-extrabold text-blue-600 mt-1">
                 {myGradesSummary.semesterGpa ?? '—'}
               </div>
             </div>
             <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-xs">
-              <span className="text-xs text-gray-500">GPA Tích Lũy</span>
+              <span className="text-xs text-gray-500">GPA Tích Lũy (Hệ 4)</span>
               <div className="text-2xl font-extrabold text-emerald-600 mt-1">
                 {myGradesSummary.cumulativeGpa ?? '—'}
               </div>
@@ -692,57 +802,127 @@ export default function ExaminationTab({ user }: { user: any }) {
           <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
             {loadingGrades ? (
               <div className="p-10 text-center text-sm text-gray-500">Đang tải bảng điểm công bố...</div>
-            ) : myGradesSummary.grades.length === 0 ? (
+            ) : groupedStudentGrades.length === 0 ? (
               <div className="p-10 text-center text-sm text-gray-400">
                 Chưa có học phần nào được công bố điểm chính thức.
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-sm">
+                <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="bg-gray-50 border-b border-gray-100 text-gray-500 font-semibold">
-                      <th className="py-3.5 px-4">Lớp HP / Môn Học</th>
-                      <th className="py-3.5 px-4 text-center">TC</th>
-                      <th className="py-3.5 px-4 text-center">Quá Trình</th>
-                      <th className="py-3.5 px-4 text-center">Giữa Kỳ</th>
-                      <th className="py-3.5 px-4 text-center">Cuối Kỳ</th>
-                      <th className="py-3.5 px-4 text-center">Tổng (10)</th>
-                      <th className="py-3.5 px-4 text-center">Điểm Chữ</th>
-                      <th className="py-3.5 px-4 text-right">Phúc Khảo</th>
+                    <tr className="bg-sky-600 text-white font-semibold">
+                      <th className="py-3 px-3 text-center w-12">STT</th>
+                      <th className="py-3 px-3">Mã Lớp HP</th>
+                      <th className="py-3 px-3">Tên Môn Học / Học Phần</th>
+                      <th className="py-3 px-3 text-center">Số TC</th>
+                      <th className="py-3 px-3 text-center">Quá Trình</th>
+                      <th className="py-3 px-3 text-center">Giữa Kỳ</th>
+                      <th className="py-3 px-3 text-center">Cuối Kỳ</th>
+                      <th className="py-3 px-3 text-center">Tổng (10)</th>
+                      <th className="py-3 px-3 text-center">Thang 4</th>
+                      <th className="py-3 px-3 text-center">Điểm Chữ</th>
+                      <th className="py-3 px-3 text-right">Phúc Khảo</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {myGradesSummary.grades.map((g: any, idx: number) => (
-                      <tr key={g.classId || g.id || idx} className="hover:bg-gray-50/50">
-                        <td className="py-3.5 px-4">
-                          <div className="font-mono font-semibold text-blue-600">{g.classCode || g.class?.code}</div>
-                          <div className="text-xs text-gray-700 font-medium">
-                            {g.courseName || g.class?.course?.name || 'Môn học'}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 text-center">{g.credits ?? g.class?.course?.credits ?? '—'}</td>
-                        <td className="py-3.5 px-4 text-center">{g.processScore ?? '—'}</td>
-                        <td className="py-3.5 px-4 text-center">{g.midtermScore ?? '—'}</td>
-                        <td className="py-3.5 px-4 text-center font-semibold">{g.finalScore ?? '—'}</td>
-                        <td className="py-3.5 px-4 text-center font-extrabold text-blue-600">{g.totalScore ?? '—'}</td>
-                        <td className="py-3.5 px-4 text-center">{renderGradeBadge(g.letterGrade)}</td>
-                        <td className="py-3.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRescoreForm({
-                                classId: g.classId || g.class?.id || '',
-                                reason: '',
-                                requestedScoreComponent: 'FINAL',
-                              });
-                              setShowCreateRescoreModal(true);
-                            }}
-                            className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
-                          >
-                            Gửi phúc khảo
-                          </button>
-                        </td>
-                      </tr>
+                  <tbody>
+                    {groupedStudentGrades.map((grp) => (
+                      <React.Fragment key={grp.key}>
+                        <tr className="bg-sky-50 border-y border-sky-100">
+                          <td colSpan={11} className="py-2.5 px-4 font-bold text-sky-900 text-xs">
+                            {grp.label}
+                          </td>
+                        </tr>
+                        {grp.items.map((g: any, idx: number) => {
+                          const score4 =
+                            g.gpa4 !== undefined && g.gpa4 !== null
+                              ? Number(g.gpa4)
+                              : toScale4(g.letterGrade, g.totalScore);
+                          const isFail =
+                            String(g.letterGrade || '').toUpperCase() === 'F' ||
+                            (g.totalScore !== undefined && g.totalScore !== null && Number(g.totalScore) < 4);
+
+                          return (
+                            <tr
+                              key={g.classId || g.id || `${grp.key}-${idx}`}
+                              className="border-b border-gray-100 hover:bg-gray-50/70 transition"
+                            >
+                              <td className="py-3 px-3 text-center text-gray-500">{idx + 1}</td>
+                              <td className="py-3 px-3 font-mono font-semibold text-blue-600">
+                                {g.classCode || g.class?.code}
+                              </td>
+                              <td className="py-3 px-3 font-medium text-gray-900">
+                                {g.courseName || g.class?.course?.name || 'Môn học'}
+                              </td>
+                              <td className="py-3 px-3 text-center font-semibold">
+                                {g.credits ?? g.class?.course?.credits ?? '—'}
+                              </td>
+                              <td className="py-3 px-3 text-center">{g.processScore ?? '—'}</td>
+                              <td className="py-3 px-3 text-center">{g.midtermScore ?? '—'}</td>
+                              <td className="py-3 px-3 text-center font-semibold">{g.finalScore ?? '—'}</td>
+                              <td
+                                className={`py-3 px-3 text-center font-extrabold ${
+                                  isFail ? 'text-rose-600' : 'text-blue-700'
+                                }`}
+                              >
+                                {g.totalScore ?? '—'}
+                              </td>
+                              <td className="py-3 px-3 text-center font-semibold text-gray-700">
+                                {score4 !== null ? score4.toFixed(1) : '—'}
+                              </td>
+                              <td className="py-3 px-3 text-center">{renderGradeBadge(g.letterGrade)}</td>
+                              <td className="py-3 px-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRescoreForm({
+                                      classId: g.classId || g.class?.id || '',
+                                      reason: '',
+                                      requestedScoreComponent: 'FINAL',
+                                    });
+                                    setShowCreateRescoreModal(true);
+                                  }}
+                                  className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
+                                >
+                                  Gửi phúc khảo
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {/* Semester Summary Footer Rows */}
+                        <tr className="bg-slate-50/90 border-b border-gray-200 text-[11px] text-gray-700">
+                          <td colSpan={11} className="p-3">
+                            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                              <div>
+                                <span className="text-gray-500">ĐTB HK hệ 10: </span>
+                                <strong className="text-gray-900">{grp.avg10 ?? '—'}</strong>
+                              </div>
+                              <div>
+                                <span className="text-gray-500">ĐTB HK hệ 4: </span>
+                                <strong className="text-blue-700">{grp.avg4 ?? '—'}</strong>
+                              </div>
+                              <div>
+                                <span className="text-gray-500">TC đã đăng ký: </span>
+                                <strong className="text-gray-900">{grp.totalCredits}</strong>
+                              </div>
+                              <div>
+                                <span className="text-gray-500">TC đạt: </span>
+                                <strong className="text-emerald-700">{grp.passedCredits}</strong>
+                              </div>
+                              <div>
+                                <span className="text-gray-500">TC nợ: </span>
+                                <strong className={grp.debtCredits > 0 ? 'text-rose-600' : 'text-gray-900'}>
+                                  {grp.debtCredits}
+                                </strong>
+                              </div>
+                              <div>
+                                <span className="text-gray-500">Xếp loại HK: </span>
+                                <strong className="text-indigo-700">{grp.standing}</strong>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      </React.Fragment>
                     ))}
                   </tbody>
                 </table>

@@ -87,10 +87,24 @@ export interface Course {
   code: string;
   name: string;
   credits: number;
+  theoryCredits?: number;
+  practiceCredits?: number;
   description?: string;
   departmentId?: string | null;
   department?: Department;
   prerequisites?: string[];
+}
+
+export interface ClassPracticeGroup {
+  id: string;
+  classId?: string;
+  groupNumber: number;
+  code: string;
+  name: string;
+  maxCapacity?: number;
+  enrolledCount?: number;
+  teacherId?: string | null;
+  teacher?: any;
 }
 
 export interface Teacher {
@@ -146,6 +160,7 @@ export interface Class {
   teacher?: any;
   students?: any[];
   schedules?: Schedule[];
+  practiceGroups?: ClassPracticeGroup[];
   _count?: {
     students?: number;
     schedules?: number;
@@ -159,6 +174,14 @@ export interface Schedule {
   shift: string;
   room: string;
   type?: 'OFFLINE' | 'ONLINE' | 'EXAM' | 'EVENT';
+  sessionType?: 'THEORY' | 'PRACTICE' | string;
+  practiceGroupId?: string | null;
+  practiceGroup?: {
+    id: string;
+    code: string;
+    name: string;
+    groupNumber?: number;
+  } | null;
   status?: 'ACTIVE' | 'SUSPENDED' | 'RESCHEDULED' | 'MAKEUP';
   meetingUrl?: string;
   suspensionReason?: string;
@@ -403,6 +426,24 @@ export const academicService = {
     );
     return response.data;
   },
+  initPracticeGroups: async (
+    classId: string,
+    data?: {
+      groups?: Array<{
+        groupNumber: number;
+        code?: string;
+        name?: string;
+        maxCapacity?: number;
+        teacherId?: string;
+      }>;
+    }
+  ) => {
+    const response = await api.post<{ message: string; data: ClassPracticeGroup[] }>(
+      `/v1/academic/classes/${classId}/practice-groups`,
+      data || {}
+    );
+    return response.data;
+  },
 
   // Tier 2a: Head of Department (HEAD_OF_DEPARTMENT)
   getDepartmentClasses: async (params?: {
@@ -555,6 +596,8 @@ export const academicService = {
     shift: string;
     room: string;
     type?: 'OFFLINE' | 'ONLINE' | 'EXAM' | 'EVENT';
+    sessionType?: 'THEORY' | 'PRACTICE';
+    practiceGroupId?: string | null;
     meetingUrl?: string;
     status?: 'ACTIVE' | 'SUSPENDED' | 'RESCHEDULED' | 'MAKEUP';
     suspensionReason?: string;
@@ -571,6 +614,8 @@ export const academicService = {
     shift: string;
     room: string;
     type?: 'OFFLINE' | 'ONLINE' | 'EXAM' | 'EVENT';
+    sessionType?: 'THEORY' | 'PRACTICE';
+    practiceGroupId?: string | null;
     meetingUrl?: string;
   }) => {
     const response = await api.post<{ message: string; count?: number }>('/v1/academic/schedule/bulk', data);
@@ -648,33 +693,32 @@ export const academicService = {
   },
 
   // Curriculums
-  getCurriculums: async (params?: { majorId?: string }) => {
-    try {
-      const response = await api.get<{ data: Curriculum[] }>('/v1/academic/curriculums', { params });
-      return response.data;
-    } catch {
-      return { data: [] };
-    }
-  },
-  createCurriculum: async (data: { name: string; majorId: string; totalCredits?: number }) => {
-    const response = await api.post<{ message: string; data: Curriculum }>('/v1/academic/curriculums', data);
+  getCurriculums: async (params?: { majorId?: string; cohort?: string }) => {
+    const response = await api.get<{ data: Curriculum[] }>('/v1/academic/curriculums', { params });
     return response.data;
   },
-  addCourseToCurriculum: async (curriculumId: string, data: { courseId: string; semesterNumber: number; isCompulsory?: boolean }) => {
-    const response = await api.post<{ message: string; data: any }>(`/v1/academic/curriculums/${curriculumId}/courses`, data);
+  getMyCurriculum: async () => {
+    const response = await api.get<{ data?: MyCurriculumResponse } & Partial<MyCurriculumResponse>>(
+      '/v1/academic/curriculums/my'
+    );
     return response.data;
   },
-  removeCourseFromCurriculum: async (curriculumId: string, courseId: string) => {
-    const response = await api.delete<{ message: string }>(`/v1/academic/curriculums/${curriculumId}/courses/${courseId}`);
+  upsertCurriculum: async (data: UpsertCurriculumPayload) => {
+    const response = await api.post<{ message: string; data: Curriculum }>(
+      '/v1/academic/curriculums',
+      data
+    );
     return response.data;
-  }
+  },
 };
 
 export interface CurriculumCourseItem {
   id?: string;
   courseId: string;
   course?: Course;
-  semesterNumber: number;
+  semester?: number;
+  semesterNumber?: number;
+  isRequired?: boolean;
   isCompulsory?: boolean;
 }
 
@@ -682,9 +726,37 @@ export interface Curriculum {
   id: string;
   name: string;
   majorId: string;
+  cohort?: string;
   major?: Major;
   totalCredits?: number;
+  totalCourses?: number;
   courses?: CurriculumCourseItem[];
+}
+
+export interface MyCurriculumResponse {
+  student?: {
+    id?: string;
+    studentCode?: string;
+    cohort?: string;
+    status?: string;
+    majorId?: string;
+    major?: Major | null;
+    homeroomClass?: { id: string; code: string; name: string } | null;
+  } | null;
+  curriculum: Curriculum | null;
+  earnedCredits: number;
+  passedCourseIds: string[];
+}
+
+export interface UpsertCurriculumPayload {
+  majorId: string;
+  cohort: string;
+  name: string;
+  courses: Array<{
+    courseId: string;
+    semester: number;
+    isRequired: boolean;
+  }>;
 }
 
 export interface AttendanceSession {

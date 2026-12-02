@@ -7,6 +7,7 @@ import {
 } from '../../../services/academic.service';
 import { studentService } from '../../../services/student.service';
 import { teacherService, type TeachingLogData } from '../../../services/teacher.service';
+import { examinationService } from '../../../services/examination.service';
 import { getApiErrorMessage } from '../../../utils/apiError';
 import {
   CheckCircle,
@@ -91,6 +92,12 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
   const [searchStudentId, setSearchStudentId] = useState('');
   const [stats, setStats] = useState<StudentAttendanceStatsResponse | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
+  const [completedClassIds, setCompletedClassIds] = useState<Set<string>>(new Set());
+  const [classTermMap, setClassTermMap] = useState<
+    Record<string, { academicYear: string; semester: number; label: string }>
+  >({});
+  const [onlyActiveClasses, setOnlyActiveClasses] = useState<boolean>(true);
+  const [selectedTermKey, setSelectedTermKey] = useState<string>('ALL');
 
   const loadRosterForSession = useCallback(async (scheduleId: string) => {
     if (!scheduleId) {
@@ -139,8 +146,62 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
 
     if (isStudent) {
       try {
-        const res = await academicService.getMyAttendanceStats();
-        setStats(res?.data || null);
+        const [attRes, gradesRes, schedRes] = await Promise.all([
+          academicService.getMyAttendanceStats(),
+          examinationService.getMyGrades().catch(() => null),
+          academicService.getStudentMySchedule().catch(() => null),
+        ]);
+        setStats(attRes?.data || null);
+
+        const doneIds = new Set<string>();
+        const termLookup: Record<string, { academicYear: string; semester: number; label: string }> = {};
+
+        const gradesRaw = gradesRes?.data?.data ?? gradesRes?.data;
+        const gradeItems: any[] = Array.isArray(gradesRaw)
+          ? gradesRaw
+          : Array.isArray(gradesRaw?.grades)
+          ? gradesRaw.grades
+          : Array.isArray(gradesRaw?.items)
+          ? gradesRaw.items
+          : Array.isArray(gradesRaw?.classes)
+          ? gradesRaw.classes
+          : [];
+
+        gradeItems.forEach((g: any) => {
+          const cid = g.classId || g.class?.id;
+          if (!cid) return;
+          const hasFinal =
+            g.totalScore !== undefined && g.totalScore !== null ||
+            Boolean(g.letterGrade) ||
+            g.isPassed !== undefined;
+          if (hasFinal) doneIds.add(String(cid));
+          const yr = String(g.academicYear || g.class?.academicYear || '');
+          const sem = Number(g.semester || g.class?.semester || 0);
+          if (yr && sem) {
+            termLookup[String(cid)] = {
+              academicYear: yr,
+              semester: sem,
+              label: `HK${sem} (${yr})`,
+            };
+          }
+        });
+
+        const schedList = Array.isArray(schedRes?.data) ? schedRes.data : [];
+        schedList.forEach((s: any) => {
+          const cid = s.classId || s.classInfo?.id || s.class?.id;
+          const yr = String(s.classInfo?.academicYear || s.class?.academicYear || '');
+          const sem = Number(s.classInfo?.semester || s.class?.semester || 0);
+          if (cid && yr && sem && !termLookup[String(cid)]) {
+            termLookup[String(cid)] = {
+              academicYear: yr,
+              semester: sem,
+              label: `HK${sem} (${yr})`,
+            };
+          }
+        });
+
+        setCompletedClassIds(doneIds);
+        setClassTermMap(termLookup);
       } catch (err: any) {
         setStats(null);
         setMessage({
@@ -350,12 +411,55 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
       s.homeroom.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
+  const studentTermOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    Object.values(classTermMap).forEach((t) => {
+      map.set(`${t.academicYear}__${t.semester}`, t.label);
+    });
+    return Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([value, label]) => ({ value, label }));
+  }, [classTermMap]);
+
+  const studentFilteredClasses = useMemo(() => {
+    const all = stats?.byClass || [];
+    return all.filter((cls) => {
+      if (onlyActiveClasses && completedClassIds.has(cls.classId)) return false;
+      if (selectedTermKey !== 'ALL') {
+        const term = classTermMap[cls.classId];
+        if (!term || `${term.academicYear}__${term.semester}` !== selectedTermKey) return false;
+      }
+      return true;
+    });
+  }, [stats?.byClass, onlyActiveClasses, completedClassIds, selectedTermKey, classTermMap]);
+
+  const studentHiddenCompletedCount = useMemo(() => {
+    const all = stats?.byClass || [];
+    return all.filter((cls) => completedClassIds.has(cls.classId)).length;
+  }, [stats?.byClass, completedClassIds]);
+
   // =========================================================================
   // STUDENT VIEW: Chuyên cần & cảnh báo cấm thi cá nhân
   // =========================================================================
   if (isStudent) {
     const overall = stats?.overall;
-    const byClass = stats?.byClass || [];
+    const allByClass = stats?.byClass || [];
+    const byClass = studentFilteredClasses;
+
+    const useFilteredKpi =
+      (onlyActiveClasses && studentHiddenCompletedCount > 0) || selectedTermKey !== 'ALL';
+    const visibleSessions = useFilteredKpi
+      ? byClass.reduce((sum, c) => sum + Number(c.totalSessions || 0), 0)
+      : overall?.totalSessions ?? 0;
+    const visibleAbsent = useFilteredKpi
+      ? byClass.reduce((sum, c) => sum + Number(c.absentCount || 0), 0)
+      : overall?.absent ?? 0;
+    const visibleAttendanceRate = useFilteredKpi
+      ? visibleSessions > 0
+        ? Math.max(0, Math.round(((visibleSessions - visibleAbsent) / visibleSessions) * 100))
+        : 100
+      : overall?.attendanceRate ?? 0;
+    const visibleBannedCount = byClass.filter((c) => c.isExamBanned).length;
 
     return (
       <div className="space-y-6">
@@ -389,39 +493,81 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               <div className="rounded-xl border border-gray-100 bg-white p-4 shadow-xs text-center">
                 <span className="text-xs text-gray-500 font-medium">Tổng số buổi</span>
-                <div className="text-2xl font-bold text-gray-900 mt-1">{overall?.totalSessions ?? 0}</div>
+                <div className="text-2xl font-bold text-gray-900 mt-1">{visibleSessions}</div>
               </div>
               <div className="rounded-xl border border-emerald-100 bg-emerald-50/70 p-4 text-center">
-                <span className="text-xs text-emerald-700 font-semibold">Có mặt</span>
+                <span className="text-xs text-emerald-700 font-semibold">Có mặt (Toàn khóa)</span>
                 <div className="text-2xl font-bold text-emerald-800 mt-1">{overall?.present ?? 0}</div>
               </div>
               <div className="rounded-xl border border-amber-100 bg-amber-50/70 p-4 text-center">
-                <span className="text-xs text-amber-700 font-semibold">Đi muộn</span>
+                <span className="text-xs text-amber-700 font-semibold">Đi muộn (Toàn khóa)</span>
                 <div className="text-2xl font-bold text-amber-800 mt-1">{overall?.late ?? 0}</div>
-              </div>
-              <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-4 text-center">
-                <span className="text-xs text-blue-700 font-semibold">Có phép</span>
-                <div className="text-2xl font-bold text-blue-800 mt-1">{overall?.excused ?? 0}</div>
               </div>
               <div className="rounded-xl border border-rose-100 bg-rose-50/70 p-4 text-center">
                 <span className="text-xs text-rose-700 font-semibold">Vắng không phép</span>
-                <div className="text-2xl font-bold text-rose-800 mt-1">{overall?.absent ?? 0}</div>
+                <div className="text-2xl font-bold text-rose-800 mt-1">{visibleAbsent}</div>
               </div>
               <div className="rounded-xl border border-purple-100 bg-purple-50/70 p-4 text-center">
                 <span className="text-xs text-purple-700 font-semibold">Tỷ lệ chuyên cần</span>
-                <div className="text-2xl font-bold text-purple-800 mt-1">
-                  {overall?.attendanceRate ?? 0}%
+                <div className="text-2xl font-bold text-purple-800 mt-1">{visibleAttendanceRate}%</div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-center">
+                <span className="text-xs text-slate-700 font-semibold">Môn cảnh báo cấm thi</span>
+                <div
+                  className={`text-2xl font-bold mt-1 ${
+                    visibleBannedCount > 0 ? 'text-rose-600' : 'text-emerald-700'
+                  }`}
+                >
+                  {visibleBannedCount}
                 </div>
               </div>
             </div>
 
             <div className="rounded-2xl border border-gray-100 bg-white shadow-xs overflow-hidden">
-              <div className="px-5 py-4 border-b border-gray-100 font-bold text-sm text-gray-900">
-                Chi Tiết Chuyên Cần Theo Lớp Học Phần
+              <div className="px-5 py-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="font-bold text-sm text-gray-900">
+                    Chi Tiết Chuyên Cần Theo Lớp Học Phần
+                  </div>
+                  {studentHiddenCompletedCount > 0 && onlyActiveClasses && (
+                    <p className="text-[11px] text-gray-500 mt-0.5">
+                      Đang ẩn {studentHiddenCompletedCount} lớp đã hoàn thành (đã công bố điểm tổng kết).
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  {studentTermOptions.length > 0 && (
+                    <select
+                      value={selectedTermKey}
+                      onChange={(e) => setSelectedTermKey(e.target.value)}
+                      className="rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1.5 text-xs font-medium text-gray-800"
+                    >
+                      <option value="ALL">Tất cả học kỳ</option>
+                      {studentTermOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-gray-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={onlyActiveClasses}
+                      onChange={(e) => setOnlyActiveClasses(e.target.checked)}
+                      className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    Chỉ hiện môn đang học (chưa kết thúc)
+                  </label>
+                </div>
               </div>
               {byClass.length === 0 ? (
                 <div className="p-8 text-center text-xs text-gray-400">
-                  Chưa có buổi điểm danh nào theo từng lớp.
+                  {allByClass.length > 0 && onlyActiveClasses
+                    ? 'Tất cả các môn đã ghi nhận điểm danh đều đã hoàn thành. Bỏ tích "Chỉ hiện môn đang học" để xem lại lịch sử.'
+                    : 'Chưa có buổi điểm danh nào theo từng lớp.'}
                 </div>
               ) : (
                 <div className="overflow-x-auto">
@@ -437,31 +583,45 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
-                      {byClass.map((cls) => (
-                        <tr key={cls.classId} className="hover:bg-gray-50/60">
-                          <td className="py-3 px-4 font-mono font-bold text-blue-600">{cls.classCode}</td>
-                          <td className="py-3 px-4 font-semibold text-gray-900">{cls.courseName}</td>
-                          <td className="py-3 px-4 text-center font-medium">{cls.totalSessions}</td>
-                          <td className="py-3 px-4 text-center font-bold text-rose-600">{cls.absentCount}</td>
-                          <td className="py-3 px-4 text-center font-semibold">
-                            {cls.absenceRate}%
-                            {cls.maxAllowedAbsenceRate !== undefined && (
-                              <span className="text-gray-400 font-normal"> / tối đa {cls.maxAllowedAbsenceRate}%</span>
-                            )}
-                          </td>
-                          <td className="py-3 px-4 text-right">
-                            {cls.isExamBanned ? (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-700 border border-rose-200">
-                                <AlertTriangle className="w-3 h-3" /> Cấm thi
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                                Đủ điều kiện
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                      {byClass.map((cls) => {
+                        const isFinished = completedClassIds.has(cls.classId);
+                        const term = classTermMap[cls.classId];
+                        return (
+                          <tr key={cls.classId} className="hover:bg-gray-50/60">
+                            <td className="py-3 px-4 font-mono font-bold text-blue-600">{cls.classCode}</td>
+                            <td className="py-3 px-4">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold text-gray-900">{cls.courseName}</span>
+                                {isFinished && (
+                                  <span className="text-[11px] font-medium text-gray-500">(Đã kết thúc)</span>
+                                )}
+                                {term && (
+                                  <span className="text-[11px] text-gray-400">{term.label}</span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-center font-medium">{cls.totalSessions}</td>
+                            <td className="py-3 px-4 text-center font-bold text-rose-600">{cls.absentCount}</td>
+                            <td className="py-3 px-4 text-center font-semibold">
+                              {cls.absenceRate}%
+                              {cls.maxAllowedAbsenceRate !== undefined && (
+                                <span className="text-gray-400 font-normal"> / tối đa {cls.maxAllowedAbsenceRate}%</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              {cls.isExamBanned ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-700 border border-rose-200">
+                                  <AlertTriangle className="w-3 h-3" /> Cấm thi
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                                  Đủ điều kiện
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
