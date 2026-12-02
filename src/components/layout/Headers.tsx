@@ -14,11 +14,12 @@ import {
   User as UserIcon,
   LogOut,
   ShieldCheck,
-  X
+  X,
 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import Avatar from '../ui/Avatar';
 import { authService } from '../../services/auth.service';
+import { POSITION_LABELS } from '../../utils/academicHelpers';
 
 interface HeaderProps {
   onToggleSidebar?: () => void;
@@ -31,7 +32,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isAcademicYearOpen, setIsAcademicYearOpen] = useState(false);
-  const [selectedYear, setSelectedYear] = useState('2024 / 2025');
+  const [selectedYear, setSelectedYear] = useState('2026 / 2027');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [user, setUser] = useState<any>(null);
 
@@ -39,14 +40,19 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
   const academicMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const userStr = localStorage.getItem('user');
-    if (userStr) {
-      try {
-        setUser(JSON.parse(userStr));
-      } catch (e) {
-        console.error('Error parsing user data', e);
+    const syncUser = () => {
+      const userStr = localStorage.getItem('user');
+      if (userStr) {
+        try {
+          setUser(JSON.parse(userStr));
+        } catch (e) {
+          console.error('Error parsing user data', e);
+        }
       }
-    }
+    };
+    syncUser();
+    window.addEventListener('storage', syncUser);
+    return () => window.removeEventListener('storage', syncUser);
   }, []);
 
   // Close menus when clicking outside
@@ -64,6 +70,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
   }, []);
 
   const handleLogout = () => {
+    setIsUserMenuOpen(false);
     authService.logout();
     navigate('/', { replace: true });
   };
@@ -80,8 +87,15 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
     }
   };
 
-  const userName = user?.profile?.fullName || user?.username || 'Administrator';
-  const userRole = user?.role || 'ADMIN';
+  const userName = user?.profile?.fullName || user?.username || 'Người dùng';
+  const userRole = user?.role || 'STUDENT';
+  const teacherPosition = user?.teacher?.position;
+  const userRoleLabel =
+    userRole === 'ADMIN'
+      ? 'Quản Trị Viên'
+      : userRole === 'TEACHER'
+      ? POSITION_LABELS[teacherPosition] || 'Giảng Viên'
+      : 'Sinh Viên';
   const userAvatar = user?.profile?.avatarUrl;
 
   return (
@@ -96,7 +110,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
           <Menu className="h-5 w-5" />
         </button>
 
-        {/* Search bar matching Figma */}
+        {/* Search bar */}
         <div className="relative flex-1 hidden sm:block">
           <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-gray-400">
             <Search className="h-4 w-4" />
@@ -105,7 +119,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search..."
+            placeholder="Tìm kiếm..."
             className="w-full rounded-lg border border-gray-200 bg-gray-50/60 py-2 pl-9 pr-8 text-xs text-gray-800 placeholder-gray-400 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"
           />
           {searchTerm && (
@@ -128,13 +142,13 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
             className="flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-50/80 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100 transition cursor-pointer"
           >
             <Calendar className="h-3.5 w-3.5 text-blue-600" />
-            <span>Academic Year : {selectedYear}</span>
+            <span>Năm học : {selectedYear}</span>
             <ChevronDown className="h-3.5 w-3.5 text-gray-400" />
           </button>
 
           {isAcademicYearOpen && (
             <div className="absolute right-0 mt-1.5 w-48 rounded-lg border border-gray-100 bg-white py-1 shadow-lg ring-1 ring-black/5 z-50">
-              {['2023 / 2024', '2024 / 2025', '2025 / 2026', '2026 / 2027'].map((year) => (
+              {['2024 / 2025', '2025 / 2026', '2026 / 2027', '2027 / 2028'].map((year) => (
                 <button
                   key={year}
                   onClick={() => {
@@ -152,10 +166,10 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
           )}
         </div>
 
-        {/* Theme Toggle (Sun/Moon) */}
+        {/* Theme Toggle */}
         <button
           onClick={() => toggleTheme(theme === 'light' ? 'dark' : 'light')}
-          title="Toggle light/dark mode"
+          title="Chuyển giao diện Sáng / Tối"
           className="flex h-9 w-9 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-700 transition cursor-pointer"
         >
           {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-500" /> : <Moon className="h-4 w-4" />}
@@ -163,16 +177,15 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
 
         {/* Notification Bell */}
         <button
-          title="Notifications"
+          title="Thông báo"
           className="relative flex h-9 w-9 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-700 transition cursor-pointer"
         >
           <Bell className="h-4 w-4" />
-          <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white animate-pulse" />
         </button>
 
         {/* Messages */}
         <button
-          title="Messages"
+          title="Tin nhắn"
           className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-700 transition cursor-pointer"
         >
           <MessageSquare className="h-4 w-4" />
@@ -181,7 +194,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
         {/* Fullscreen Toggle */}
         <button
           onClick={toggleFullscreen}
-          title="Toggle Fullscreen"
+          title="Toàn màn hình"
           className="hidden md:flex h-9 w-9 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-700 transition cursor-pointer"
         >
           {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
@@ -195,15 +208,10 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
             onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
             className="flex items-center gap-2 rounded-lg p-1 hover:bg-gray-100 transition cursor-pointer"
           >
-            <Avatar
-              src={userAvatar}
-              name={userName}
-              size="sm"
-              status="online"
-            />
+            <Avatar src={userAvatar} name={userName} size="sm" status="online" />
             <div className="hidden xl:flex flex-col text-left">
               <span className="text-xs font-semibold text-gray-800 leading-tight">{userName}</span>
-              <span className="text-[10px] text-gray-400 capitalize">{userRole.toLowerCase()}</span>
+              <span className="text-[10px] text-gray-400">{userRoleLabel}</span>
             </div>
             <ChevronDown className="h-3.5 w-3.5 text-gray-400 hidden sm:block" />
           </button>
@@ -211,17 +219,13 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
           {isUserMenuOpen && (
             <div className="absolute right-0 mt-2 w-56 rounded-xl border border-gray-100 bg-white p-2 shadow-xl ring-1 ring-black/5 z-50 animate-in fade-in slide-in-from-top-1">
               <div className="flex items-center gap-3 p-2 border-b border-gray-100">
-                <Avatar
-                  src={userAvatar}
-                  name={userName}
-                  size="md"
-                />
+                <Avatar src={userAvatar} name={userName} size="md" />
                 <div className="flex flex-col overflow-hidden">
                   <span className="text-sm font-semibold text-gray-900 truncate">{userName}</span>
-                  <span className="text-xs text-gray-500 truncate">{user?.email || 'user@preskool.com'}</span>
+                  {user?.email && <span className="text-xs text-gray-500 truncate">{user.email}</span>}
                   <span className="mt-1 inline-flex w-fit items-center gap-1 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">
                     <ShieldCheck className="h-2.5 w-2.5" />
-                    {userRole}
+                    {userRoleLabel}
                   </span>
                 </div>
               </div>
@@ -235,7 +239,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
                   className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 hover:text-blue-600 transition cursor-pointer"
                 >
                   <UserIcon className="h-4 w-4" />
-                  <span>My Profile</span>
+                  <span>Hồ Sơ Cá Nhân</span>
                 </button>
               </div>
 
@@ -245,7 +249,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
                   className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 transition cursor-pointer"
                 >
                   <LogOut className="h-4 w-4" />
-                  <span>Sign Out</span>
+                  <span>Đăng Xuất (Sign Out)</span>
                 </button>
               </div>
             </div>

@@ -89,6 +89,7 @@ export default function TeamsTab({ user }: { user: any }) {
   const [selectedTeamId, setSelectedTeamId] = useState<string>('');
   const [selectedChannelId, setSelectedChannelId] = useState<string>('');
   const [loadingTeams, setLoadingTeams] = useState(false);
+  const [teamsLoadError, setTeamsLoadError] = useState<string | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
   const initialUserId = String(user?.id || '');
@@ -432,6 +433,7 @@ export default function TeamsTab({ user }: { user: any }) {
 
   const fetchMyTeams = async (): Promise<TeamData[]> => {
     setLoadingTeams(true);
+    setTeamsLoadError(null);
     let mappedList: TeamData[] = [];
     const fallbackTimestamps: Record<string, number> = {};
 
@@ -445,8 +447,14 @@ export default function TeamsTab({ user }: { user: any }) {
         });
         mappedList = res.data.data.map(mapRawTeamSummary);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Không thể tải danh sách nhóm:', err);
+      const status = err?.response?.status;
+      const serverMsg = err?.response?.data?.message;
+      setTeamsLoadError(
+        serverMsg ||
+          (status ? `Máy chủ trả về lỗi (${status}). Không thể tải danh sách nhóm.` : 'Không thể kết nối máy chủ để tải danh sách nhóm.')
+      );
       mappedList = [];
     }
 
@@ -1264,6 +1272,25 @@ export default function TeamsTab({ user }: { user: any }) {
                 <div className="flex flex-col items-center justify-center p-8 text-center text-slate-400 text-xs space-y-2">
                   <RefreshCw className="h-5 w-5 animate-spin text-[#5B5FC7]" />
                   <p>Đang tải nhóm...</p>
+                </div>
+              ) : teamsLoadError && teams.length === 0 ? (
+                <div className="m-2 rounded-xl border border-rose-200 bg-rose-50/80 p-4 text-center text-xs text-rose-800 space-y-2.5">
+                  <AlertCircle className="h-7 w-7 mx-auto text-rose-500" />
+                  <div>
+                    <p className="font-bold text-rose-900">Lỗi tải danh sách nhóm</p>
+                    <p className="text-[11px] text-rose-700 mt-1 leading-relaxed">
+                      {teamsLoadError}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => fetchMyTeams()}
+                    disabled={loadingTeams}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 px-3 py-1.5 text-[11px] font-semibold text-white transition cursor-pointer shadow-2xs"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${loadingTeams ? 'animate-spin' : ''}`} />
+                    <span>Thử lại</span>
+                  </button>
                 </div>
               ) : teams.length === 0 ? (
                 <div className="p-4 text-center text-xs text-slate-500">

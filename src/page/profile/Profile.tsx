@@ -1,7 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { User, Lock, Save, CheckCircle, AlertCircle, ShieldCheck } from 'lucide-react';
+import { User, Lock, Save, CheckCircle, AlertCircle, ShieldCheck, GraduationCap, Briefcase } from 'lucide-react';
 import { userService, type UserProfile, type UpdateProfileRequest } from '../../services/user.service';
+import {
+  ACADEMIC_DEGREE_LABELS,
+  POSITION_LABELS,
+  CONTRACT_TYPE_LABELS,
+} from '../../utils/academicHelpers';
+import { getApiErrorMessage } from '../../utils/apiError';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import PageHeader from '../../components/common/PageHeader';
 import Button from '../../components/common/Button';
@@ -44,7 +50,7 @@ export default function Profile() {
         localStorage.removeItem('user');
         navigate('/', { replace: true });
       }
-      setMessage({ type: 'error', text: 'Không thể tải thông tin hồ sơ.' });
+      setMessage({ type: 'error', text: getApiErrorMessage(error, 'Không thể tải thông tin hồ sơ.') });
     }
   };
 
@@ -246,6 +252,154 @@ export default function Profile() {
                       />
                     </div>
                   </div>
+
+                  {/* Read-only Academic & Professional Info */}
+                  {(profile?.student || profile?.teacher) && (
+                    <div className="pt-4 border-t border-gray-100 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-gray-700 flex items-center gap-1.5">
+                          {profile?.student ? (
+                            <GraduationCap className="h-4 w-4 text-blue-600" />
+                          ) : (
+                            <Briefcase className="h-4 w-4 text-blue-600" />
+                          )}
+                          Thông Tin Học Vụ & Chuyên Môn
+                        </h4>
+                        <span className="text-[11px] text-gray-400">
+                          Dữ liệu do Phòng Đào tạo / Nhân sự quản lý
+                        </span>
+                      </div>
+
+                      {profile?.student && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 rounded-xl bg-slate-50/80 border border-slate-100 p-4 text-xs">
+                          <div>
+                            <span className="text-gray-400 block">Mã số sinh viên (MSSV)</span>
+                            <span className="font-mono font-bold text-gray-900">
+                              {profile.student.studentCode || '—'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-gray-400 block">Ngành đào tạo</span>
+                            <span className="font-semibold text-gray-900">
+                              {profile.student.major
+                                ? `${profile.student.major.name} (${profile.student.major.code})`
+                                : 'Chưa gán ngành'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-gray-400 block">Lớp sinh hoạt</span>
+                            <span className="font-semibold text-gray-900">
+                              {profile.student.homeroomClass
+                                ? `${profile.student.homeroomClass.code} — ${profile.student.homeroomClass.name}`
+                                : 'Chưa xếp lớp'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-gray-400 block">Khóa đào tạo</span>
+                            <span className="font-semibold text-gray-900">
+                              {profile.student.cohort || '—'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-gray-400 block">Trạng thái học vụ</span>
+                            <span className="inline-flex mt-0.5 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 border border-emerald-200">
+                              {profile.student.status === 'STUDYING'
+                                ? 'Đang theo học'
+                                : profile.student.status || 'Đang học'}
+                            </span>
+                          </div>
+                          {profile.student.enrollmentDate && (
+                            <div>
+                              <span className="text-gray-400 block">Ngày nhập học</span>
+                              <span className="font-semibold text-gray-900">
+                                {new Date(profile.student.enrollmentDate).toLocaleDateString('vi-VN')}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {profile?.teacher && (
+                        <div className="rounded-xl bg-slate-50/80 border border-slate-100 p-4 space-y-3 text-xs">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                            <div>
+                              <span className="text-gray-400 block">Mã giảng viên</span>
+                              <span className="font-mono font-bold text-gray-900">
+                                {profile.teacher.teacherCode || '—'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-gray-400 block">Khoa / Viện trực thuộc</span>
+                              <span className="font-semibold text-gray-900">
+                                {profile.teacher.faculty?.name || 'Chưa phân khoa'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-gray-400 block">Bộ môn</span>
+                              <span className="font-semibold text-gray-900">
+                                {typeof profile.teacher.department === 'object'
+                                  ? profile.teacher.department?.name
+                                  : profile.teacher.department || 'Chưa phân bộ môn'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-gray-400 block">Học hàm / Học vị</span>
+                              <span className="font-semibold text-gray-900">
+                                {(profile.teacher.academicDegree &&
+                                  ACADEMIC_DEGREE_LABELS[profile.teacher.academicDegree]) ||
+                                  profile.teacher.academicDegree ||
+                                  '—'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-gray-400 block">Chức vụ</span>
+                              <span className="font-semibold text-gray-900">
+                                {(profile.teacher.position &&
+                                  POSITION_LABELS[profile.teacher.position]) ||
+                                  profile.teacher.position ||
+                                  'Giảng viên'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-gray-400 block">Loại hợp đồng</span>
+                              <span className="font-semibold text-gray-900">
+                                {(profile.teacher.contractType &&
+                                  CONTRACT_TYPE_LABELS[profile.teacher.contractType]) ||
+                                  profile.teacher.contractType ||
+                                  '—'}
+                              </span>
+                            </div>
+                            <div className="sm:col-span-2 lg:col-span-3">
+                              <span className="text-gray-400 block">Chuyên ngành / Hướng nghiên cứu</span>
+                              <span className="font-semibold text-gray-900">
+                                {profile.teacher.specialization || 'Chưa cập nhật'}
+                              </span>
+                            </div>
+                          </div>
+
+                          {Array.isArray(profile.teacher.qualifiedCourses) &&
+                            profile.teacher.qualifiedCourses.length > 0 && (
+                              <div className="pt-2 border-t border-slate-200/70">
+                                <span className="text-gray-500 font-semibold block mb-1.5">
+                                  Môn học đủ điều kiện giảng dạy ({profile.teacher.qualifiedCourses.length})
+                                </span>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {profile.teacher.qualifiedCourses.map((qc) => (
+                                    <span
+                                      key={qc.id}
+                                      className="rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-gray-800"
+                                    >
+                                      <strong className="font-mono text-blue-600">{qc.course.code}</strong>{' '}
+                                      — {qc.course.name} ({qc.course.credits} TC)
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex justify-end pt-2">
                     <Button

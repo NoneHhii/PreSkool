@@ -1,9 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   financeService,
   type TuitionConfigData,
   type PaymentData,
 } from '../../../services/finance.service';
+import { academicService, type Major } from '../../../services/academic.service';
+import { studentService } from '../../../services/student.service';
+import { getApiErrorMessage } from '../../../utils/apiError';
+import { SearchableSelect } from '../../../components/common/SearchableSelect';
 import {
   Banknote,
   Plus,
@@ -11,6 +15,10 @@ import {
   AlertCircle,
   X,
   CreditCard,
+  Edit2,
+  Trash2,
+  FileText,
+  Layers,
 } from 'lucide-react';
 
 interface TuitionTabProps {
@@ -18,10 +26,162 @@ interface TuitionTabProps {
   onNavigateTab?: (tabId: string) => void;
 }
 
-export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: TuitionTabProps) {
+export default function TuitionTab({ user }: TuitionTabProps) {
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER';
   const isStudent = user?.role === 'STUDENT';
+
+  const [activeSubTab, setActiveSubTab] = useState<'invoices' | 'configs'>('invoices');
+  const [invoices, setInvoices] = useState<any[]>([]);
+  const [configs, setConfigs] = useState<any[]>([]);
+  const [majors, setMajors] = useState<Major[]>([]);
+  const [students, setStudents] = useState<any[]>([]);
+  const [loadingInvoices, setLoadingInvoices] = useState(false);
+  const [loadingConfigs, setLoadingConfigs] = useState(false);
+
+  // Filters
+  const [statusFilter, setStatusFilter] = useState('');
+  const [cohortFilter, setCohortFilter] = useState('');
+  const [majorFilter, setMajorFilter] = useState('');
+
+  // Config Modal (Create / Edit)
+  const [showConfigModal, setShowConfigModal] = useState(false);
+  const [editingConfigId, setEditingConfigId] = useState<string | null>(null);
+  const [configForm, setConfigForm] = useState<TuitionConfigData>({
+    academicYear: '2026-2027',
+    semester: 1,
+    pricePerCredit: 850000,
+    cohort: '',
+    majorId: '',
+  });
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  // Generate Invoices Modal (Batch or Single)
+  const [showGenerateModal, setShowGenerateModal] = useState(false);
+  const [generateMode, setGenerateMode] = useState<'BATCH' | 'SINGLE'>('BATCH');
+  const [generateForm, setGenerateForm] = useState({
+    studentId: '',
+    academicYear: '2026-2027',
+    semester: 1,
+    dueDate: new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
+    cohort: '',
+    majorId: '',
+    extraFeeName: '',
+    extraFeeAmount: 0,
+  });
+  const [generating, setGenerating] = useState(false);
+  const [generateReport, setGenerateReport] = useState<any>(null);
+
+  // Detail & Payment Modals
+  const [detailInvoice, setDetailInvoice] = useState<any>(null);
+  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [selectedInvoice, setSelectedInvoice] = useState<any>(null);
+  const [paymentForm, setPaymentForm] = useState<PaymentData>({
+    invoiceId: '',
+    amount: 0,
+    paymentMethod: 'BANK_TRANSFER',
+    transactionRef: '',
+  });
+  const [paying, setPaying] = useState(false);
+
+  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const fetchInvoices = useCallback(async () => {
+    setLoadingInvoices(true);
+    try {
+      const res = await financeService.getInvoices({
+        status: statusFilter || undefined,
+        cohort: cohortFilter || undefined,
+        majorId: majorFilter || undefined,
+      });
+      const raw = res?.data?.data ?? res?.data;
+      setInvoices(Array.isArray(raw) ? raw : []);
+    } catch (err: any) {
+      setInvoices([]);
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể tải danh sách hóa đơn học phí.'),
+      });
+    } finally {
+      setLoadingInvoices(false);
+    }
+  }, [statusFilter, cohortFilter, majorFilter]);
+
+  const fetchConfigs = useCallback(async () => {
+    if (!isAdmin) return;
+    setLoadingConfigs(true);
+    try {
+      const res = await financeService.getConfigs();
+      const raw = res?.data?.data ?? res?.data;
+      setConfigs(Array.isArray(raw) ? raw : []);
+    } catch (err: any) {
+      setConfigs([]);
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể tải cấu hình đơn giá tín chỉ.'),
+      });
+    } finally {
+      setLoadingConfigs(false);
+    }
+  }, [isAdmin]);
+
+  const fetchAdminLookups = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const [majorsRes, studentsRes] = await Promise.all([
+        academicService.getMajors().catch(() => ({ data: [] })),
+        studentService.getStudents({ limit: 500 }).catch(() => null),
+      ]);
+      setMajors(majorsRes?.data || []);
+      const stPayload =
+        studentsRes?.data?.data?.students ??
+        studentsRes?.data?.students ??
+        studentsRes?.data?.data ??
+        studentsRes?.data;
+      setStudents(Array.isArray(stPayload) ? stPayload : []);
+    } catch {
+      // ignore optional lookups
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    if (isTeacher) return;
+    fetchInvoices();
+  }, [isTeacher, fetchInvoices]);
+
+  useEffect(() => {
+    if (isTeacher || !isAdmin) return;
+    fetchConfigs();
+    fetchAdminLookups();
+  }, [isTeacher, isAdmin, fetchConfigs, fetchAdminLookups]);
+
+  const studentInvoiceSummary = useMemo(() => {
+    let totalTuition = 0;
+    let totalExtraFees = 0;
+    let totalPaid = 0;
+    let totalDebt = 0;
+    let totalCredits = 0;
+
+    invoices.forEach((inv) => {
+      const extraSum = Array.isArray(inv.extraFees)
+        ? inv.extraFees.reduce((s: number, f: any) => s + Number(f.amount || 0), 0)
+        : 0;
+      const totalAmt = Number(inv.totalAmount || 0);
+      const paidAmt = Number(inv.paidAmount || 0);
+      const remAmt =
+        inv.remainingAmount !== undefined && inv.remainingAmount !== null
+          ? Number(inv.remainingAmount)
+          : Math.max(0, totalAmt - paidAmt);
+
+      totalExtraFees += extraSum;
+      totalTuition += Math.max(0, totalAmt - extraSum);
+      totalPaid += paidAmt;
+      totalDebt += remAmt;
+      totalCredits += Number(inv.totalCredits || 0);
+    });
+
+    return { totalTuition, totalExtraFees, totalPaid, totalDebt, totalCredits };
+  }, [invoices]);
 
   if (isTeacher) {
     return (
@@ -31,154 +191,206 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
         </div>
         <h3 className="text-xl font-bold text-gray-900 mb-2">Phân Hệ Học Phí & Tài Chính</h3>
         <p className="text-gray-500 text-sm">
-          Phân hệ này không áp dụng cho Giảng viên. Vui lòng chuyển sang phân hệ <strong className="text-gray-700">Lịch Giảng Dạy (Schedule)</strong> hoặc <strong className="text-gray-700">Điểm Danh & Lớp Học Phần</strong>.
+          Phân hệ này không áp dụng cho Giảng viên. Vui lòng chuyển sang phân hệ{' '}
+          <strong className="text-gray-700">Lịch Giảng Dạy (Schedule)</strong> hoặc{' '}
+          <strong className="text-gray-700">Điểm Danh & Lớp Học Phần</strong>.
         </p>
       </div>
     );
   }
 
-  const [activeSubTab, setActiveSubTab] = useState<'invoices' | 'configs' | 'generate'>('invoices');
-
-  const enrolledClassIds: string[] = React.useMemo(() => {
-    try {
-      return JSON.parse(localStorage.getItem(`student_enrolled_classes_${user?.id}`) || '[]');
-    } catch {
-      return [];
-    }
-  }, [user]);
-
-  const studentCredits = enrolledClassIds.length > 0 ? enrolledClassIds.length * 3 : 15;
-  const studentTotalAmount = studentCredits * 850000 + 1200000;
-
-  // Invoices
-  const [invoices, setInvoices] = useState<any[]>(() => [
-    {
-      id: 'inv-001',
-      invoiceNumber: 'HD-2026-001',
-      studentName: user?.profile?.fullName || user?.fullName || user?.username || 'Nguyễn Văn An',
-      studentCode: user?.studentCode || user?.code || '202600123',
-      cohort: 'K18',
-      totalCredits: studentCredits,
-      pricePerCredit: 850000,
-      extraFees: 1200000, // BHYT + Cơ sở vật chất
-      totalAmount: studentTotalAmount,
-      paidAmount: 0,
-      status: 'UNPAID',
-      dueDate: '2026-11-30',
-      academicYear: '2026-2027',
-      semester: 1,
-    },
-    {
-      id: 'inv-002',
-      invoiceNumber: 'HD-2026-002',
-      studentName: 'Trần Thị Mai',
-      studentCode: '202600124',
-      cohort: 'K18',
-      totalCredits: 15,
-      pricePerCredit: 850000,
-      extraFees: 1200000,
-      totalAmount: 15 * 850000 + 1200000, // 13,950,000 VND
-      paidAmount: 13950000,
-      status: 'PAID',
-      dueDate: '2026-10-30',
-      academicYear: '2026-2027',
-      semester: 1,
-    },
-  ]);
-
-  // Demo Configs
-  const [configs, setConfigs] = useState<any[]>([
-    {
-      id: 'cfg-1',
-      academicYear: '2026-2027',
-      semester: 1,
-      pricePerCredit: 850000,
-      cohort: 'K18',
-      majorName: 'Công nghệ thông tin',
-    },
-    {
-      id: 'cfg-2',
-      academicYear: '2026-2027',
-      semester: 1,
-      pricePerCredit: 750000,
-      cohort: 'K17',
-      majorName: 'Tất cả các ngành',
-    },
-  ]);
-
-  // Config modal
-  const [showConfigModal, setShowConfigModal] = useState(false);
-  const [configForm, setConfigForm] = useState<TuitionConfigData>({
-    academicYear: '2026-2027',
-    semester: 1,
-    pricePerCredit: 850000,
-    cohort: 'K18',
-  });
-
-  // Payment modal
-  const [showPaymentModal, setShowPaymentModal] = useState(false);
-  const [selectedInvoice, setSelectedInvoice] = useState<any>(null);
-  const [paymentForm, setPaymentForm] = useState<PaymentData>({
-    invoiceId: '',
-    amount: 0,
-    paymentMethod: 'BANK_TRANSFER',
-    transactionRef: '',
-  });
-
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-
-  // Format currency VND
   const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(amount);
+    return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(
+      Number(amount || 0)
+    );
+  };
+
+  const openCreateConfig = () => {
+    setEditingConfigId(null);
+    setConfigForm({
+      academicYear: '2026-2027',
+      semester: 1,
+      pricePerCredit: 850000,
+      cohort: '',
+      majorId: '',
+    });
+    setShowConfigModal(true);
+  };
+
+  const openEditConfig = (cfg: any) => {
+    setEditingConfigId(cfg.id);
+    setConfigForm({
+      academicYear: cfg.academicYear,
+      semester: cfg.semester,
+      pricePerCredit: cfg.pricePerCredit,
+      cohort: cfg.cohort || '',
+      majorId: cfg.majorId || '',
+    });
+    setShowConfigModal(true);
   };
 
   const handleConfigSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSavingConfig(true);
+    setMessage(null);
+    const payload: TuitionConfigData = {
+      academicYear: configForm.academicYear.trim(),
+      semester: Number(configForm.semester),
+      pricePerCredit: Number(configForm.pricePerCredit),
+      cohort: configForm.cohort?.trim() || undefined,
+      majorId: configForm.majorId || undefined,
+    };
+
     try {
-      await financeService.createConfig(configForm);
-    } catch (err) {
-      console.warn('API error, demo fallback');
+      if (editingConfigId) {
+        const res = await financeService.updateConfig(editingConfigId, payload);
+        setMessage({
+          type: 'success',
+          text: res?.data?.message || 'Đã cập nhật cấu hình đơn giá tín chỉ!',
+        });
+      } else {
+        const res = await financeService.createConfig(payload);
+        setMessage({
+          type: 'success',
+          text: res?.data?.message || 'Tạo cấu hình đơn giá học phí thành công!',
+        });
+      }
+      setShowConfigModal(false);
+      await fetchConfigs();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể lưu cấu hình đơn giá học phí.'),
+      });
+    } finally {
+      setSavingConfig(false);
     }
-    setConfigs((prev) => [...prev, { ...configForm, id: `cfg-${Date.now()}` }]);
-    setMessage({ type: 'success', text: 'Tạo cấu hình đơn giá học phí thành công!' });
-    setShowConfigModal(false);
+  };
+
+  const handleDeleteConfig = async (id: string) => {
+    if (!window.confirm('Xóa cấu hình đơn giá tín chỉ này?')) return;
+    setMessage(null);
+    try {
+      const res = await financeService.deleteConfig(id);
+      setMessage({
+        type: 'success',
+        text: res?.data?.message || 'Đã xóa cấu hình học phí!',
+      });
+      await fetchConfigs();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể xóa cấu hình đang được sử dụng.'),
+      });
+    }
+  };
+
+  const handleGenerateInvoices = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGenerating(true);
+    setMessage(null);
+    setGenerateReport(null);
+
+    const extraFees =
+      generateForm.extraFeeName.trim() && Number(generateForm.extraFeeAmount) > 0
+        ? [{ name: generateForm.extraFeeName.trim(), amount: Number(generateForm.extraFeeAmount) }]
+        : undefined;
+
+    try {
+      if (generateMode === 'BATCH') {
+        const res = await financeService.generateInvoicesBatch({
+          academicYear: generateForm.academicYear,
+          semester: Number(generateForm.semester),
+          dueDate: generateForm.dueDate,
+          cohort: generateForm.cohort.trim() || undefined,
+          majorId: generateForm.majorId || undefined,
+          extraFees,
+        });
+        setGenerateReport(res?.data?.data ?? res?.data);
+        setMessage({
+          type: 'success',
+          text: res?.data?.message || 'Đã phát hành hóa đơn hàng loạt thành công!',
+        });
+      } else {
+        if (!generateForm.studentId) {
+          setMessage({ type: 'error', text: 'Vui lòng chọn sinh viên.' });
+          setGenerating(false);
+          return;
+        }
+        const res = await financeService.generateInvoice({
+          studentId: generateForm.studentId,
+          academicYear: generateForm.academicYear,
+          semester: Number(generateForm.semester),
+          dueDate: generateForm.dueDate,
+          extraFees,
+        });
+        setMessage({
+          type: 'success',
+          text: res?.data?.message || 'Đã phát hành hóa đơn cho sinh viên!',
+        });
+        setShowGenerateModal(false);
+      }
+      await fetchInvoices();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể phát hành hóa đơn học phí.'),
+      });
+    } finally {
+      setGenerating(false);
+    }
   };
 
   const openPaymentModal = (inv: any) => {
+    const remaining =
+      inv.remainingAmount ?? Math.max(0, Number(inv.totalAmount || 0) - Number(inv.paidAmount || 0));
     setSelectedInvoice(inv);
     setPaymentForm({
       invoiceId: inv.id,
-      amount: inv.totalAmount - inv.paidAmount,
+      amount: remaining,
       paymentMethod: 'BANK_TRANSFER',
-      transactionRef: `Tid-VNPay-${Date.now().toString().slice(-6)}`,
+      transactionRef: '',
     });
     setShowPaymentModal(true);
   };
 
   const handlePaymentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPaying(true);
+    setMessage(null);
     try {
-      await financeService.processPayment(paymentForm);
-    } catch (err) {
-      console.warn('API error, demo fallback');
+      const res = await financeService.processPayment({
+        ...paymentForm,
+        amount: Number(paymentForm.amount),
+        transactionRef: paymentForm.transactionRef?.trim() || undefined,
+      });
+      setMessage({
+        type: 'success',
+        text: res?.data?.message || `Thanh toán thành công cho phiếu #${selectedInvoice.invoiceNumber || selectedInvoice.id}!`,
+      });
+      setShowPaymentModal(false);
+      await fetchInvoices();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể xử lý thanh toán học phí.'),
+      });
+    } finally {
+      setPaying(false);
     }
+  };
 
-    setInvoices((prev) =>
-      prev.map((item) =>
-        item.id === selectedInvoice.id
-          ? {
-              ...item,
-              paidAmount: item.totalAmount,
-              status: 'PAID',
-            }
-          : item
-      )
-    );
-    setMessage({
-      type: 'success',
-      text: `Gạch nợ học phí thành công cho phiếu #${selectedInvoice.invoiceNumber} (${formatCurrency(paymentForm.amount)})!`,
-    });
-    setShowPaymentModal(false);
+  const renderStatusBadge = (status: string) => {
+    switch (status) {
+      case 'PAID':
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">Đã Thanh Toán</span>;
+      case 'PARTIAL':
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-100 text-blue-800">Đóng Một Phần</span>;
+      case 'OVERDUE':
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800">Quá Hạn</span>;
+      default:
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800">Chưa Thanh Toán</span>;
+    }
   };
 
   return (
@@ -186,38 +398,55 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <h2 className="text-xl font-bold text-gray-900">Phân Hệ Tài Chính & Học Phí (Finance & Tuition)</h2>
             <span className="text-xs bg-gray-100 text-gray-700 px-2.5 py-0.5 rounded-full font-medium">
-              {isAdmin ? 'Quyền: Quản Trị Tài Chính (Cấu hình & gạch nợ)' : 'Quyền: Sinh Viên (Tra cứu & Thanh toán)'}
+              {isAdmin ? 'Quyền: Quản Trị Tài Chính' : 'Quyền: Sinh Viên'}
             </span>
           </div>
           <p className="text-sm text-gray-500 mt-1">
-            Cấu hình đơn giá tín chỉ, tự động xuất phiếu báo học phí theo số TC đã đăng ký, và xử lý thanh toán gạch nợ.
+            Học phí được tính theo công thức: Tổng tín chỉ đã đăng ký × Đơn giá tín chỉ theo Khóa / Ngành.
           </p>
         </div>
 
         {isAdmin && (
-          <button
-            onClick={() => setShowConfigModal(true)}
-            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-sm font-semibold transition shadow-sm"
-          >
-            <Plus className="w-4 h-4" /> Cấu Hình Đơn Giá Học Phí
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => {
+                setGenerateReport(null);
+                setShowGenerateModal(true);
+              }}
+              className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl text-xs font-semibold transition shadow-sm cursor-pointer"
+            >
+              <Layers className="w-4 h-4" /> Phát Hành Hóa Đơn
+            </button>
+            <button
+              onClick={openCreateConfig}
+              className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-xs font-semibold transition shadow-sm cursor-pointer"
+            >
+              <Plus className="w-4 h-4" /> Cấu Hình Đơn Giá
+            </button>
+          </div>
         )}
       </div>
 
       {message && (
         <div
           className={`p-4 rounded-xl flex items-center justify-between gap-3 text-sm ${
-            message.type === 'success' ? 'bg-green-50 text-green-800 border border-green-200' : 'bg-red-50 text-red-800 border border-red-200'
+            message.type === 'success'
+              ? 'bg-green-50 text-green-800 border border-green-200'
+              : 'bg-red-50 text-red-800 border border-red-200'
           }`}
         >
           <div className="flex items-center gap-2">
-            {message.type === 'success' ? <CheckCircle className="w-5 h-5 text-green-600" /> : <AlertCircle className="w-5 h-5 text-red-600" />}
+            {message.type === 'success' ? (
+              <CheckCircle className="w-5 h-5 text-green-600 shrink-0" />
+            ) : (
+              <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+            )}
             <span>{message.text}</span>
           </div>
-          <button onClick={() => setMessage(null)} className="text-gray-400 hover:text-gray-600">
+          <button onClick={() => setMessage(null)} className="text-gray-400 hover:text-gray-600 cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -227,8 +456,10 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
       <div className="flex flex-wrap gap-2 border-b border-gray-200 pb-3">
         <button
           onClick={() => setActiveSubTab('invoices')}
-          className={`px-4 py-2 rounded-xl text-sm font-semibold transition ${
-            activeSubTab === 'invoices' ? 'bg-blue-600 text-white shadow-sm' : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'
+          className={`px-4 py-2 rounded-xl text-sm font-semibold transition cursor-pointer ${
+            activeSubTab === 'invoices'
+              ? 'bg-blue-600 text-white shadow-sm'
+              : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'
           }`}
         >
           {isStudent ? 'Hóa Đơn Học Phí Cá Nhân' : `Phiếu Báo Học Phí (${invoices.length})`}
@@ -237,101 +468,473 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
         {isAdmin && (
           <button
             onClick={() => setActiveSubTab('configs')}
-            className={`px-4 py-2 rounded-xl text-sm font-semibold transition ${
-              activeSubTab === 'configs' ? 'bg-blue-600 text-white shadow-sm' : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'
+            className={`px-4 py-2 rounded-xl text-sm font-semibold transition cursor-pointer ${
+              activeSubTab === 'configs'
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'
             }`}
           >
-            Cấu Hình Đơn Giá Tín Chỉ
+            Cấu Hình Đơn Giá Tín Chỉ ({configs.length})
           </button>
         )}
       </div>
 
-      {/* Invoices List */}
+      {/* Invoices View */}
       {activeSubTab === 'invoices' && (
-        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead>
-              <tr className="bg-gray-50 border-b border-gray-100 text-gray-500 font-semibold">
-                <th className="py-3.5 px-4">Số Phiếu</th>
-                <th className="py-3.5 px-4">Sinh Viên</th>
-                <th className="py-3.5 px-4">Số Tín Chỉ</th>
-                <th className="py-3.5 px-4">Đơn Giá / TC</th>
-                <th className="py-3.5 px-4">Phụ Phí (BHYT)</th>
-                <th className="py-3.5 px-4">Tổng Học Phí</th>
-                <th className="py-3.5 px-4">Trạng Thái</th>
-                <th className="py-3.5 px-4 text-right">Thao Tác</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {invoices.map((inv) => (
-                <tr key={inv.id} className="hover:bg-gray-50/50 transition">
-                  <td className="py-3.5 px-4 font-mono font-bold text-gray-900">{inv.invoiceNumber}</td>
-                  <td className="py-3.5 px-4">
-                    <div className="font-semibold text-gray-900">{inv.studentName}</div>
-                    <div className="text-xs text-gray-400 font-mono">{inv.studentCode} ({inv.cohort})</div>
-                  </td>
-                  <td className="py-3.5 px-4 font-bold text-blue-600">{inv.totalCredits} TC</td>
-                  <td className="py-3.5 px-4 text-gray-600">{formatCurrency(inv.pricePerCredit)}</td>
-                  <td className="py-3.5 px-4 text-gray-600">{formatCurrency(inv.extraFees)}</td>
-                  <td className="py-3.5 px-4 font-extrabold text-gray-900">{formatCurrency(inv.totalAmount)}</td>
-                  <td className="py-3.5 px-4">
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                        inv.status === 'PAID'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-rose-100 text-rose-800'
-                      }`}
-                    >
-                      {inv.status === 'PAID' ? 'Đã Thanh Toán' : 'Chưa Thanh Toán'}
-                    </span>
-                  </td>
-                  <td className="py-3.5 px-4 text-right">
-                    {inv.status !== 'PAID' ? (
-                      <button
-                        onClick={() => openPaymentModal(inv)}
-                        className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition shadow-xs flex items-center gap-1 ml-auto"
+        <div className="space-y-4">
+          {isAdmin && (
+            <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-xs flex flex-wrap gap-3 items-center">
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="border border-gray-200 rounded-xl px-3 py-1.5 text-xs bg-white"
+              >
+                <option value="">Tất cả trạng thái</option>
+                <option value="UNPAID">Chưa thanh toán</option>
+                <option value="PARTIAL">Đóng một phần</option>
+                <option value="OVERDUE">Quá hạn</option>
+                <option value="PAID">Đã thanh toán</option>
+              </select>
+              <input
+                type="text"
+                placeholder="Lọc theo Khóa (K18...)"
+                value={cohortFilter}
+                onChange={(e) => setCohortFilter(e.target.value)}
+                className="border border-gray-200 rounded-xl px-3 py-1.5 text-xs w-40"
+              />
+              <select
+                value={majorFilter}
+                onChange={(e) => setMajorFilter(e.target.value)}
+                className="border border-gray-200 rounded-xl px-3 py-1.5 text-xs bg-white"
+              >
+                <option value="">Tất cả ngành</option>
+                {majors.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.code} - {m.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {isStudent ? (
+            <div className="space-y-4">
+              {loadingInvoices ? (
+                <div className="bg-white rounded-2xl border border-gray-100 p-10 text-center text-sm text-gray-500">
+                  Đang tải công nợ học phí...
+                </div>
+              ) : invoices.length === 0 ? (
+                <div className="bg-white rounded-2xl border border-gray-100 p-10 text-center text-sm text-gray-400">
+                  Chưa có hóa đơn học phí nào được phát hành.
+                </div>
+              ) : (
+                <>
+                  {invoices.map((inv) => {
+                    const remaining =
+                      inv.remainingAmount ??
+                      Math.max(0, Number(inv.totalAmount || 0) - Number(inv.paidAmount || 0));
+                    const items: any[] = Array.isArray(inv.items) ? inv.items : [];
+                    const extraFees: any[] = Array.isArray(inv.extraFees) ? inv.extraFees : [];
+
+                    return (
+                      <div
+                        key={inv.id}
+                        className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden"
                       >
-                        <CreditCard className="w-3.5 h-3.5" /> {isStudent ? 'Thanh Toán Online' : 'Gạch Nợ / Thu Tiền'}
-                      </button>
-                    ) : (
-                      <span className="text-xs text-gray-400 font-medium">Hoàn tất</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                        <div className="bg-sky-50 border-b border-sky-100 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 flex-wrap">
+                            <span className="text-xs font-bold text-sky-900">
+                              Đợt: HK{inv.semester} ({inv.academicYear})
+                            </span>
+                            <span className="font-mono text-xs text-gray-500">
+                              Phiếu #{inv.invoiceNumber || inv.id.slice(0, 8)}
+                            </span>
+                            {renderStatusBadge(inv.status)}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setDetailInvoice(inv)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                            >
+                              <FileText className="w-3.5 h-3.5" /> Chi tiết
+                            </button>
+                            {inv.status !== 'PAID' && remaining > 0 && (
+                              <button
+                                onClick={() => openPaymentModal(inv)}
+                                className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition shadow-xs flex items-center gap-1 cursor-pointer"
+                              >
+                                <CreditCard className="w-3.5 h-3.5" /> Thanh Toán
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse text-xs">
+                            <thead>
+                              <tr className="bg-gray-50 border-b border-gray-100 text-gray-500 font-semibold">
+                                <th className="py-2.5 px-3 text-center w-12">STT</th>
+                                <th className="py-2.5 px-3">Mã Lớp HP</th>
+                                <th className="py-2.5 px-3">Nội Dung Thu (Môn Học / Khoản Thu)</th>
+                                <th className="py-2.5 px-3 text-center">Số TC</th>
+                                <th className="py-2.5 px-3 text-right">Đơn Giá</th>
+                                <th className="py-2.5 px-3 text-right">Mức Phí (VNĐ)</th>
+                                <th className="py-2.5 px-3 text-center">Trạng Thái</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-100">
+                              {items.length > 0 ? (
+                                items.map((it: any, idx: number) => (
+                                  <tr key={idx} className="hover:bg-gray-50/50">
+                                    <td className="py-2.5 px-3 text-center text-gray-500">{idx + 1}</td>
+                                    <td className="py-2.5 px-3 font-mono font-semibold text-blue-600">
+                                      {it.classCode || '—'}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-medium text-gray-900">
+                                      {it.courseName || 'Học phần đăng ký'}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-center font-semibold">{it.credits ?? 0}</td>
+                                    <td className="py-2.5 px-3 text-right text-gray-500">
+                                      {formatCurrency(inv.pricePerCredit)}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-right font-semibold text-gray-900">
+                                      {formatCurrency(it.subtotal)}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-center text-gray-600">
+                                      {inv.status === 'PAID' ? 'Đã nộp' : 'Học phí tín chỉ'}
+                                    </td>
+                                  </tr>
+                                ))
+                              ) : (
+                                <tr>
+                                  <td className="py-2.5 px-3 text-center text-gray-500">1</td>
+                                  <td className="py-2.5 px-3 font-mono text-gray-500">
+                                    HK{inv.semester}
+                                  </td>
+                                  <td className="py-2.5 px-3 font-medium text-gray-900">
+                                    Học phí tín chỉ học kỳ {inv.semester} ({inv.academicYear})
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center font-semibold">{inv.totalCredits}</td>
+                                  <td className="py-2.5 px-3 text-right text-gray-500">
+                                    {formatCurrency(inv.pricePerCredit)}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-semibold text-gray-900">
+                                    {formatCurrency(inv.totalAmount)}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center">{renderStatusBadge(inv.status)}</td>
+                                </tr>
+                              )}
+
+                              {extraFees.map((f: any, idx: number) => (
+                                <tr key={`extra-${idx}`} className="bg-amber-50/30 hover:bg-amber-50/50">
+                                  <td className="py-2.5 px-3 text-center text-gray-500">
+                                    {(items.length || 1) + idx + 1}
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono text-amber-700">PHU_THU</td>
+                                  <td className="py-2.5 px-3 font-medium text-gray-900">{f.name}</td>
+                                  <td className="py-2.5 px-3 text-center">—</td>
+                                  <td className="py-2.5 px-3 text-right">—</td>
+                                  <td className="py-2.5 px-3 text-right font-semibold text-gray-900">
+                                    {formatCurrency(f.amount)}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center text-amber-700">Khoản thu khác</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                            <tfoot>
+                              <tr className="bg-gray-50 border-t border-gray-200 font-bold text-gray-900">
+                                <td colSpan={3} className="py-2.5 px-3 text-right">
+                                  Tổng kết đợt HK{inv.semester}:
+                                </td>
+                                <td className="py-2.5 px-3 text-center text-blue-700">
+                                  {inv.totalCredits} TC
+                                </td>
+                                <td className="py-2.5 px-3 text-right text-gray-500">
+                                  Đã nộp: {formatCurrency(inv.paidAmount || 0)}
+                                </td>
+                                <td className="py-2.5 px-3 text-right text-gray-900">
+                                  {formatCurrency(inv.totalAmount)}
+                                </td>
+                                <td className="py-2.5 px-3 text-center">
+                                  {remaining > 0 ? (
+                                    <span className="text-rose-600">Nợ: {formatCurrency(remaining)}</span>
+                                  ) : (
+                                    <span className="text-emerald-600">Hoàn tất</span>
+                                  )}
+                                </td>
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Bottom Grand Summary Bar */}
+                  <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-xs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                    <div>
+                      <span className="text-gray-500">Tổng học phí: </span>
+                      <strong className="text-sm font-extrabold text-gray-900">
+                        {formatCurrency(studentInvoiceSummary.totalTuition)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-gray-500">Tổng khoản thu khác: </span>
+                      <strong className="text-sm font-extrabold text-amber-700">
+                        {formatCurrency(studentInvoiceSummary.totalExtraFees)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-gray-500">Tổng đã nộp: </span>
+                      <strong className="text-sm font-extrabold text-emerald-700">
+                        {formatCurrency(studentInvoiceSummary.totalPaid)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-gray-500">Tổng công nợ học phí: </span>
+                      <strong
+                        className={`text-sm font-extrabold ${
+                          studentInvoiceSummary.totalDebt > 0 ? 'text-rose-600' : 'text-emerald-700'
+                        }`}
+                      >
+                        {formatCurrency(studentInvoiceSummary.totalDebt)}{' '}
+                        {studentInvoiceSummary.totalDebt > 0 ? '(Còn nợ)' : '(Đã đủ)'}
+                      </strong>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+              {loadingInvoices ? (
+                <div className="p-10 text-center text-sm text-gray-500">Đang tải danh sách hóa đơn...</div>
+              ) : invoices.length === 0 ? (
+                <div className="p-10 text-center text-sm text-gray-400">
+                  Chưa có hóa đơn học phí nào được phát hành.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-sm">
+                    <thead>
+                      <tr className="bg-gray-50 border-b border-gray-100 text-gray-500 font-semibold">
+                        <th className="py-3.5 px-4">Số Phiếu / Kỳ</th>
+                        <th className="py-3.5 px-4">Sinh Viên</th>
+                        <th className="py-3.5 px-4">Tín Chỉ</th>
+                        <th className="py-3.5 px-4">Đơn Giá / TC</th>
+                        <th className="py-3.5 px-4">Tổng / Còn Nợ</th>
+                        <th className="py-3.5 px-4">Trạng Thái</th>
+                        <th className="py-3.5 px-4 text-right">Thao Tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {invoices.map((inv) => {
+                        const remaining =
+                          inv.remainingAmount ??
+                          Math.max(0, Number(inv.totalAmount || 0) - Number(inv.paidAmount || 0));
+                        const stName =
+                          inv.student?.user?.profile?.fullName || inv.studentName || 'Sinh viên';
+                        const stCode = inv.student?.studentCode || inv.studentCode || '—';
+                        const stCohort = inv.student?.cohort || inv.cohort || '';
+
+                        return (
+                          <tr key={inv.id} className="hover:bg-gray-50/50 transition">
+                            <td className="py-3.5 px-4">
+                              <div className="font-mono font-bold text-gray-900">
+                                {inv.invoiceNumber || inv.id.slice(0, 8)}
+                              </div>
+                              <div className="text-xs text-gray-400">
+                                HK{inv.semester} ({inv.academicYear})
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <div className="font-semibold text-gray-900">{stName}</div>
+                              <div className="text-xs text-gray-400 font-mono">
+                                {stCode} {stCohort ? `(${stCohort})` : ''}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4 font-bold text-blue-600">{inv.totalCredits} TC</td>
+                            <td className="py-3.5 px-4 text-gray-600">{formatCurrency(inv.pricePerCredit)}</td>
+                            <td className="py-3.5 px-4">
+                              <div className="font-extrabold text-gray-900">{formatCurrency(inv.totalAmount)}</div>
+                              {remaining > 0 && (
+                                <div className="text-xs text-rose-600 font-semibold">
+                                  Còn lại: {formatCurrency(remaining)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4">{renderStatusBadge(inv.status)}</td>
+                            <td className="py-3.5 px-4 text-right">
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setDetailInvoice(inv)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                                >
+                                  <FileText className="w-3.5 h-3.5" /> Chi tiết
+                                </button>
+                                {inv.status !== 'PAID' && remaining > 0 && (
+                                  <button
+                                    onClick={() => openPaymentModal(inv)}
+                                    className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition shadow-xs flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <CreditCard className="w-3.5 h-3.5" /> Gạch Nợ
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       {/* Configs View */}
-      {activeSubTab === 'configs' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {configs.map((c) => (
-            <div key={c.id} className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm space-y-2">
-              <div className="flex justify-between items-center">
-                <h3 className="font-bold text-gray-900">{c.majorName || 'Chung toàn trường'}</h3>
-                <span className="text-xs bg-blue-100 text-blue-800 font-semibold px-2 py-0.5 rounded">
-                  Khóa {c.cohort}
-                </span>
-              </div>
-              <div className="text-sm text-gray-600">
-                Năm học: <strong>{c.academicYear}</strong> • Học kỳ: <strong>{c.semester}</strong>
-              </div>
-              <div className="text-lg font-extrabold text-blue-600 pt-2 border-t border-gray-100">
-                {formatCurrency(c.pricePerCredit)} <span className="text-xs font-normal text-gray-500">/ 1 tín chỉ</span>
-              </div>
+      {activeSubTab === 'configs' && isAdmin && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-3.5 text-xs text-blue-900">
+            Thứ tự ưu tiên tra cứu đơn giá: <strong>1. Khóa + Ngành</strong> → <strong>2. Theo Khóa</strong> →{' '}
+            <strong>3. Theo Ngành</strong> → <strong>4. Chung toàn trường</strong>.
+          </div>
+
+          {loadingConfigs ? (
+            <div className="bg-white p-8 rounded-2xl border border-gray-100 text-center text-sm text-gray-500">
+              Đang tải cấu hình đơn giá...
             </div>
-          ))}
+          ) : configs.length === 0 ? (
+            <div className="bg-white p-8 rounded-2xl border border-gray-100 text-center text-sm text-gray-400">
+              Chưa có cấu hình đơn giá tín chỉ nào.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {configs.map((c) => (
+                <div key={c.id} className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm space-y-2">
+                  <div className="flex justify-between items-center gap-2">
+                    <h3 className="font-bold text-gray-900">
+                      {c.major?.name || c.majorName || 'Chung tất cả các ngành'}
+                    </h3>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs bg-blue-100 text-blue-800 font-semibold px-2 py-0.5 rounded">
+                        {c.cohort ? `Khóa ${c.cohort}` : 'Mọi khóa'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openEditConfig(c)}
+                        className="p-1.5 rounded-lg border border-gray-200 text-gray-600 hover:text-blue-600 hover:bg-blue-50 cursor-pointer"
+                        title="Sửa đơn giá"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteConfig(c.id)}
+                        className="p-1.5 rounded-lg border border-gray-200 text-gray-600 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        title="Xóa cấu hình"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-sm text-gray-600">
+                    Năm học: <strong>{c.academicYear}</strong> • Học kỳ: <strong>{c.semester}</strong>
+                  </div>
+                  <div className="text-lg font-extrabold text-blue-600 pt-2 border-t border-gray-100">
+                    {formatCurrency(c.pricePerCredit)}{' '}
+                    <span className="text-xs font-normal text-gray-500">/ 1 tín chỉ</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Modal: Tạo Cấu hình Học Phí */}
+      {/* Modal: Chi tiết Hóa đơn */}
+      {detailInvoice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-gray-100 max-h-[88vh] overflow-y-auto space-y-4">
+            <div className="flex justify-between items-center pb-3 border-b border-gray-100">
+              <h3 className="text-base font-bold text-gray-900">
+                Chi Tiết Phiếu #{detailInvoice.invoiceNumber || detailInvoice.id}
+              </h3>
+              <button onClick={() => setDetailInvoice(null)} className="text-gray-400 hover:text-gray-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {Array.isArray(detailInvoice.items) && detailInvoice.items.length > 0 && (
+              <div className="space-y-1.5">
+                <h4 className="text-xs font-bold text-gray-700">Chi tiết các môn học đã tính phí</h4>
+                <div className="border border-gray-100 rounded-xl overflow-hidden text-xs">
+                  <table className="w-full text-left">
+                    <thead className="bg-gray-50 text-gray-500 border-b border-gray-100">
+                      <tr>
+                        <th className="py-2 px-3">Lớp / Môn</th>
+                        <th className="py-2 px-3 text-center">TC</th>
+                        <th className="py-2 px-3 text-right">Thành tiền</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {detailInvoice.items.map((it: any, idx: number) => (
+                        <tr key={idx}>
+                          <td className="py-2 px-3">
+                            <span className="font-mono font-semibold">{it.classCode}</span> - {it.courseName}
+                          </td>
+                          <td className="py-2 px-3 text-center">{it.credits}</td>
+                          <td className="py-2 px-3 text-right font-semibold">{formatCurrency(it.subtotal)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {Array.isArray(detailInvoice.extraFees) && detailInvoice.extraFees.length > 0 && (
+              <div className="space-y-1.5 text-xs">
+                <h4 className="font-bold text-gray-700">Khoản thu thêm</h4>
+                {detailInvoice.extraFees.map((f: any, idx: number) => (
+                  <div key={idx} className="flex justify-between bg-gray-50 px-3 py-2 rounded-lg">
+                    <span>{f.name}</span>
+                    <strong>{formatCurrency(f.amount)}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {Array.isArray(detailInvoice.payments) && detailInvoice.payments.length > 0 && (
+              <div className="space-y-1.5 text-xs">
+                <h4 className="font-bold text-gray-700">Lịch sử thanh toán</h4>
+                {detailInvoice.payments.map((p: any, idx: number) => (
+                  <div key={idx} className="flex justify-between bg-emerald-50/70 px-3 py-2 rounded-lg text-emerald-900">
+                    <span>
+                      {p.paymentMethod} {p.transactionRef ? `(${p.transactionRef})` : ''}
+                    </span>
+                    <strong>{formatCurrency(p.amount)}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Tạo / Sửa Cấu hình Học Phí */}
       {showConfigModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-gray-100">
             <div className="flex justify-between items-center pb-4 border-b border-gray-100">
-              <h3 className="text-lg font-bold text-gray-900">Thiết Lập Đơn Giá Tín Chỉ</h3>
+              <h3 className="text-lg font-bold text-gray-900">
+                {editingConfigId ? 'Cập Nhật Đơn Giá Tín Chỉ' : 'Thiết Lập Đơn Giá Tín Chỉ'}
+              </h3>
               <button onClick={() => setShowConfigModal(false)} className="text-gray-400 hover:text-gray-600">
                 <X className="w-5 h-5" />
               </button>
@@ -340,8 +943,9 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
             <form onSubmit={handleConfigSubmit} className="py-4 space-y-3 text-sm">
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">Năm học</label>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Năm học *</label>
                   <input
+                    required
                     type="text"
                     value={configForm.academicYear}
                     onChange={(e) => setConfigForm({ ...configForm, academicYear: e.target.value })}
@@ -349,8 +953,9 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">Học kỳ</label>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Học kỳ *</label>
                   <input
+                    required
                     type="number"
                     min={1}
                     max={3}
@@ -362,11 +967,12 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">Đơn giá / 1 Tín chỉ (VNĐ)</label>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Đơn giá / 1 Tín chỉ (VNĐ) *</label>
                 <input
                   required
                   type="number"
-                  step="10000"
+                  min={1}
+                  step="1000"
                   value={configForm.pricePerCredit}
                   onChange={(e) => setConfigForm({ ...configForm, pricePerCredit: Number(e.target.value) })}
                   className="w-full px-3 py-2 border border-gray-200 rounded-xl"
@@ -374,13 +980,26 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">Khóa áp dụng (Vd: K18)</label>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Khóa áp dụng (để trống = mọi khóa)</label>
                 <input
                   type="text"
-                  placeholder="K18, K17..."
+                  placeholder="Vd: K18"
                   value={configForm.cohort || ''}
                   onChange={(e) => setConfigForm({ ...configForm, cohort: e.target.value })}
                   className="w-full px-3 py-2 border border-gray-200 rounded-xl"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Ngành áp dụng (để trống = mọi ngành)</label>
+                <SearchableSelect
+                  options={[
+                    { value: '', label: '-- Chung tất cả các ngành --' },
+                    ...majors.map((m) => ({ value: m.id, label: `${m.code} - ${m.name}` })),
+                  ]}
+                  value={configForm.majorId || ''}
+                  onChange={(val) => setConfigForm({ ...configForm, majorId: val })}
+                  placeholder="-- Chung tất cả các ngành --"
                 />
               </div>
 
@@ -394,9 +1013,187 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-medium shadow-sm"
+                  disabled={savingConfig}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl font-medium shadow-sm cursor-pointer"
                 >
-                  Lưu Cấu Hình
+                  {savingConfig ? 'Đang lưu...' : 'Lưu Cấu Hình'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Phát hành Hóa đơn (Batch / Single) */}
+      {showGenerateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-gray-100 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center pb-4 border-b border-gray-100">
+              <h3 className="text-lg font-bold text-gray-900">Phát Hành Hóa Đơn Học Phí</h3>
+              <button onClick={() => setShowGenerateModal(false)} className="text-gray-400 hover:text-gray-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex gap-2 mt-4">
+              <button
+                type="button"
+                onClick={() => setGenerateMode('BATCH')}
+                className={`flex-1 py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
+                  generateMode === 'BATCH'
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-white text-gray-600 border-gray-200'
+                }`}
+              >
+                Phát Hành Hàng Loạt
+              </button>
+              <button
+                type="button"
+                onClick={() => setGenerateMode('SINGLE')}
+                className={`flex-1 py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
+                  generateMode === 'SINGLE'
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-white text-gray-600 border-gray-200'
+                }`}
+              >
+                Phát Hành 1 Sinh Viên
+              </button>
+            </div>
+
+            <form onSubmit={handleGenerateInvoices} className="py-4 space-y-3 text-sm">
+              {generateMode === 'SINGLE' && (
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Sinh Viên *</label>
+                  <SearchableSelect
+                    options={students.map((st) => ({
+                      value: st.id,
+                      label: `${st.studentCode || st.code || ''} - ${st.user?.profile?.fullName || st.fullName || ''}`,
+                      subLabel: st.cohort ? `Khóa ${st.cohort}` : undefined,
+                    }))}
+                    value={generateForm.studentId}
+                    onChange={(val) => setGenerateForm({ ...generateForm, studentId: val })}
+                    placeholder="-- Chọn Sinh Viên --"
+                  />
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Năm học *</label>
+                  <input
+                    required
+                    type="text"
+                    value={generateForm.academicYear}
+                    onChange={(e) => setGenerateForm({ ...generateForm, academicYear: e.target.value })}
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Học kỳ *</label>
+                  <input
+                    required
+                    type="number"
+                    min={1}
+                    max={3}
+                    value={generateForm.semester}
+                    onChange={(e) => setGenerateForm({ ...generateForm, semester: Number(e.target.value) })}
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Hạn đóng học phí *</label>
+                <input
+                  required
+                  type="date"
+                  value={generateForm.dueDate}
+                  onChange={(e) => setGenerateForm({ ...generateForm, dueDate: e.target.value })}
+                  className="w-full px-3 py-2 border border-gray-200 rounded-xl"
+                />
+              </div>
+
+              {generateMode === 'BATCH' && (
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 mb-1">Lọc theo Khóa (tuỳ chọn)</label>
+                    <input
+                      type="text"
+                      placeholder="Vd: K18"
+                      value={generateForm.cohort}
+                      onChange={(e) => setGenerateForm({ ...generateForm, cohort: e.target.value })}
+                      className="w-full px-3 py-2 border border-gray-200 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 mb-1">Lọc theo Ngành (tuỳ chọn)</label>
+                    <SearchableSelect
+                      minItemsForSearch={0}
+                      value={generateForm.majorId}
+                      onChange={(val) => setGenerateForm({ ...generateForm, majorId: val })}
+                      placeholder="Tất cả ngành"
+                      searchPlaceholder="Tìm theo mã hoặc tên ngành..."
+                      options={[
+                        { value: '', label: 'Tất cả ngành' },
+                        ...majors.map((m) => ({
+                          value: m.id,
+                          label: `${m.code} - ${m.name}`,
+                        })),
+                      ]}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Tên phụ phí (tuỳ chọn)</label>
+                  <input
+                    type="text"
+                    placeholder="Vd: BHYT"
+                    value={generateForm.extraFeeName}
+                    onChange={(e) => setGenerateForm({ ...generateForm, extraFeeName: e.target.value })}
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Số tiền phụ phí</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={generateForm.extraFeeAmount}
+                    onChange={(e) =>
+                      setGenerateForm({ ...generateForm, extraFeeAmount: Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl"
+                  />
+                </div>
+              </div>
+
+              {generateReport && (
+                <div className="p-3 rounded-xl bg-gray-50 border border-gray-200 text-xs space-y-1">
+                  <div>
+                    Tạo mới: <strong>{generateReport.generatedCount ?? 0}</strong> • Cập nhật:{' '}
+                    <strong>{generateReport.updatedCount ?? 0}</strong> • Bỏ qua:{' '}
+                    <strong>{generateReport.skippedCount ?? 0}</strong>
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-3 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowGenerateModal(false)}
+                  className="px-4 py-2 bg-gray-100 rounded-xl font-medium"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="submit"
+                  disabled={generating}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-medium cursor-pointer"
+                >
+                  {generating ? 'Đang phát hành...' : 'Xác Nhận Phát Hành'}
                 </button>
               </div>
             </form>
@@ -411,7 +1208,7 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
             <div className="flex justify-between items-center pb-4 border-b border-gray-100">
               <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
                 <CreditCard className="w-5 h-5 text-emerald-600" />
-                Thanh Toán Học Phí #{selectedInvoice.invoiceNumber}
+                Thanh Toán Học Phí #{selectedInvoice.invoiceNumber || selectedInvoice.id.slice(0, 8)}
               </h3>
               <button onClick={() => setShowPaymentModal(false)} className="text-gray-400 hover:text-gray-600">
                 <X className="w-5 h-5" />
@@ -422,12 +1219,37 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
               <div className="p-3 bg-gray-50 rounded-xl space-y-1 text-xs">
                 <div className="flex justify-between text-gray-600">
                   <span>Sinh viên:</span>
-                  <strong>{selectedInvoice.studentName} ({selectedInvoice.studentCode})</strong>
+                  <strong>
+                    {selectedInvoice.student?.user?.profile?.fullName ||
+                      selectedInvoice.studentName ||
+                      'Sinh viên'}
+                  </strong>
                 </div>
                 <div className="flex justify-between text-gray-600">
-                  <span>Số tiền cần thanh toán:</span>
-                  <strong className="text-emerald-700 text-sm">{formatCurrency(selectedInvoice.totalAmount)}</strong>
+                  <span>Số tiền còn nợ:</span>
+                  <strong className="text-emerald-700 text-sm">
+                    {formatCurrency(
+                      selectedInvoice.remainingAmount ??
+                        Math.max(
+                          0,
+                          Number(selectedInvoice.totalAmount || 0) -
+                            Number(selectedInvoice.paidAmount || 0)
+                        )
+                    )}
+                  </strong>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Số tiền thanh toán *</label>
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  value={paymentForm.amount}
+                  onChange={(e) => setPaymentForm({ ...paymentForm, amount: Number(e.target.value) })}
+                  className="w-full px-3 py-2 border border-gray-200 rounded-xl"
+                />
               </div>
 
               <div>
@@ -445,10 +1267,10 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">Mã giao dịch / Transaction Ref</label>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Mã giao dịch (Transaction Ref)</label>
                 <input
-                  required
                   type="text"
+                  placeholder="Nhập mã giao dịch đối soát (nếu có)..."
                   value={paymentForm.transactionRef || ''}
                   onChange={(e) => setPaymentForm({ ...paymentForm, transactionRef: e.target.value })}
                   className="w-full px-3 py-2 border border-gray-200 rounded-xl"
@@ -465,9 +1287,10 @@ export default function TuitionTab({ user, onNavigateTab: _onNavigateTab }: Tuit
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-medium shadow-sm"
+                  disabled={paying}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-medium shadow-sm cursor-pointer"
                 >
-                  Xác Nhận Đóng Tiền
+                  {paying ? 'Đang xử lý...' : 'Xác Nhận Thanh Toán'}
                 </button>
               </div>
             </form>

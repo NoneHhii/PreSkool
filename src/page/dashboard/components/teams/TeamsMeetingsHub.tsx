@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   teamsService,
   type MeetingData,
@@ -100,82 +100,85 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
   const [submittingSchedule, setSubmittingSchedule] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
 
-  // Load virtual classrooms for all classes (song song + khử trùng lặp getMeetingDetail)
+  const loadSeqRef = useRef(0);
+
+  // Load virtual classrooms for selected/all classes in parallel batches (khử trùng lặp getMeetingDetail)
   const loadClassrooms = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
+    const results: VirtualClassroomItem[] = [];
     const targetClasses =
       filterClassId === 'ALL'
         ? classes
         : classes.filter((c) => c.id === filterClassId);
 
     const endedList: string[] = getEndedMeetings(user?.id);
+    const detailCache = new Map<string, Promise<any>>();
+    const fetchMeetingDetailOnce = (code: string) => {
+      if (!detailCache.has(code)) {
+        detailCache.set(
+          code,
+          teamsService
+            .getMeetingDetail(code)
+            .then((res) => res.data?.data || null)
+            .catch(() => null)
+        );
+      }
+      return detailCache.get(code)!;
+    };
 
-    // 1. Tải song song danh sách phòng học ảo theo từng lớp
-    const classRoomResults = await Promise.allSettled(
-      targetClasses.map(async (cls) => {
-        const res = await teamsService.getVirtualClassrooms(cls.id);
-        const list = Array.isArray(res.data?.data) ? res.data.data : [];
-        return { cls, list };
-      })
-    );
+    const BATCH_SIZE = 10;
 
-    const rawItems: { cls: Class; item: any; code: string }[] = [];
-    const uniqueUuidCodes = new Set<string>();
+    for (let i = 0; i < targetClasses.length; i += BATCH_SIZE) {
+      if (loadSeqRef.current !== seq || !localStorage.getItem('token')) {
+        return;
+      }
+      const batch = targetClasses.slice(i, i + BATCH_SIZE);
+      const batchResults = await Promise.all(
+        batch.map(async (cls) => {
+          try {
+            const res = await teamsService.getVirtualClassrooms(cls.id);
+            if (!res.data?.data || !Array.isArray(res.data.data)) return [];
+            const list: VirtualClassroomItem[] = await Promise.all(
+              res.data.data.map(async (item: any) => {
+                const code = extractRoomCode(item.meetingUrl);
+                let teamMeetingId: string | undefined = UUID_REGEX.test(code) ? code : undefined;
+                let meetingStatus: 'SCHEDULED' | 'LIVE' | 'ENDED' | undefined = undefined;
 
-    classRoomResults.forEach((entry) => {
-      if (entry.status !== 'fulfilled') return;
-      const { cls, list } = entry.value;
-      list.forEach((item: any) => {
-        const code = extractRoomCode(item.meetingUrl);
-        rawItems.push({ cls, item, code });
-        if (
-          UUID_REGEX.test(code) &&
-          !endedList.includes(code) &&
-          !endedList.includes(item.id)
-        ) {
-          uniqueUuidCodes.add(code);
-        }
-      });
-    });
+                if (endedList.includes(code) || endedList.includes(item.id)) {
+                  meetingStatus = 'ENDED';
+                } else if (UUID_REGEX.test(code)) {
+                  const detail = await fetchMeetingDetailOnce(code);
+                  if (detail) {
+                    teamMeetingId = detail.id;
+                    meetingStatus = detail.status;
+                  }
+                }
 
-    // 2. Gọi getMeetingDetail đúng 1 lần cho mỗi UUID duy nhất (tránh N+1 trùng lặp)
-    const detailMap = new Map<string, any>();
-    if (uniqueUuidCodes.size > 0) {
-      const detailSettled = await Promise.allSettled(
-        Array.from(uniqueUuidCodes).map(async (code) => {
-          const mRes = await teamsService.getMeetingDetail(code);
-          return { code, detail: mRes.data?.data };
+                return {
+                  ...item,
+                  teamMeetingId,
+                  meetingStatus,
+                  classInfo: {
+                    code: cls.code,
+                    courseName: cls.course?.name || 'Môn học',
+                  },
+                };
+              })
+            );
+            return list;
+          } catch {
+            // Class may not have virtual rooms yet
+            return [];
+          }
         })
       );
-      detailSettled.forEach((entry) => {
-        if (entry.status === 'fulfilled' && entry.value.detail) {
-          detailMap.set(entry.value.code, entry.value.detail);
-        }
-      });
+      for (const list of batchResults) {
+        results.push(...list);
+      }
     }
 
-    const results: VirtualClassroomItem[] = rawItems.map(({ cls, item, code }) => {
-      let teamMeetingId: string | undefined = UUID_REGEX.test(code) ? code : undefined;
-      let meetingStatus: 'SCHEDULED' | 'LIVE' | 'ENDED' | undefined = undefined;
-
-      if (endedList.includes(code) || endedList.includes(item.id)) {
-        meetingStatus = 'ENDED';
-      } else if (detailMap.has(code)) {
-        const detail = detailMap.get(code);
-        teamMeetingId = detail.id;
-        meetingStatus = detail.status;
-      }
-
-      return {
-        ...item,
-        teamMeetingId,
-        meetingStatus,
-        classInfo: {
-          code: cls.code,
-          courseName: cls.course?.name || 'Môn học',
-        },
-      };
-    });
+    if (loadSeqRef.current !== seq) return;
 
     // Sort by startTime descending
     results.sort(
@@ -192,6 +195,9 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
       if (!instantClassId) setInstantClassId(classes[0].id);
       if (!scheduleClassId) setScheduleClassId(classes[0].id);
     }
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [classes, filterClassId]);
 
   const handleCopyLink = (url: string, id: string) => {

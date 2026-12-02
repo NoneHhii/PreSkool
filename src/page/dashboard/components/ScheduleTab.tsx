@@ -128,6 +128,8 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
     shift: 'Sáng (Ca 1: 07:00 - 09:15)',
     room: 'A101',
     type: 'OFFLINE' as 'OFFLINE' | 'ONLINE' | 'EXAM',
+    sessionType: 'THEORY' as 'THEORY' | 'PRACTICE',
+    practiceGroupId: '',
     meetingUrl: '',
   });
   const [submitLoading, setSubmitLoading] = useState(false);
@@ -142,6 +144,8 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
     shift: 'Sáng (Ca 1: 07:00 - 09:15)',
     room: 'A101',
     type: 'OFFLINE' as 'OFFLINE' | 'ONLINE' | 'EXAM',
+    sessionType: 'THEORY' as 'THEORY' | 'PRACTICE',
+    practiceGroupId: '',
     meetingUrl: '',
   });
   const [bulkLoading, setBulkLoading] = useState(false);
@@ -179,13 +183,29 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
 
   useEffect(() => {
     fetchData();
-  }, [weekStart, includeTentative]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [weekStart, includeTentative, isStudent]);
 
   const fetchData = async () => {
     try {
       setLoading(true);
+
+      if (isStudent) {
+        const scheduleRes = await academicService.getStudentMySchedule();
+        const studentSchedules: Schedule[] = (scheduleRes?.data || []).map((s) => ({
+          ...s,
+          classInfo: s.classInfo || s.class,
+          class: s.class || s.classInfo,
+          status: s.status || 'ACTIVE',
+          type: s.type || 'OFFLINE',
+        }));
+        setClasses([]);
+        setRawSchedules(studentSchedules);
+        return;
+      }
+
       const [scheduleRes, classesRes] = await Promise.all([
-        academicService.getSchedule({ includeTentative }).catch(() => ({ data: [] })),
+        academicService.getSchedule({ includeTentative }),
         academicService.getClasses().catch(() => ({ data: [] })),
       ]);
 
@@ -357,13 +377,7 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
     }
 
     if (isStudent) {
-      const enrolledClassIds: string[] = JSON.parse(
-        localStorage.getItem(`student_enrolled_classes_${user?.id}`) || '[]'
-      );
-      if (enrolledClassIds.length > 0) {
-        return rawSchedules.filter((s) => enrolledClassIds.includes(s.classId));
-      }
-      return [];
+      return rawSchedules;
     }
 
     if (isAdmin && adminClassFilter !== 'ALL') {
@@ -402,6 +416,11 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
         shift: formData.shift,
         room: formData.room,
         type: formData.type,
+        sessionType: formData.sessionType,
+        practiceGroupId:
+          formData.sessionType === 'PRACTICE' && formData.practiceGroupId
+            ? formData.practiceGroupId
+            : undefined,
         meetingUrl: formData.meetingUrl?.trim() || undefined,
         status: 'ACTIVE',
       });
@@ -444,6 +463,11 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
         shift: bulkData.shift,
         room: bulkData.room,
         type: bulkData.type,
+        sessionType: bulkData.sessionType,
+        practiceGroupId:
+          bulkData.sessionType === 'PRACTICE' && bulkData.practiceGroupId
+            ? bulkData.practiceGroupId
+            : undefined,
         meetingUrl: bulkData.meetingUrl?.trim() || undefined,
       });
       setMessage({
@@ -863,6 +887,54 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
                   </div>
                 </div>
 
+                {formData.type !== 'EXAM' && (
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-gray-700">Phân Loại Buổi Học</label>
+                      <select
+                        value={formData.sessionType}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            sessionType: e.target.value as 'THEORY' | 'PRACTICE',
+                            practiceGroupId: e.target.value === 'THEORY' ? '' : formData.practiceGroupId,
+                          })
+                        }
+                        className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                      >
+                        <option value="THEORY">Lý thuyết (THEORY)</option>
+                        <option value="PRACTICE">Thực hành (PRACTICE)</option>
+                      </select>
+                    </div>
+
+                    {formData.sessionType === 'PRACTICE' && (
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold text-gray-700">Nhóm Thực Hành</label>
+                        {(() => {
+                          const clsGroups =
+                            classes.find((c) => c.id === formData.classId)?.practiceGroups || [];
+                          return (
+                            <select
+                              value={formData.practiceGroupId}
+                              onChange={(e) =>
+                                setFormData({ ...formData, practiceGroupId: e.target.value })
+                              }
+                              className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                            >
+                              <option value="">-- Tất cả / Chung --</option>
+                              {clsGroups.map((g) => (
+                                <option key={g.id} value={g.id}>
+                                  {g.code} — {g.name}
+                                </option>
+                              ))}
+                            </select>
+                          );
+                        })()}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Ca Học (Shift) - 1-Click Segmented Grid */}
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-gray-700 flex items-center justify-between">
@@ -1197,6 +1269,50 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
                       <option value="ONLINE">Trực tuyến (Online)</option>
                     </select>
                   </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-gray-700">Phân Loại Buổi Học</label>
+                    <select
+                      value={bulkData.sessionType}
+                      onChange={(e) =>
+                        setBulkData({
+                          ...bulkData,
+                          sessionType: e.target.value as 'THEORY' | 'PRACTICE',
+                          practiceGroupId: e.target.value === 'THEORY' ? '' : bulkData.practiceGroupId,
+                        })
+                      }
+                      className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-purple-500 focus:bg-white"
+                    >
+                      <option value="THEORY">Lý thuyết (THEORY)</option>
+                      <option value="PRACTICE">Thực hành (PRACTICE)</option>
+                    </select>
+                  </div>
+
+                  {bulkData.sessionType === 'PRACTICE' && (
+                    <div className="space-y-1.5 col-span-2">
+                      <label className="text-xs font-semibold text-gray-700">Nhóm Thực Hành Áp Dụng</label>
+                      {(() => {
+                        const clsGroups =
+                          classes.find((c) => c.id === bulkData.classId)?.practiceGroups || [];
+                        return (
+                          <select
+                            value={bulkData.practiceGroupId}
+                            onChange={(e) =>
+                              setBulkData({ ...bulkData, practiceGroupId: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-purple-500 focus:bg-white"
+                          >
+                            <option value="">-- Chọn nhóm thực hành (TH1 / TH2) --</option>
+                            {clsGroups.map((g) => (
+                              <option key={g.id} value={g.id}>
+                                {g.code} — {g.name}
+                              </option>
+                            ))}
+                          </select>
+                        );
+                      })()}
+                    </div>
+                  )}
 
                   {bulkData.type === 'ONLINE' && (
                     <div className="space-y-1.5">
@@ -1584,6 +1700,15 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
 
                                     {/* Format & Schedule Status Badges */}
                                     <div className="flex flex-wrap items-center gap-1 mt-1">
+                                      {item.sessionType === 'PRACTICE' ? (
+                                        <span className="inline-flex items-center rounded bg-purple-100/90 px-1.5 py-0.5 text-[9px] font-bold text-purple-800 border border-purple-200">
+                                          {item.practiceGroup?.code || 'TH'}
+                                        </span>
+                                      ) : item.sessionType === 'THEORY' ? (
+                                        <span className="inline-flex items-center rounded bg-blue-100/90 px-1.5 py-0.5 text-[9px] font-bold text-blue-800 border border-blue-200">
+                                          LT
+                                        </span>
+                                      ) : null}
                                       {(item.scheduleLabel || item.isOfficial !== undefined) && (
                                         <span
                                           className={`inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-bold border ${
@@ -1783,6 +1908,15 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                    {schedule.sessionType === 'PRACTICE' ? (
+                      <span className="rounded bg-purple-100 px-2 py-0.5 text-[10px] font-bold text-purple-800 border border-purple-200">
+                        {schedule.practiceGroup?.code || 'Thực hành'}
+                      </span>
+                    ) : schedule.sessionType === 'THEORY' ? (
+                      <span className="rounded bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-800 border border-sky-200">
+                        Lý thuyết
+                      </span>
+                    ) : null}
                     {(schedule.scheduleLabel || schedule.isOfficial !== undefined) && (
                       <span
                         className={`rounded px-2 py-0.5 text-[10px] font-bold border ${

@@ -159,9 +159,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 >
                   <div className="flex items-center gap-2.5">
                     <LayoutDashboard className="h-4 w-4 text-emerald-600" />
-                    <span>Teacher Dashboard</span>
+                    <span>Trang Chủ Giảng Viên</span>
                   </div>
-                  <span className="rounded bg-emerald-100 px-1.5 py-0.2 text-[9px] font-bold text-emerald-700">Giảng Viên</span>
+                  <span className="rounded bg-emerald-100 px-1.5 py-0.2 text-[9px] font-bold text-emerald-700">
+                    Giảng Viên
+                  </span>
+                </button>
+              )}
+
+              {isStudent && (
+                <button
+                  onClick={() => handleTabClick('student-overview')}
+                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                    activeTab === 'student-overview'
+                      ? 'bg-blue-50 text-blue-700 font-semibold shadow-2xs'
+                      : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <LayoutDashboard className="h-4 w-4 text-blue-600" />
+                    <span>Trang Chủ Sinh Viên</span>
+                  </div>
+                  <span className="rounded bg-blue-100 px-1.5 py-0.2 text-[9px] font-bold text-blue-700">
+                    Sinh Viên
+                  </span>
                 </button>
               )}
             </div>
@@ -172,7 +193,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div>
               <p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-wider text-gray-400">Hồ Sơ & Tuyển Sinh</p>
               <div className="space-y-1">
-                {/* Hồ sơ Sinh viên */}
                 <button
                   onClick={() => handleTabClick('students')}
                   className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
@@ -188,7 +208,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700">Audit</span>
                 </button>
 
-                {/* Import Users Excel */}
                 <button
                   onClick={() => handleTabClick('import')}
                   className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
@@ -258,7 +277,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {/* Academic & Teaching Section */}
           <div>
             <p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-wider text-gray-400">
-              {isAdmin ? 'Quản Lý Đào Tạo' : 'Lịch & Giảng Dạy'}
+              {isAdmin ? 'Quản Lý Đào Tạo' : isTeacher ? 'Lịch & Giảng Dạy' : 'Học Tập & Lịch Biểu'}
             </p>
             <div className="space-y-1">
               {/* Thời khóa biểu (All roles) */}
@@ -276,22 +295,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               </button>
 
-              {/* Điểm danh & Sổ đầu bài (Admin & Teacher) */}
-              {(isAdmin || isTeacher) && (
-                <button
-                  onClick={() => handleTabClick('attendance')}
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
-                    activeTab === 'attendance'
-                      ? 'bg-blue-50 text-blue-700 font-semibold shadow-2xs'
-                      : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <ClipboardCheck className="h-4 w-4 text-teal-500" />
-                    <span>Điểm Danh & Sổ Đầu Bài</span>
-                  </div>
-                </button>
-              )}
+              {/* Điểm danh & Chuyên cần (All roles) */}
+              <button
+                onClick={() => handleTabClick('attendance')}
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                  activeTab === 'attendance'
+                    ? 'bg-blue-50 text-blue-700 font-semibold shadow-2xs'
+                    : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <ClipboardCheck className="h-4 w-4 text-teal-500" />
+                  <span>{isStudent ? 'Chuyên Cần & Cấm Thi' : 'Điểm Danh & Sổ Đầu Bài'}</span>
+                </div>
+              </button>
+
+              {/* Chương trình khung (All roles) */}
+              <button
+                onClick={() => handleTabClick('curriculums')}
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                  activeTab === 'curriculums'
+                    ? 'bg-blue-50 text-blue-700 font-semibold shadow-2xs'
+                    : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <FolderTree className="h-4 w-4 text-purple-600" />
+                  <span>Chương Trình Khung</span>
+                </div>
+              </button>
 
               {/* Lớp Học Phần (Admin & Teacher) */}
               {(isAdmin || isTeacher) && (
@@ -325,21 +357,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <Users className="h-4 w-4 text-blue-500" />
                       <span>Lớp Hành Chính (Auto)</span>
                     </div>
-                  </button>
-
-                  <button
-                    onClick={() => handleTabClick('curriculums')}
-                    className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
-                      activeTab === 'curriculums'
-                        ? 'bg-blue-50 text-blue-700 font-semibold shadow-2xs'
-                        : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <FolderTree className="h-4 w-4 text-purple-600" />
-                      <span>Khung Chương Trình</span>
-                    </div>
-                    <span className="rounded bg-purple-50 px-1 py-0.2 text-[9px] font-bold text-purple-700">Mới</span>
                   </button>
 
                   <button
@@ -406,7 +423,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div>
             <p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-wider text-gray-400">Phân Hệ Nghiệp Vụ ERP</p>
             <div className="space-y-1">
-              {/* Đăng Ký Tín Chỉ (Admin & Student) */}
               {(isAdmin || isStudent) && (
                 <button
                   onClick={() => handleTabClick('registration')}
@@ -418,12 +434,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 >
                   <div className="flex items-center gap-2.5">
                     <FileCheck2 className="h-4 w-4 text-cyan-600" />
-                    <span>Đăng Ký Tín Chỉ</span>
+                    <span>Đăng Ký Học Phần</span>
                   </div>
                 </button>
               )}
 
-              {/* Khảo Thí & Quản Trị Điểm (All Roles) */}
               <button
                 onClick={() => handleTabClick('examination')}
                 className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
@@ -434,11 +449,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <div className="flex items-center gap-2.5">
                   <FileText className="h-4 w-4 text-orange-500" />
-                  <span>Khảo Thí & Quản Trị Điểm</span>
+                  <span>{isStudent ? 'Kết Quả Học Tập & Lịch Thi' : 'Khảo Thí & Quản Trị Điểm'}</span>
                 </div>
               </button>
 
-              {/* Tài Chính & Học Phí (Admin & Student) */}
               {(isAdmin || isStudent) && (
                 <button
                   onClick={() => handleTabClick('finance')}
@@ -450,12 +464,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 >
                   <div className="flex items-center gap-2.5">
                     <CreditCard className="h-4 w-4 text-emerald-600" />
-                    <span>Tài Chính & Học Phí</span>
+                    <span>{isStudent ? 'Tra Cứu Công Nợ & Học Phí' : 'Tài Chính & Học Phí'}</span>
                   </div>
                 </button>
               )}
 
-              {/* Cố Vấn Học Tập (Admin & Teacher) */}
               {(isAdmin || isTeacher) && (
                 <button
                   onClick={() => handleTabClick('advisor')}
@@ -472,7 +485,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               )}
 
-              {/* Công Tác Sinh Viên & Điểm Rèn Luyện (All roles) */}
               <button
                 onClick={() => handleTabClick('affairs')}
                 className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
@@ -487,7 +499,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               </button>
 
-              {/* LMS & Học Trực Tuyến (All roles) */}
               <button
                 onClick={() => handleTabClick('lms')}
                 className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
@@ -503,7 +514,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span className="rounded bg-violet-50 px-1.5 py-0.5 text-[9px] font-bold text-violet-700">LMS 2.0</span>
               </button>
 
-              {/* PreSkool MS Teams & Lớp Học Ảo (All roles) */}
               <button
                 onClick={() => handleTabClick('teams')}
                 className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
@@ -543,7 +553,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
-        {/* Footer info matching PreSkool */}
+        {/* Footer info */}
         <div className="border-t border-gray-100 p-4 text-center">
           <p className="text-[11px] text-gray-400">PreSkool ERP &copy; 2026</p>
         </div>

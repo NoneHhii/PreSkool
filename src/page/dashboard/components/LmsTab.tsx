@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { academicService, type Class } from '../../../services/academic.service';
 import {
   lmsService,
@@ -22,6 +22,8 @@ import {
   TrendingUp,
   BarChart2,
   ChevronRight,
+  Bell,
+  Check,
 } from 'lucide-react';
 import LmsCourseSpace from './lms/LmsCourseSpace';
 import LmsAssignments from './lms/LmsAssignments';
@@ -29,347 +31,6 @@ import LmsQuizzes from './lms/LmsQuizzes';
 import LmsDiscussions from './lms/LmsDiscussions';
 import LmsGradebook from './lms/LmsGradebook';
 import LmsCalendarAnnouncements from './lms/LmsCalendarAnnouncements';
-
-// Helper to generate dynamic, course-specific templates when none exist
-function getInitialLmsDataForClass(cls: Class): {
-  syllabus: SyllabusData;
-  modules: LmsModuleData[];
-  assignments: AssignmentData[];
-} {
-  const code = (cls.code || '').toUpperCase();
-  const name = cls.course?.name || 'Học Phần';
-
-  if (
-    code.includes('CS') ||
-    code.includes('SE') ||
-    code.includes('IT') ||
-    name.toLowerCase().includes('lập trình') ||
-    name.toLowerCase().includes('phần mềm') ||
-    name.toLowerCase().includes('dữ liệu')
-  ) {
-    return {
-      syllabus: {
-        objectives: `Trang bị kiến thức phát triển hệ thống phần mềm chuyên sâu về ${name}, rèn luyện kỹ năng tư duy thuật toán, cấu trúc dữ liệu, Clean Architecture và tối ưu hóa hiệu năng ứng dụng.`,
-        clos: [
-          'CLO1: Thiết kế cấu trúc chương trình theo chuẩn Clean Code & Design Patterns',
-          'CLO2: Tối ưu hóa truy vấn CSDL quan hệ, xử lý đồng thời và bảo mật dữ liệu',
-          'CLO3: Đóng gói và triển khai ứng dụng bằng container Docker & kiểm thử tự động',
-        ],
-        gradeWeights: { quiz: 0.2, assignment: 0.3, midterm: 0.2, final: 0.3 },
-        textbooks: [
-          `Giáo trình ${name} - NXB Đại Học Quốc Gia (2025)`,
-          'Clean Architecture: A Craftsman\'s Guide to Software Structure - Robert C. Martin',
-        ],
-        description: `Học phần chuyên ngành bắt buộc dành cho sinh viên CNTT/KTPM. Mã lớp: ${cls.code}.`,
-      },
-      modules: [
-        {
-          id: `mod-${cls.id}-1`,
-          classId: cls.id,
-          title: 'Tuần 1: Tổng quan Học phần & Cài đặt Môi trường Phát triển',
-          description: 'Giới thiệu đề cương chi tiết, chuẩn đầu ra môn học và thiết lập IDE, Git.',
-          week: 1,
-          materials: [
-            {
-              id: `mat-${cls.id}-1`,
-              title: `Đề cương chi tiết học phần ${name} (PDF)`,
-              type: 'PDF',
-              url: 'https://storage.preskool.edu.vn/materials/de_cuong.pdf',
-              description: 'Tài liệu hướng dẫn môn học, chuẩn đầu ra và barem điểm',
-              isCompleted: true,
-            },
-            {
-              id: `mat-${cls.id}-2`,
-              title: 'Slide bài giảng Tuần 1: Kiến trúc Nền tảng & Cú pháp Chuẩn',
-              type: 'PPTX',
-              url: 'https://storage.preskool.edu.vn/materials/slide_week1.pptx',
-              description: 'Slide chính thức dùng trong các buổi học lý thuyết',
-              isCompleted: false,
-            },
-          ],
-        },
-        {
-          id: `mod-${cls.id}-2`,
-          classId: cls.id,
-          title: 'Tuần 2: Thiết kế Module Nghiệp Vụ & Tối Ưu Truy Vấn CSDL',
-          description: 'Mô hình hóa dữ liệu, giải thuật xử lý và kỹ thuật Indexing.',
-          week: 2,
-          materials: [
-            {
-              id: `mat-${cls.id}-3`,
-              title: 'Slide bài giảng Tuần 2: Query Optimization & Indexing',
-              type: 'PDF',
-              url: 'https://storage.preskool.edu.vn/materials/slide_week2.pdf',
-              isCompleted: false,
-            },
-            {
-              id: `mat-${cls.id}-4`,
-              title: 'Video hướng dẫn thực hành Lab Tuần 2',
-              type: 'VIDEO',
-              url: 'https://storage.preskool.edu.vn/materials/lab_guide.mp4',
-              isCompleted: false,
-            },
-          ],
-        },
-      ],
-      assignments: [
-        {
-          id: `ass-${cls.id}-1`,
-          classId: cls.id,
-          title: `Bài tập lớn: Xây dựng hệ thống ${name}`,
-          description:
-            'Sinh viên thiết kế hệ thống theo kiến trúc phân tầng, kết nối CSDL, viết kiểm thử Unit Test và nộp mã nguồn kèm báo cáo PDF.',
-          openDate: '2026-11-01T00:00:00Z',
-          deadline: '2026-11-20T23:59:59Z',
-          cutOffDate: '2026-11-23T23:59:59Z',
-          allowLate: true,
-          isGroup: true,
-          maxScore: 10,
-          rubric: [
-            { criteria: 'Thiết kế cấu trúc mã nguồn chuẩn hóa', maxPoints: 4 },
-            { criteria: 'Xử lý logic nghiệp vụ và kiểm thử tính năng', maxPoints: 4 },
-            { criteria: 'Tài liệu báo cáo kỹ thuật', maxPoints: 2 },
-          ],
-          isSubmitted: false,
-        },
-      ],
-    };
-  } else if (
-    code.includes('MATH') ||
-    name.toLowerCase().includes('toán') ||
-    name.toLowerCase().includes('giải tích') ||
-    name.toLowerCase().includes('đại số')
-  ) {
-    return {
-      syllabus: {
-        objectives: `Cung cấp nền tảng toán học cao cấp phục vụ các môn chuyên ngành kỹ thuật và kinh tế: phép tính vi phân, tích phân hàm một biến và hệ phương trình đại số tuyến tính.`,
-        clos: [
-          'CLO1: Vận dụng thành thạo đạo hàm và vi phân giải các bài toán tối ưu',
-          'CLO2: Tính tích phân suy rộng và ứng dụng hình học tính thể tích, độ dài cung',
-          'CLO3: Giải hệ phương trình tuyến tính bằng ma trận và tính giá trị riêng',
-        ],
-        gradeWeights: { quiz: 0.15, assignment: 0.25, midterm: 0.2, final: 0.4 },
-        textbooks: [
-          `Giáo trình ${name} - NXB Giáo Dục Việt Nam (2024)`,
-          'Calculus: Early Transcendentals - James Stewart',
-        ],
-        description: `Học phần toán đại cương nền tảng. Mã lớp: ${cls.code}.`,
-      },
-      modules: [
-        {
-          id: `mod-${cls.id}-1`,
-          classId: cls.id,
-          title: 'Tuần 1: Giới Hạn Dãy Số & Hàm Số Liên Tục',
-          description: 'Khái niệm giới hạn theo Cauchy, vô cùng bé tương đương và tính liên tục.',
-          week: 1,
-          materials: [
-            {
-              id: `mat-${cls.id}-1`,
-              title: `Đề cương chi tiết học phần ${name} (PDF)`,
-              type: 'PDF',
-              url: 'https://storage.preskool.edu.vn/materials/de_cuong_math.pdf',
-              isCompleted: true,
-            },
-            {
-              id: `mat-${cls.id}-2`,
-              title: 'Bảng tổng hợp công thức giới hạn và đạo hàm căn bản',
-              type: 'PDF',
-              url: 'https://storage.preskool.edu.vn/materials/math_formulas.pdf',
-              isCompleted: false,
-            },
-          ],
-        },
-        {
-          id: `mod-${cls.id}-2`,
-          classId: cls.id,
-          title: 'Tuần 2: Phép Tính Đạo Hàm & Khảo Sát Cực Trị',
-          description: 'Quy tắc L\'Hôpital, công thức Taylor - Maclaurin và bài toán cực trị.',
-          week: 2,
-          materials: [
-            {
-              id: `mat-${cls.id}-3`,
-              title: 'Slide bài giảng Tuần 2: Ứng dụng đạo hàm giải bài toán tối ưu',
-              type: 'PPTX',
-              url: 'https://storage.preskool.edu.vn/materials/math_w2.pptx',
-              isCompleted: false,
-            },
-          ],
-        },
-      ],
-      assignments: [
-        {
-          id: `ass-${cls.id}-1`,
-          classId: cls.id,
-          title: 'Bài tập Tuần 2: Ứng dụng đạo hàm và vi phân cấp cao',
-          description:
-            'Sinh viên làm bài giải chi tiết các bài toán trong phiếu bài tập Tuần 2 và xuất file PDF nộp lên hệ thống.',
-          openDate: '2026-11-03T00:00:00Z',
-          deadline: '2026-11-18T23:59:59Z',
-          allowLate: false,
-          isGroup: false,
-          maxScore: 10,
-          rubric: [
-            { criteria: 'Trình bày lời giải toán học chính xác', maxPoints: 7 },
-            { criteria: 'Biện luận nghiệm và kết luận bài toán', maxPoints: 3 },
-          ],
-          isSubmitted: false,
-        },
-      ],
-    };
-  } else if (code.includes('ENG') || name.toLowerCase().includes('tiếng anh')) {
-    return {
-      syllabus: {
-        objectives: `Phát triển toàn diện 4 kỹ năng Nghe - Nói - Đọc - Viết học thuật, trang bị vốn từ vựng học thuật chuẩn quốc tế và kỹ năng thuyết trình bằng tiếng Anh.`,
-        clos: [
-          'CLO1: Nắm vững cấu trúc câu phức, ngữ pháp học thuật và từ vựng chuyên ngành',
-          'CLO2: Đọc hiểu các văn bản học thuật và tóm tắt ý chính chính xác',
-          'CLO3: Viết đoạn văn nghị luận 200 từ chuẩn học thuật và thuyết trình tự tin',
-        ],
-        gradeWeights: { quiz: 0.2, assignment: 0.2, midterm: 0.2, final: 0.4 },
-        textbooks: [
-          'Cambridge English for Academic Studies - Cambridge Press',
-          'Oxford Word Skills: Advanced Vocabulary Builder',
-        ],
-        description: `Học phần Tiếng Anh chuẩn đầu ra. Mã lớp: ${cls.code}.`,
-      },
-      modules: [
-        {
-          id: `mod-${cls.id}-1`,
-          classId: cls.id,
-          title: 'Week 1: Academic Vocabulary & Complex Sentence Structure',
-          description: 'Overview of Academic Word List (AWL) and sentence building techniques.',
-          week: 1,
-          materials: [
-            {
-              id: `mat-${cls.id}-1`,
-              title: `Course Syllabus & Grading Criteria (${cls.code})`,
-              type: 'PDF',
-              url: 'https://storage.preskool.edu.vn/materials/eng_syllabus.pdf',
-              isCompleted: true,
-            },
-            {
-              id: `mat-${cls.id}-2`,
-              title: 'Slide Week 1: Academic Writing Fundamentals',
-              type: 'PPTX',
-              url: 'https://storage.preskool.edu.vn/materials/eng_w1.pptx',
-              isCompleted: false,
-            },
-          ],
-        },
-        {
-          id: `mod-${cls.id}-2`,
-          classId: cls.id,
-          title: 'Week 2: Reading Strategies & Paraphrasing Skills',
-          description: 'Skimming, scanning, topic sentence identification and avoiding plagiarism.',
-          week: 2,
-          materials: [
-            {
-              id: `mat-${cls.id}-3`,
-              title: 'Reading Worksheet & Practice Exercises',
-              type: 'PDF',
-              url: 'https://storage.preskool.edu.vn/materials/eng_w2.pdf',
-              isCompleted: false,
-            },
-          ],
-        },
-      ],
-      assignments: [
-        {
-          id: `ass-${cls.id}-1`,
-          classId: cls.id,
-          title: 'Writing Task 1: Academic Life at University (200 words)',
-          description:
-            'Write a well-structured paragraph discussing challenges and opportunities in higher education. Submit in PDF or DOCX format.',
-          openDate: '2026-11-02T00:00:00Z',
-          deadline: '2026-11-17T23:59:59Z',
-          allowLate: true,
-          isGroup: false,
-          maxScore: 10,
-          rubric: [
-            { criteria: 'Grammar & Vocabulary Range', maxPoints: 4 },
-            { criteria: 'Cohesion & Coherence', maxPoints: 3 },
-            { criteria: 'Task Achievement & Formatting', maxPoints: 3 },
-          ],
-          isSubmitted: false,
-        },
-      ],
-    };
-  } else {
-    // General Template
-    return {
-      syllabus: {
-        objectives: `Cung cấp kiến thức chuyên sâu và phương pháp luận ứng dụng thực tiễn về môn học ${name}.`,
-        clos: [
-          'CLO1: Hiểu rõ lý thuyết nền tảng và nguyên lý vận hành của môn học',
-          'CLO2: Giải quyết các tình huống chuyên môn với tư duy phân tích hệ thống',
-          'CLO3: Hoàn thành đề án môn học và thuyết trình báo cáo khoa học',
-        ],
-        gradeWeights: { quiz: 0.2, assignment: 0.3, midterm: 0.2, final: 0.3 },
-        textbooks: [`Giáo trình ${name} - NXB ĐHQG (2025)`],
-        description: `Học phần thuộc chương trình đào tạo chính quy. Mã lớp: ${cls.code}.`,
-      },
-      modules: [
-        {
-          id: `mod-${cls.id}-1`,
-          classId: cls.id,
-          title: `Tuần 1: Giới thiệu & Tổng quan môn học ${name}`,
-          description: 'Quy chế môn học, chuẩn đầu ra và các tài liệu tham khảo chính thức.',
-          week: 1,
-          materials: [
-            {
-              id: `mat-${cls.id}-1`,
-              title: `Đề cương chi tiết học phần ${name} (PDF)`,
-              type: 'PDF',
-              url: 'https://storage.preskool.edu.vn/materials/de_cuong.pdf',
-              isCompleted: true,
-            },
-            {
-              id: `mat-${cls.id}-2`,
-              title: 'Slide Bài giảng Tuần 1: Cơ sở Lý thuyết',
-              type: 'PPTX',
-              url: 'https://storage.preskool.edu.vn/materials/slide_week1.pptx',
-              isCompleted: false,
-            },
-          ],
-        },
-        {
-          id: `mod-${cls.id}-2`,
-          classId: cls.id,
-          title: 'Tuần 2: Phương pháp Luận & Kỹ năng Thực hành',
-          description: 'Nghiên cứu các nội dung trọng tâm và bài tập áp dụng.',
-          week: 2,
-          materials: [
-            {
-              id: `mat-${cls.id}-3`,
-              title: 'Tài liệu đọc thêm Chuyên đề Tuần 2',
-              type: 'PDF',
-              url: 'https://storage.preskool.edu.vn/materials/slide_week2.pdf',
-              isCompleted: false,
-            },
-          ],
-        },
-      ],
-      assignments: [
-        {
-          id: `ass-${cls.id}-1`,
-          classId: cls.id,
-          title: `Bài tập Quá trình: Chuyên đề ${name}`,
-          description: 'Sinh viên hoàn thành bài tập theo đề bài và nộp tệp định dạng PDF.',
-          openDate: '2026-11-01T00:00:00Z',
-          deadline: '2026-11-20T23:59:59Z',
-          allowLate: true,
-          isGroup: false,
-          maxScore: 10,
-          rubric: [
-            { criteria: 'Nội dung phân tích chính xác, đầy đủ', maxPoints: 6 },
-            { criteria: 'Hình thức trình bày và trích dẫn khoa học', maxPoints: 4 },
-          ],
-          isSubmitted: false,
-        },
-      ],
-    };
-  }
-}
 
 export default function LmsTab({ user }: { user: any }) {
   const isAdmin = user?.role === 'ADMIN';
@@ -398,100 +59,133 @@ export default function LmsTab({ user }: { user: any }) {
   const [modules, setModules] = useState<LmsModuleData[]>([]);
   const [assignments, setAssignments] = useState<AssignmentData[]>([]);
   const [syllabus, setSyllabus] = useState<SyllabusData | undefined>(undefined);
+  const loadSeqRef = useRef(0);
 
-  useEffect(() => {
-    fetchClasses();
-  }, []);
+  // LMS Notifications
+  const [notifications, setNotifications] = useState<
+    { id: string; title: string; message: string; createdAt?: string; isRead: boolean }[]
+  >([]);
+  const [showNotifPanel, setShowNotifPanel] = useState(false);
+
+  const unreadNotifCount = useMemo(
+    () => notifications.filter((n) => !n.isRead).length,
+    [notifications]
+  );
+
+  const handleMarkNotifRead = async (id: string) => {
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
+    try {
+      await lmsService.markNotificationRead(id);
+    } catch {
+      // ignore fallback
+    }
+  };
+
+  const handleMarkAllNotifsRead = async () => {
+    const unreadIds = notifications.filter((n) => !n.isRead).map((n) => n.id);
+    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    await Promise.allSettled(unreadIds.map((id) => lmsService.markNotificationRead(id)));
+  };
 
   const fetchClasses = async () => {
     try {
       const res = await academicService.getClasses();
-      const list = res.data || [];
-      setClasses(list);
+      const rawList = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
 
-      // Choose appropriate default class based on role
-      let defaultClass: Class | undefined;
-      if (isTeacher) {
-        defaultClass = list.find((c) => c.teacher?.user?.id === user?.id) || list[0];
+      let roleFilteredList: Class[] = [];
+      if (isAdmin) {
+        roleFilteredList = rawList;
+      } else if (isTeacher) {
+        roleFilteredList = rawList.filter((c: Class) => c.teacher?.user?.id === user?.id);
       } else if (isStudent) {
-        defaultClass =
-          list.find((c) =>
-            c.students?.some((st) => st.student?.user?.id === user?.id || (st.student as any)?.userId === user?.id)
-          ) || list[0];
-      } else {
-        defaultClass = list[0];
+        roleFilteredList = rawList.filter((c: Class) =>
+          c.students?.some((st: any) => st.student?.user?.id === user?.id || st.student?.userId === user?.id)
+        );
       }
 
+      setClasses(roleFilteredList);
+
+      const defaultClass = roleFilteredList[0];
       if (defaultClass) {
         setSelectedClassId(defaultClass.id);
         setSelectedClassName(`${defaultClass.code} - ${defaultClass.course?.name || 'Lớp Học Phần'}`);
         loadDataForClass(defaultClass.id, defaultClass);
+      } else {
+        setSelectedClassId('');
+        setSelectedClassName('Chưa có lớp học phần');
+        setModules([]);
+        setAssignments([]);
+        setSyllabus(undefined);
       }
     } catch (err) {
       console.warn('Could not load classes list for LMS:', err);
     }
   };
 
-  // Load and persist dynamic LMS data per classId
+  useEffect(() => {
+    fetchClasses();
+    lmsService
+      .getNotifications()
+      .then((res) => {
+        const list = Array.isArray(res?.data) ? res.data : Array.isArray(res?.data?.data) ? res.data.data : [];
+        if (list.length > 0) {
+          setNotifications(
+            list.map((n: any, idx: number) => ({
+              id: n.id || `notif-${idx}`,
+              title: n.title || 'Thông báo LMS',
+              message: n.message || n.content || '',
+              createdAt: n.createdAt,
+              isRead: Boolean(n.isRead || n.readAt),
+            }))
+          );
+        }
+      })
+      .catch(() => {
+        // Backend notifications endpoint optional
+      });
+  }, []);
+
+  // Load dynamic LMS data per classId directly from API
   const loadDataForClass = async (classId: string, clsObj?: Class) => {
     const targetClass = clsObj || classes.find((c) => c.id === classId);
     if (!targetClass) return;
 
-    // 1. Try reading from localStorage per classId
-    const storedModules = localStorage.getItem(`lms_modules_${classId}`);
-    const storedAssignments = localStorage.getItem(`lms_assignments_${classId}`);
-    const storedSyllabus = localStorage.getItem(`lms_syllabus_${classId}`);
-
-    if (storedModules && storedAssignments && storedSyllabus) {
-      try {
-        setModules(JSON.parse(storedModules));
-        setAssignments(JSON.parse(storedAssignments));
-        setSyllabus(JSON.parse(storedSyllabus));
-        return;
-      } catch {
-        // Parse error, fallback
-      }
-    }
-
-    // 2. Try fetching from Backend API
-    let apiModules: LmsModuleData[] = [];
-    let apiAssignments: AssignmentData[] = [];
-    let apiSyllabus: SyllabusData | undefined;
+    const seq = ++loadSeqRef.current;
+    const cachePrefix = user?.id ? `${user.id}_` : '';
 
     try {
-      const [modRes, assRes, spaceRes] = await Promise.all([
-        lmsService.getModules(classId).catch(() => ({ data: [] })),
-        lmsService.getAssignments(classId).catch(() => ({ data: [] })),
-        lmsService.getCourseSpace(classId).catch(() => ({ data: null })),
+      const [assRes, spaceRes] = await Promise.all([
+        lmsService.getAssignments(classId),
+        lmsService.getCourseSpace(classId),
       ]);
-      if (modRes.data && Array.isArray(modRes.data) && modRes.data.length > 0) {
-        apiModules = modRes.data;
-      }
-      if (assRes.data && Array.isArray(assRes.data) && assRes.data.length > 0) {
-        apiAssignments = assRes.data;
-      }
-      if (spaceRes.data?.syllabus) {
-        apiSyllabus = spaceRes.data.syllabus;
-      }
+      if (seq !== loadSeqRef.current) return;
+
+      const spaceData = spaceRes?.data?.data || spaceRes?.data;
+      const assData = assRes?.data?.data || assRes?.data;
+
+      const apiModules: LmsModuleData[] = Array.isArray(spaceData?.modules) ? spaceData.modules : [];
+      const apiAssignments: AssignmentData[] = Array.isArray(assData) ? assData : [];
+      const apiSyllabus: SyllabusData | undefined = spaceData?.syllabus || undefined;
+
+      setModules(apiModules);
+      setAssignments(apiAssignments);
+      setSyllabus(apiSyllabus);
     } catch {
-      // Backend not yet populated
+      if (seq !== loadSeqRef.current) return;
+      // Fallback only to user-scoped cache if offline/error; otherwise empty state
+      try {
+        const storedModules = localStorage.getItem(`lms_modules_${cachePrefix}${classId}`);
+        const storedAssignments = localStorage.getItem(`lms_assignments_${cachePrefix}${classId}`);
+        const storedSyllabus = localStorage.getItem(`lms_syllabus_${cachePrefix}${classId}`);
+        setModules(storedModules ? JSON.parse(storedModules) : []);
+        setAssignments(storedAssignments ? JSON.parse(storedAssignments) : []);
+        setSyllabus(storedSyllabus ? JSON.parse(storedSyllabus) : undefined);
+      } catch {
+        setModules([]);
+        setAssignments([]);
+        setSyllabus(undefined);
+      }
     }
-
-    // 3. Fallback to realistic course template if API is empty
-    const initialData = getInitialLmsDataForClass(targetClass);
-
-    const finalModules = apiModules.length > 0 ? apiModules : initialData.modules;
-    const finalAssignments = apiAssignments.length > 0 ? apiAssignments : initialData.assignments;
-    const finalSyllabus = apiSyllabus || initialData.syllabus;
-
-    setModules(finalModules);
-    setAssignments(finalAssignments);
-    setSyllabus(finalSyllabus);
-
-    // Cache to localStorage
-    localStorage.setItem(`lms_modules_${classId}`, JSON.stringify(finalModules));
-    localStorage.setItem(`lms_assignments_${classId}`, JSON.stringify(finalAssignments));
-    localStorage.setItem(`lms_syllabus_${classId}`, JSON.stringify(finalSyllabus));
   };
 
   const handleSelectClass = (cId: string) => {
@@ -510,25 +204,28 @@ export default function LmsTab({ user }: { user: any }) {
     setAdminViewMode('class_audit');
   };
 
-  // State update handlers that write back to localStorage
+  // State update handlers with user-scoped offline backup
   const handleUpdateModules = (updatedModules: LmsModuleData[]) => {
     setModules(updatedModules);
     if (selectedClassId) {
-      localStorage.setItem(`lms_modules_${selectedClassId}`, JSON.stringify(updatedModules));
+      const cachePrefix = user?.id ? `${user.id}_` : '';
+      localStorage.setItem(`lms_modules_${cachePrefix}${selectedClassId}`, JSON.stringify(updatedModules));
     }
   };
 
   const handleUpdateSyllabus = (updatedSyllabus: SyllabusData) => {
     setSyllabus(updatedSyllabus);
     if (selectedClassId) {
-      localStorage.setItem(`lms_syllabus_${selectedClassId}`, JSON.stringify(updatedSyllabus));
+      const cachePrefix = user?.id ? `${user.id}_` : '';
+      localStorage.setItem(`lms_syllabus_${cachePrefix}${selectedClassId}`, JSON.stringify(updatedSyllabus));
     }
   };
 
   const handleUpdateAssignments = (updatedAssignments: AssignmentData[]) => {
     setAssignments(updatedAssignments);
     if (selectedClassId) {
-      localStorage.setItem(`lms_assignments_${selectedClassId}`, JSON.stringify(updatedAssignments));
+      const cachePrefix = user?.id ? `${user.id}_` : '';
+      localStorage.setItem(`lms_assignments_${cachePrefix}${selectedClassId}`, JSON.stringify(updatedAssignments));
     }
   };
 
@@ -545,18 +242,24 @@ export default function LmsTab({ user }: { user: any }) {
     });
   }, [classes, searchTerm]);
 
-  // Overall Statistics for Admin Dashboard
+  // Overall Statistics for Admin Dashboard (computed from real classes data)
   const adminStats = useMemo(() => {
     const totalClasses = classes.length;
     const withTeacher = classes.filter((c) => Boolean(c.teacher?.user?.id)).length;
-    // Approximated verified syllabus
-    const syllabusRate = totalClasses > 0 ? 94.7 : 0;
-    const totalMaterialsEstimated = totalClasses * 4;
+    const teacherCoverageRate = totalClasses > 0 ? Math.round((withTeacher / totalClasses) * 100) : 0;
+    const totalStudentsEnrolled = classes.reduce(
+      (sum, c) => sum + (Array.isArray(c.students) ? c.students.length : 0),
+      0
+    );
+    const classesWithStudents = classes.filter(
+      (c) => Array.isArray(c.students) && c.students.length > 0
+    ).length;
     return {
       totalClasses,
       withTeacher,
-      syllabusRate,
-      totalMaterialsEstimated,
+      teacherCoverageRate,
+      totalStudentsEnrolled,
+      classesWithStudents,
     };
   }, [classes]);
 
@@ -609,28 +312,34 @@ export default function LmsTab({ user }: { user: any }) {
             <div className="rounded-2xl bg-white/5 border border-white/10 p-4">
               <span className="text-[11px] text-blue-200 font-semibold flex items-center gap-1.5">
                 <CheckCircle className="h-4 w-4 text-emerald-400" />
-                Tỷ Lệ Đã Nộp Đề Cương
+                Lớp Đã Phân Công GV
               </span>
-              <p className="text-2xl font-black text-emerald-400 mt-1">{adminStats.syllabusRate}%</p>
-              <p className="text-[10px] text-blue-200/70 mt-0.5">Đạt chuẩn kiểm định CLO / PLO</p>
+              <p className="text-2xl font-black text-emerald-400 mt-1">
+                {adminStats.withTeacher}/{adminStats.totalClasses}
+              </p>
+              <p className="text-[10px] text-blue-200/70 mt-0.5">
+                Tỷ lệ phủ giảng viên: {adminStats.teacherCoverageRate}%
+              </p>
             </div>
 
             <div className="rounded-2xl bg-white/5 border border-white/10 p-4">
               <span className="text-[11px] text-blue-200 font-semibold flex items-center gap-1.5">
                 <Layers className="h-4 w-4 text-amber-400" />
-                Học Liệu & Slide Đã Tải
+                Tổng Lượt Ghi Danh LMS
               </span>
-              <p className="text-2xl font-black text-white mt-1">{adminStats.totalMaterialsEstimated}+</p>
-              <p className="text-[10px] text-amber-400 mt-0.5">Slide, Video, Bài tập mẫu</p>
+              <p className="text-2xl font-black text-white mt-1">{adminStats.totalStudentsEnrolled}</p>
+              <p className="text-[10px] text-amber-400 mt-0.5">Sinh viên đang theo học</p>
             </div>
 
             <div className="rounded-2xl bg-white/5 border border-white/10 p-4">
               <span className="text-[11px] text-blue-200 font-semibold flex items-center gap-1.5">
                 <TrendingUp className="h-4 w-4 text-teal-400" />
-                Tỷ Lệ Nộp Bài Đúng Hạn
+                Lớp Đã Có Sinh Viên
               </span>
-              <p className="text-2xl font-black text-teal-300 mt-1">89.4%</p>
-              <p className="text-[10px] text-teal-400 mt-0.5">Toàn bộ sinh viên các khoa</p>
+              <p className="text-2xl font-black text-teal-300 mt-1">{adminStats.classesWithStudents}</p>
+              <p className="text-[10px] text-teal-400 mt-0.5">
+                Trên tổng số {adminStats.totalClasses} lớp mở
+              </p>
             </div>
           </div>
         </div>
@@ -801,8 +510,68 @@ export default function LmsTab({ user }: { user: any }) {
             </div>
           </div>
 
-          {/* Class Select Dropdown */}
+          {/* Class Select Dropdown & LMS Notifications */}
           <div className="flex items-center gap-2.5">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowNotifPanel((prev) => !prev)}
+                className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-gray-200 bg-gray-50/60 text-gray-600 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 transition cursor-pointer"
+                title="Thông báo LMS"
+              >
+                <Bell className="h-4 w-4" />
+                {unreadNotifCount > 0 && (
+                  <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
+                    {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
+                  </span>
+                )}
+              </button>
+
+              {showNotifPanel && (
+                <div className="absolute right-0 z-40 mt-2 w-80 rounded-2xl border border-gray-200 bg-white shadow-xl overflow-hidden">
+                  <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3">
+                    <span className="text-xs font-bold text-gray-900">
+                      Thông Báo LMS ({unreadNotifCount} chưa đọc)
+                    </span>
+                    {unreadNotifCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleMarkAllNotifsRead}
+                        className="flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                      >
+                        <Check className="h-3 w-3" /> Đọc tất cả
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-72 overflow-y-auto divide-y divide-gray-100">
+                    {notifications.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-gray-400">
+                        Chưa có thông báo LMS nào.
+                      </div>
+                    ) : (
+                      notifications.map((notif) => (
+                        <button
+                          key={notif.id}
+                          type="button"
+                          onClick={() => handleMarkNotifRead(notif.id)}
+                          className={`w-full text-left px-4 py-3 text-xs transition cursor-pointer hover:bg-gray-50 ${
+                            notif.isRead ? 'opacity-65' : 'bg-blue-50/40'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-gray-800">{notif.title}</span>
+                            {!notif.isRead && <span className="h-2 w-2 rounded-full bg-blue-600 shrink-0" />}
+                          </div>
+                          {notif.message && <p className="mt-0.5 text-gray-600 line-clamp-2">{notif.message}</p>}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <label className="text-xs font-semibold text-gray-600 whitespace-nowrap">Chọn Lớp:</label>
             <select
               value={selectedClassId}
@@ -902,6 +671,7 @@ export default function LmsTab({ user }: { user: any }) {
       <div>
         {activeSubTab === 'space' && (
           <LmsCourseSpace
+            key={selectedClassId}
             classId={selectedClassId}
             classNameTitle={selectedClassName}
             user={user}
@@ -916,9 +686,11 @@ export default function LmsTab({ user }: { user: any }) {
 
         {activeSubTab === 'assignments' && (
           <LmsAssignments
+            key={selectedClassId}
             classId={selectedClassId}
             user={user}
             assignments={assignments}
+            classStudents={classes.find((c) => c.id === selectedClassId)?.students || []}
             onUpdateAssignments={handleUpdateAssignments}
             onRefresh={fetchClasses}
             isAdminAuditor={isAdmin}
@@ -926,19 +698,31 @@ export default function LmsTab({ user }: { user: any }) {
         )}
 
         {activeSubTab === 'quizzes' && (
-          <LmsQuizzes classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
+          <LmsQuizzes
+            key={selectedClassId}
+            classId={selectedClassId}
+            courseId={classes.find((c) => c.id === selectedClassId)?.course?.id}
+            user={user}
+            isAdminAuditor={isAdmin}
+          />
         )}
 
         {activeSubTab === 'discussions' && (
-          <LmsDiscussions classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
+          <LmsDiscussions key={selectedClassId} classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
         )}
 
         {activeSubTab === 'gradebook' && (
-          <LmsGradebook classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
+          <LmsGradebook
+            key={selectedClassId}
+            classId={selectedClassId}
+            user={user}
+            classStudents={classes.find((c) => c.id === selectedClassId)?.students || []}
+            isAdminAuditor={isAdmin}
+          />
         )}
 
         {activeSubTab === 'calendar' && (
-          <LmsCalendarAnnouncements classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
+          <LmsCalendarAnnouncements key={selectedClassId} classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
         )}
       </div>
     </div>

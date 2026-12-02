@@ -39,7 +39,29 @@ export interface RescoreRequestData {
   requestedScoreComponent: 'PROCESS' | 'MIDTERM' | 'FINAL';
 }
 
+export interface ReviewRescoreData {
+  status: 'APPROVED' | 'REJECTED';
+  newScore?: number;
+  resolutionNote: string;
+}
+
 export const examinationService = {
+  getClassGrades: (classId: string) => {
+    return api.get(`/v1/examination/classes/${classId}/grades`);
+  },
+
+  getMyGrades: (params?: { academicYear?: string; semester?: number }) => {
+    return api.get('/v1/examination/my-grades', { params });
+  },
+
+  lockClassGrades: (classId: string) => {
+    return api.post(`/v1/examination/classes/${classId}/grades/lock`);
+  },
+
+  publishClassGrades: (classId: string) => {
+    return api.post(`/v1/examination/classes/${classId}/grades/publish`);
+  },
+
   getExams: () => {
     return api.get('/v1/examination/exams');
   },
@@ -74,5 +96,9 @@ export const examinationService = {
 
   getRescoreRequests: () => {
     return api.get('/v1/examination/rescore-requests');
+  },
+
+  reviewRescoreRequest: (requestId: string, data: ReviewRescoreData) => {
+    return api.put(`/v1/examination/rescore-requests/${requestId}`, data);
   },
 };

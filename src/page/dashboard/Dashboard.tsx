@@ -14,6 +14,7 @@ import PageHeader from '../../components/common/PageHeader';
 import Button from '../../components/common/Button';
 import AdminOverview from './components/AdminOverview';
 import TeacherOverview from './components/TeacherOverview';
+import StudentOverview from './components/StudentOverview';
 import FacultiesTab from './components/FacultiesTab';
 import TeachersTab from './components/TeachersTab';
 import MajorsTab from './components/MajorsTab';
@@ -72,6 +73,12 @@ export default function Dashboard() {
   const [importResult, setImportResult] = useState<ImportResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const getDefaultTabForRole = (role?: string) => {
+    if (role === 'TEACHER') return 'teacher-overview';
+    if (role === 'STUDENT') return 'student-overview';
+    return 'overview';
+  };
+
   useEffect(() => {
     const userStr = localStorage.getItem('user');
     const token = localStorage.getItem('token');
@@ -84,13 +91,16 @@ export default function Dashboard() {
     try {
       const parsedUser = JSON.parse(userStr);
       setUser(parsedUser);
-      if (!queryTab) {
-        if (parsedUser.role === 'TEACHER') {
-          setActiveTab('teacher-overview');
-        } else if (parsedUser.role === 'STUDENT') {
-          setActiveTab('schedule');
-        } else {
-          setActiveTab('overview');
+      const fallbackTab = getDefaultTabForRole(parsedUser.role);
+      const isUnauthorizedOverview =
+        (queryTab === 'overview' && parsedUser.role !== 'ADMIN') ||
+        (queryTab === 'teacher-overview' && parsedUser.role !== 'TEACHER') ||
+        (queryTab === 'student-overview' && parsedUser.role !== 'STUDENT');
+
+      if (!queryTab || isUnauthorizedOverview) {
+        setActiveTab(fallbackTab);
+        if (isUnauthorizedOverview) {
+          navigate(`/dashboard?tab=${fallbackTab}`, { replace: true });
         }
       }
 
@@ -114,9 +124,19 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (queryTab) {
+      if (
+        (queryTab === 'overview' && user && user.role !== 'ADMIN') ||
+        (queryTab === 'teacher-overview' && user && user.role !== 'TEACHER') ||
+        (queryTab === 'student-overview' && user && user.role !== 'STUDENT')
+      ) {
+        const fallbackTab = getDefaultTabForRole(user.role);
+        setActiveTab(fallbackTab);
+        navigate(`/dashboard?tab=${fallbackTab}`, { replace: true });
+        return;
+      }
       setActiveTab(queryTab);
     }
-  }, [queryTab]);
+  }, [queryTab, user, navigate]);
 
   // Đồng bộ đa tab khi đăng xuất hoặc chuyển tài khoản
   useEffect(() => {
@@ -222,13 +242,18 @@ export default function Dashboard() {
   return (
     <DashboardLayout activeTab={activeTab} onSelectTab={handleSelectTab}>
       {/* 1. Admin Overview Dashboard */}
-      {activeTab === 'overview' && (
+      {activeTab === 'overview' && isAdmin && (
         <AdminOverview onNavigateTab={handleSelectTab} user={user} />
       )}
 
       {/* 2. Teacher Overview Dashboard */}
-      {activeTab === 'teacher-overview' && (
+      {activeTab === 'teacher-overview' && isTeacher && (
         <TeacherOverview onNavigateTab={handleSelectTab} user={user} />
+      )}
+
+      {/* 2b. Student Overview Dashboard */}
+      {activeTab === 'student-overview' && isStudent && (
+        <StudentOverview onNavigateTab={handleSelectTab} user={user} />
       )}
 
       {/* 3. Import Users Tab */}
@@ -531,13 +556,13 @@ export default function Dashboard() {
       {activeTab === 'teachers' && isAdmin && <TeachersTab />}
       {activeTab === 'majors' && isAdmin && <MajorsTab />}
       {activeTab === 'homerooms' && (isAdmin || isTeacher) && <HomeroomsTab user={user} onNavigateTab={handleSelectTab} />}
-      {activeTab === 'curriculums' && isAdmin && <CurriculumsTab />}
+      {activeTab === 'curriculums' && <CurriculumsTab user={user} />}
       {activeTab === 'courses' && isAdmin && <CoursesTab />}
       {activeTab === 'classes' && (isAdmin || isTeacher) && <ClassesTab user={user} onNavigateTab={handleSelectTab} />}
       {activeTab === 'department-assignment' && isHeadOfDepartment && <DepartmentAssignmentTab user={user} />}
       {activeTab === 'faculty-approval' && isDeanOrViceDean && <FacultyApprovalTab user={user} />}
       {activeTab === 'schedule' && <ScheduleTab user={user} onNavigateTab={handleSelectTab} />}
-      {activeTab === 'attendance' && (isAdmin || isTeacher) && <AttendanceTab user={user} onNavigateTab={handleSelectTab} />}
+      {activeTab === 'attendance' && <AttendanceTab user={user} onNavigateTab={handleSelectTab} />}
 
       {/* 6. ERP Submodules */}
       {activeTab === 'registration' && (isAdmin || isStudent) && <RegistrationTab user={user} onNavigateTab={handleSelectTab} />}

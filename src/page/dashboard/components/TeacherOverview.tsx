@@ -1,14 +1,33 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Clock,
   ClipboardCheck,
-  Sparkles,
+  Calendar,
+  Layers,
+  FileText,
+  UserCheck,
+  FolderTree,
+  User,
+  GitBranch,
+  ShieldCheck,
+  AlertCircle,
+  BookOpen,
   ChevronRight,
-  CheckCircle,
-  Bell
 } from 'lucide-react';
 import Avatar from '../../../components/ui/Avatar';
-import { academicService, type Schedule } from '../../../services/academic.service';
+import {
+  academicService,
+  type Class,
+  type TeacherDashboardStats,
+} from '../../../services/academic.service';
+import { teacherService } from '../../../services/teacher.service';
+import {
+  ACADEMIC_DEGREE_LABELS,
+  CONTRACT_TYPE_LABELS,
+  POSITION_LABELS,
+} from '../../../utils/academicHelpers';
+import { getApiErrorMessage } from '../../../utils/apiError';
 
 interface TeacherOverviewProps {
   onNavigateTab: (tabId: string) => void;
@@ -16,197 +35,369 @@ interface TeacherOverviewProps {
 }
 
 export const TeacherOverview: React.FC<TeacherOverviewProps> = ({ onNavigateTab, user }) => {
-  const [schedules, setSchedules] = useState<Schedule[]>([]);
+  const navigate = useNavigate();
+  const [stats, setStats] = useState<TeacherDashboardStats | null>(null);
+  const [assignedClasses, setAssignedClasses] = useState<Class[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const fetchTeacherSchedule = async () => {
-      try {
-        const res = await academicService.getSchedule();
-        if (res?.data) {
-          setSchedules(res.data);
-        }
-      } catch (err) {
-        console.error('Error fetching teacher schedule', err);
-      } finally {
-        setLoading(false);
+    let active = true;
+    const fetchTeacherOverview = async () => {
+      setLoading(true);
+      setError(null);
+      const [statsRes, classesRes] = await Promise.allSettled([
+        academicService.getTeacherDashboardStats(),
+        teacherService.getAssignedClasses(),
+      ]);
+
+      if (!active) return;
+
+      if (statsRes.status === 'fulfilled') {
+        setStats(statsRes.value?.data || null);
+      } else {
+        setError(
+          getApiErrorMessage(statsRes.reason, 'Không thể tải thống kê giảng dạy từ máy chủ.')
+        );
       }
+
+      if (classesRes.status === 'fulfilled') {
+        const raw = classesRes.value?.data?.data ?? classesRes.value?.data;
+        setAssignedClasses(Array.isArray(raw) ? raw : []);
+      }
+
+      setLoading(false);
     };
-    fetchTeacherSchedule();
+
+    fetchTeacherOverview();
+    return () => {
+      active = false;
+    };
   }, []);
 
+  const teacher = user?.teacher;
   const teacherName = user?.profile?.fullName || user?.username || 'Giảng Viên';
+  const teacherCode = stats?.teacherCode || teacher?.teacherCode || '—';
+  const facultyName = teacher?.faculty?.name || 'Chưa phân Khoa';
+  const departmentName =
+    stats?.departmentName ||
+    (typeof teacher?.department === 'object' ? teacher?.department?.name : teacher?.department) ||
+    'Chưa phân Bộ môn';
+  const degreeLabel = ACADEMIC_DEGREE_LABELS[teacher?.academicDegree || ''] || teacher?.academicDegree || '—';
+  const positionCode = teacher?.position || 'LECTURER';
+  const positionLabel = POSITION_LABELS[positionCode] || 'Giảng viên';
+  const contractLabel = CONTRACT_TYPE_LABELS[teacher?.contractType || ''] || teacher?.contractType || '—';
+  const specialization = teacher?.specialization || 'Chưa cập nhật';
+  const qualifiedCourses = Array.isArray(teacher?.qualifiedCourses) ? teacher.qualifiedCourses : [];
+
+  const assignedHours = stats?.assignedHours ?? 0;
+  const maxHours = stats?.maxTeachingHours ?? teacher?.maxTeachingHours ?? 0;
+  const hourPercent = maxHours > 0 ? Math.min(100, Math.round((assignedHours / maxHours) * 100)) : 0;
+  const radius = 52;
+  const circumference = 2 * Math.PI * radius;
+  const strokeDashoffset = circumference - (hourPercent / 100) * circumference;
+
+  const todaySchedules = stats?.todaySchedules || [];
+  const isHead = positionCode === 'HEAD_OF_DEPARTMENT';
+  const isDean = positionCode === 'DEAN' || positionCode === 'VICE_DEAN';
+
+  const shortcuts = [
+    { id: 'schedule', label: 'Thời khóa biểu', icon: Calendar, color: 'text-blue-600 bg-blue-50' },
+    { id: 'attendance', label: 'Điểm danh & Sổ ĐB', icon: ClipboardCheck, color: 'text-teal-600 bg-teal-50' },
+    { id: 'classes', label: 'Lớp học phần', icon: Layers, color: 'text-indigo-600 bg-indigo-50' },
+    { id: 'examination', label: 'Nhập điểm & Đề thi', icon: FileText, color: 'text-orange-600 bg-orange-50' },
+    { id: 'advisor', label: 'Cố vấn học tập', icon: UserCheck, color: 'text-emerald-600 bg-emerald-50' },
+    { id: 'curriculums', label: 'Chương trình khung', icon: FolderTree, color: 'text-purple-600 bg-purple-50' },
+    ...(isHead
+      ? [{ id: 'department-assignment', label: 'Phân công Bộ môn', icon: GitBranch, color: 'text-violet-600 bg-violet-50' }]
+      : []),
+    ...(isDean
+      ? [{ id: 'faculty-approval', label: 'Duyệt kế hoạch Khoa', icon: ShieldCheck, color: 'text-amber-600 bg-amber-50' }]
+      : []),
+    { id: 'profile-route', label: 'Hồ sơ & Chuyên môn', icon: User, color: 'text-gray-700 bg-gray-100' },
+  ];
 
   return (
     <div className="space-y-6">
-      {/* Teacher Welcome Banner matching Figma */}
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#2152ff] via-[#3872ff] to-[#4e82f7] p-6 text-white shadow-md">
-        <div className="relative z-10 max-w-2xl">
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-3 py-1 text-xs text-white backdrop-blur-md mb-2">
-            <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-            <span>PreSkool ERP - Không Gian Giảng Viên</span>
-          </div>
-          <h2 className="text-2xl font-bold tracking-tight text-white md:text-3xl">
-            Chào buổi sáng, {teacherName}!
-          </h2>
-          <p className="mt-1 text-xs md:text-sm text-blue-100">
-            Chúc thầy/cô một ngày giảng dạy đầy năng lượng và hiệu quả.
-          </p>
-
-          <div className="mt-4 flex items-center gap-2 rounded-xl bg-white/15 px-3 py-2 text-xs backdrop-blur-md">
-            <Bell className="h-4 w-4 shrink-0 text-amber-300 animate-bounce" />
-            <span className="truncate">Thông báo: Cuộc họp bộ môn sẽ diễn ra lúc 09:30 AM tại Phòng Hội Đồng.</span>
-          </div>
+      {error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 flex items-center gap-2">
+          <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+          <span>{error}</span>
         </div>
+      )}
 
-        {/* Decorative Circle Shapes */}
-        <div className="absolute -right-8 -bottom-8 h-48 w-48 rounded-full bg-white/10 blur-xl pointer-events-none" />
-      </div>
-
-      {/* Profile & Syllabus Progress Cards */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        {/* Profile Card */}
-        <div className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs flex items-center gap-4">
-          <Avatar
-            src={user?.profile?.avatarUrl}
-            name={teacherName}
-            size="lg"
-            status="online"
-          />
-          <div className="overflow-hidden">
-            <span className="rounded bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">#GV2026</span>
-            <h3 className="mt-1 text-base font-bold text-gray-900 truncate">{teacherName}</h3>
-            <p className="text-xs text-gray-500">Bộ môn Kỹ Thuật Phần Mềm</p>
+      {/* Row 1: Teacher Profile Card (8 cols) + 3 KPI Tiles (4 cols) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-8 rounded-2xl border border-gray-100 bg-white p-5 shadow-xs">
+          <div className="flex items-center justify-between border-b border-gray-100 pb-3 mb-4">
+            <h2 className="text-base font-bold text-gray-900">Thông tin giảng viên & Chuyên môn</h2>
+            <button
+              type="button"
+              onClick={() => navigate('/profile')}
+              className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
+            >
+              Xem chi tiết &rarr;
+            </button>
           </div>
-        </div>
 
-        {/* Syllabus Completion */}
-        <div className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs flex items-center justify-between">
-          <div>
-            <span className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Tiến Độ Giảng Dạy</span>
-            <h4 className="mt-1 text-2xl font-bold text-gray-900">95%</h4>
-            <div className="mt-1 flex items-center gap-2 text-[11px] text-gray-500">
-              <span className="flex items-center gap-1 text-emerald-600 font-medium">
-                <CheckCircle className="h-3 w-3" /> Đã hoàn thành 18/20 bài
+          <div className="flex flex-col sm:flex-row items-start gap-6">
+            <div className="flex flex-col items-center gap-2 shrink-0 self-center sm:self-start">
+              <Avatar src={user?.profile?.avatarUrl} name={teacherName} size="xl" status="online" />
+              <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-bold text-blue-700">
+                {positionLabel}
               </span>
             </div>
-          </div>
-          <div className="relative flex h-14 w-14 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 font-bold text-sm ring-4 ring-emerald-100">
-            95%
+
+            <div className="flex-1 w-full space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-xs">
+                <div>
+                  <span className="text-gray-400">Mã GV: </span>
+                  <strong className="font-mono text-gray-900">{teacherCode}</strong>
+                </div>
+                <div>
+                  <span className="text-gray-400">Khoa / Viện: </span>
+                  <strong className="text-gray-900">{facultyName}</strong>
+                </div>
+                <div>
+                  <span className="text-gray-400">Họ tên: </span>
+                  <strong className="text-gray-900">{teacherName}</strong>
+                </div>
+                <div>
+                  <span className="text-gray-400">Bộ môn: </span>
+                  <strong className="text-blue-700">{departmentName}</strong>
+                </div>
+                <div>
+                  <span className="text-gray-400">Học hàm / Học vị: </span>
+                  <strong className="text-gray-900">{degreeLabel}</strong>
+                </div>
+                <div>
+                  <span className="text-gray-400">Chuyên ngành: </span>
+                  <strong className="text-gray-900">{specialization}</strong>
+                </div>
+                <div>
+                  <span className="text-gray-400">Loại hợp đồng: </span>
+                  <strong className="text-gray-900">{contractLabel}</strong>
+                </div>
+                <div>
+                  <span className="text-gray-400">Email: </span>
+                  <strong className="text-gray-800">{user?.email || '—'}</strong>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-gray-100">
+                <span className="text-[11px] text-gray-400 block mb-1.5">Môn học phụ trách chuyên môn:</span>
+                {qualifiedCourses.length === 0 ? (
+                  <span className="text-xs text-gray-400 italic">Chưa gán môn chuyên môn</span>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {qualifiedCourses.map((qc: any) => (
+                      <span
+                        key={qc.id || qc.courseId}
+                        className="rounded-md bg-indigo-50 border border-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-800"
+                      >
+                        {qc.course?.code} - {qc.course?.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Quick Attendance Action */}
-        <div className="rounded-xl border border-blue-100 bg-gradient-to-br from-blue-50 to-indigo-50/50 p-5 shadow-xs flex flex-col justify-between">
-          <div>
-            <span className="text-xs font-bold text-blue-700 uppercase tracking-wider">Nghiệp Vụ Nhanh</span>
-            <h4 className="mt-1 text-sm font-bold text-gray-900">Điểm Danh Lớp Học</h4>
-            <p className="mt-1 text-xs text-gray-500">Chấm điểm danh sinh viên các ca dạy hôm nay.</p>
-          </div>
-          <button
-            onClick={() => onNavigateTab('attendance')}
-            className="mt-3 inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 transition cursor-pointer"
+        {/* 3 KPI Tiles */}
+        <div className="lg:col-span-4 flex flex-col gap-3.5">
+          <div
+            onClick={() => onNavigateTab('classes')}
+            className="rounded-2xl border border-gray-100 bg-white p-4 shadow-xs flex items-center justify-between hover:border-blue-200 transition cursor-pointer"
           >
-            <ClipboardCheck className="h-4 w-4" />
-            <span>Mở Trang Điểm Danh</span>
-          </button>
+            <div>
+              <p className="text-xs font-medium text-gray-500">Lớp học phần đang phụ trách</p>
+              <div className="text-2xl font-extrabold text-gray-900 mt-1">
+                {loading ? '...' : stats?.assignedClassesCount ?? assignedClasses.length}
+              </div>
+              <span className="text-[11px] font-semibold text-blue-600">Xem danh sách lớp</span>
+            </div>
+            <div className="h-11 w-11 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center">
+              <Layers className="h-5 w-5" />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3.5 flex-1">
+            <div
+              onClick={() => onNavigateTab('attendance')}
+              className="rounded-2xl border border-amber-100 bg-amber-50/70 p-4 flex flex-col justify-between hover:border-amber-300 transition cursor-pointer"
+            >
+              <p className="text-xs font-semibold text-amber-900">Buổi chưa điểm danh</p>
+              <div className="flex items-end justify-between mt-2">
+                <span className="text-2xl font-extrabold text-amber-700">
+                  {loading ? '...' : stats?.pendingAttendanceSessionsCount ?? 0}
+                </span>
+                <ClipboardCheck className="h-5 w-5 text-amber-600" />
+              </div>
+              <span className="text-[11px] font-semibold text-amber-700 mt-1">Điểm danh ngay</span>
+            </div>
+
+            <div
+              onClick={() => onNavigateTab('schedule')}
+              className="rounded-2xl border border-cyan-100 bg-cyan-50/70 p-4 flex flex-col justify-between hover:border-cyan-300 transition cursor-pointer"
+            >
+              <p className="text-xs font-semibold text-cyan-900">Ca dạy hôm nay</p>
+              <div className="flex items-end justify-between mt-2">
+                <span className="text-2xl font-extrabold text-cyan-700">
+                  {loading ? '...' : todaySchedules.length}
+                </span>
+                <Clock className="h-5 w-5 text-cyan-600" />
+              </div>
+              <span className="text-[11px] font-semibold text-cyan-700 mt-1">Xem lịch dạy</span>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Today's Classes List matching Figma */}
-      <div className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs">
-        <div className="flex items-center justify-between border-b border-gray-100 pb-4 mb-4">
-          <div>
-            <h3 className="text-base font-bold text-gray-900">Lịch Dạy Hôm Nay (Today's Classes)</h3>
-            <p className="text-xs text-gray-500">Danh sách các ca học được xếp lịch giảng dạy</p>
+      {/* Row 2: Quick Shortcuts Bar */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+        {shortcuts.map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() =>
+                item.id === 'profile-route' ? navigate('/profile') : onNavigateTab(item.id)
+              }
+              className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-gray-100 bg-white p-3.5 shadow-xs hover:border-blue-200 hover:shadow-sm transition cursor-pointer group"
+            >
+              <div
+                className={`h-10 w-10 rounded-xl flex items-center justify-center ${item.color} group-hover:scale-105 transition`}
+              >
+                <Icon className="h-5 w-5" />
+              </div>
+              <span className="text-[11px] font-semibold text-gray-700 text-center leading-tight">
+                {item.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Row 3: Teaching Load Progress + Today's Schedules + Assigned Classes */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Teaching hours ring (3 cols) */}
+        <div className="lg:col-span-3 rounded-2xl border border-gray-100 bg-white p-5 shadow-xs flex flex-col items-center justify-between">
+          <div className="w-full flex items-center justify-between border-b border-gray-100 pb-3">
+            <h3 className="text-sm font-bold text-gray-900">Định mức giờ giảng</h3>
           </div>
-          <button
-            onClick={() => onNavigateTab('schedule')}
-            className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
-          >
-            Xem Toàn Bộ TKB &rarr;
-          </button>
+
+          <div className="relative flex items-center justify-center my-4">
+            <svg className="h-36 w-36 -rotate-90" viewBox="0 0 128 128">
+              <circle cx="64" cy="64" r={radius} fill="none" stroke="#e5e7eb" strokeWidth="12" />
+              <circle
+                cx="64"
+                cy="64"
+                r={radius}
+                fill="none"
+                stroke="#3d5ee1"
+                strokeWidth="12"
+                strokeLinecap="round"
+                strokeDasharray={circumference}
+                strokeDashoffset={strokeDashoffset}
+              />
+            </svg>
+            <div className="absolute inset-0 flex flex-col items-center justify-center">
+              <span className="text-xl font-extrabold text-gray-900">{hourPercent}%</span>
+              <span className="text-[11px] text-gray-500">Định mức</span>
+            </div>
+          </div>
+
+          <div className="text-center">
+            <div className="text-base font-extrabold text-gray-900">
+              {assignedHours} / {maxHours} giờ
+            </div>
+            <p className="text-[11px] text-gray-500">Đã phân công / Định mức năm</p>
+          </div>
         </div>
 
-        {loading ? (
-          <div className="py-8 text-center text-xs text-gray-400">Đang tải lịch giảng dạy...</div>
-        ) : schedules.length > 0 ? (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {schedules.slice(0, 4).map((item, idx) => (
-              <div
-                key={item.id || idx}
-                className="flex flex-col justify-between rounded-xl border border-gray-100 bg-gray-50/60 p-4 transition hover:border-blue-200 hover:bg-white hover:shadow-xs"
-              >
-                <div>
-                  <div className="inline-flex items-center gap-1.5 rounded-full bg-blue-100 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
-                    <Clock className="h-3 w-3" />
-                    <span>{item.shift || 'Ca 1'}</span>
-                  </div>
-                  <h4 className="mt-2 text-sm font-bold text-gray-900">
-                    {item.classInfo?.code || 'Lớp Học Phần'}
-                  </h4>
-                  <p className="text-xs text-gray-500">Phòng: {item.room || 'Phòng A101'}</p>
-                  <p className="text-xs text-gray-400 mt-1">Ngày: {item.date}</p>
-                </div>
+        {/* Today Schedules (5 cols) */}
+        <div className="lg:col-span-5 rounded-2xl border border-gray-100 bg-white p-5 shadow-xs flex flex-col">
+          <div className="flex items-center justify-between border-b border-gray-100 pb-3 mb-3">
+            <h3 className="text-sm font-bold text-gray-900">Lịch dạy hôm nay</h3>
+            <button
+              onClick={() => onNavigateTab('schedule')}
+              className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
+            >
+              Xem TKB &rarr;
+            </button>
+          </div>
 
-                <button
-                  onClick={() => onNavigateTab('attendance')}
-                  className="mt-4 flex items-center justify-between rounded-lg bg-white border border-gray-200 px-3 py-1.5 text-xs font-semibold text-blue-600 hover:bg-blue-50 transition cursor-pointer"
+          {loading ? (
+            <div className="py-10 text-center text-xs text-gray-400">Đang tải lịch giảng dạy...</div>
+          ) : todaySchedules.length === 0 ? (
+            <div className="flex-1 flex items-center justify-center py-10 text-xs text-gray-400 text-center">
+              Hôm nay thầy/cô không có ca giảng dạy nào trong thời khóa biểu chính thức.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {todaySchedules.map((item, idx) => (
+                <div
+                  key={item.id || idx}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-gray-100 bg-gray-50/70 p-3"
                 >
-                  <span>Điểm danh</span>
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="rounded-xl border border-gray-100 bg-gray-50/60 p-4">
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700">
-                <Clock className="h-3 w-3" />
-                <span>07:30 - 09:15</span>
-              </div>
-              <h4 className="mt-2 text-sm font-bold text-gray-900">CS101 - Nhập Môn Lập Trình</h4>
-              <p className="text-xs text-gray-500">Phòng máy B204 | Lớp 26SE01</p>
-              <button
-                onClick={() => onNavigateTab('attendance')}
-                className="mt-3 text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
-              >
-                Chấm điểm danh ca này &rarr;
-              </button>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-gray-900 truncate">
+                      {item.classInfo?.code || item.class?.code || 'Lớp Học Phần'} -{' '}
+                      {item.classInfo?.course?.name || item.class?.course?.name || ''}
+                    </div>
+                    <div className="text-[11px] text-gray-500 mt-0.5">
+                      {item.shift} • Phòng: {item.room || '—'}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => onNavigateTab('attendance')}
+                    className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-white border border-gray-200 px-2.5 py-1.5 text-xs font-semibold text-blue-600 hover:bg-blue-50 cursor-pointer"
+                  >
+                    <span>Điểm danh</span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
             </div>
+          )}
+        </div>
 
-            <div className="rounded-xl border border-gray-100 bg-gray-50/60 p-4">
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-blue-100 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
-                <Clock className="h-3 w-3" />
-                <span>09:30 - 11:15</span>
-              </div>
-              <h4 className="mt-2 text-sm font-bold text-gray-900">SE202 - Kiến Trúc Phần Mềm</h4>
-              <p className="text-xs text-gray-500">Phòng lý thuyết A102 | Lớp 26SE02</p>
-              <button
-                onClick={() => onNavigateTab('attendance')}
-                className="mt-3 text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
-              >
-                Chấm điểm danh ca này &rarr;
-              </button>
-            </div>
-
-            <div className="rounded-xl border border-gray-100 bg-gray-50/60 p-4">
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                <Clock className="h-3 w-3" />
-                <span>13:30 - 15:15</span>
-              </div>
-              <h4 className="mt-2 text-sm font-bold text-gray-900">CS105 - Cấu Trúc Dữ Liệu</h4>
-              <p className="text-xs text-gray-500">Phòng máy B301 | Lớp 26IT01</p>
-              <button
-                onClick={() => onNavigateTab('attendance')}
-                className="mt-3 text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
-              >
-                Chấm điểm danh ca này &rarr;
-              </button>
-            </div>
+        {/* Assigned Classes list (4 cols) */}
+        <div className="lg:col-span-4 rounded-2xl border border-gray-100 bg-white p-5 shadow-xs flex flex-col">
+          <div className="flex items-center justify-between border-b border-gray-100 pb-3 mb-3">
+            <h3 className="text-sm font-bold text-gray-900">Lớp học phần phụ trách</h3>
+            <button
+              onClick={() => onNavigateTab('classes')}
+              className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
+            >
+              Tất cả &rarr;
+            </button>
           </div>
-        )}
+
+          {assignedClasses.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center py-10 text-center text-xs text-gray-400">
+              <BookOpen className="h-7 w-7 text-gray-300 mb-2" />
+              <span>Chưa có lớp học phần được phân công</span>
+            </div>
+          ) : (
+            <div className="divide-y divide-gray-100 text-xs max-h-64 overflow-y-auto">
+              {assignedClasses.map((cls) => (
+                <div key={cls.id} className="flex items-center justify-between py-2.5 gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono font-bold text-blue-600">{cls.code}</div>
+                    <div className="text-gray-700 font-medium truncate">{cls.course?.name || '—'}</div>
+                  </div>
+                  <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-700 shrink-0">
+                    {cls.course?.credits ?? 0} TC • {cls.students?.length ?? (cls as any)._count?.students ?? 0} SV
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

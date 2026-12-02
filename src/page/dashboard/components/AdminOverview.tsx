@@ -6,13 +6,15 @@ import {
   Calendar,
   Layers,
   ArrowUpRight,
-  TrendingUp,
   Sparkles,
   ChevronRight,
   CheckCircle2,
-  CalendarCheck2
+  CalendarCheck2,
+  Banknote,
+  AlertCircle,
 } from 'lucide-react';
-import { academicService } from '../../../services/academic.service';
+import { academicService, type AdminDashboardStats } from '../../../services/academic.service';
+import { getApiErrorMessage } from '../../../utils/apiError';
 
 interface AdminOverviewProps {
   onNavigateTab: (tabId: string) => void;
@@ -20,45 +22,34 @@ interface AdminOverviewProps {
 }
 
 export const AdminOverview: React.FC<AdminOverviewProps> = ({ onNavigateTab, user }) => {
-  const [counts, setCounts] = useState({
-    students: 0,
-    teachers: 0,
-    classes: 0,
-    courses: 0,
-  });
+  const [stats, setStats] = useState<AdminDashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const fetchCounts = async () => {
+    const fetchStats = async () => {
+      setLoading(true);
+      setError(null);
       try {
-        const [studentsRes, teachersRes, classesRes, coursesRes] = await Promise.allSettled([
-          academicService.getStudents(),
-          academicService.getTeachers(),
-          academicService.getClasses(),
-          academicService.getCourses(),
-        ]);
-
-        setCounts({
-          students: studentsRes.status === 'fulfilled' && studentsRes.value?.data ? studentsRes.value.data.length : 1240,
-          teachers: teachersRes.status === 'fulfilled' && teachersRes.value?.data ? teachersRes.value.data.length : 86,
-          classes: classesRes.status === 'fulfilled' && classesRes.value?.data ? classesRes.value.data.length : 42,
-          courses: coursesRes.status === 'fulfilled' && coursesRes.value?.data ? coursesRes.value.data.length : 68,
-        });
-      } catch (err) {
-        console.error('Error fetching dashboard counts', err);
+        const res = await academicService.getAdminDashboardStats();
+        setStats(res?.data || null);
+      } catch (err: any) {
+        setError(getApiErrorMessage(err, 'Không thể tải thống kê tổng quan từ máy chủ.'));
+        setStats(null);
       } finally {
         setLoading(false);
       }
     };
 
-    fetchCounts();
+    fetchStats();
   }, []);
 
   const adminName = user?.profile?.fullName || user?.username || 'Administrator';
+  const statusCounts = stats?.classesByAssignmentStatus || {};
 
   return (
     <div className="space-y-6">
-      {/* Welcome Banner matching Figma */}
+      {/* Welcome Banner */}
       <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#171b30] via-[#20274a] to-[#141933] p-6 text-white shadow-md">
         <div className="relative z-10 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div>
@@ -70,7 +61,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({ onNavigateTab, use
               Chào mừng trở lại, {adminName}!
             </h2>
             <p className="mt-1 text-xs md:text-sm text-gray-300">
-              Chúc bạn một ngày làm việc hiệu quả. Dưới đây là tóm tắt quy trình quản lý học vụ hôm nay.
+              Theo dõi số liệu vận hành thực tế và điều phối quy trình đào tạo hôm nay.
             </p>
           </div>
 
@@ -92,140 +83,121 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({ onNavigateTab, use
           </div>
         </div>
 
-        {/* Decorative Background Shapes */}
         <div className="absolute -right-10 -bottom-10 h-64 w-64 rounded-full bg-blue-500/10 blur-3xl pointer-events-none" />
         <div className="absolute right-40 -top-10 h-40 w-40 rounded-full bg-indigo-500/15 blur-2xl pointer-events-none" />
       </div>
 
-      {/* 4 Metric Cards matching PreSkool Design System */}
+      {error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 flex items-center gap-2">
+          <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* 4 Metric Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {/* Total Students */}
         <div className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs transition hover:shadow-sm">
           <div className="flex items-center justify-between">
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
               <GraduationCap className="h-6 w-6" />
             </div>
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-600">
-              <TrendingUp className="h-3 w-3" />
-              +1.2%
-            </span>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-gray-900">{loading ? '...' : counts.students.toLocaleString()}</h3>
+            <h3 className="text-2xl font-bold text-gray-900">
+              {loading ? '...' : (stats?.totalStudents ?? 0).toLocaleString('vi-VN')}
+            </h3>
             <p className="text-xs font-medium text-gray-500">Tổng Sinh Viên</p>
-          </div>
-          <div className="mt-3 flex items-center justify-between border-t border-gray-100 pt-3 text-[11px] text-gray-400">
-            <span>Đang học: <strong className="text-gray-700">{counts.students}</strong></span>
-            <span>Bảo lưu: <strong className="text-gray-700">0</strong></span>
           </div>
         </div>
 
-        {/* Total Teachers */}
         <div className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs transition hover:shadow-sm">
           <div className="flex items-center justify-between">
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
               <Users className="h-6 w-6" />
             </div>
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-600">
-              <TrendingUp className="h-3 w-3" />
-              +2.4%
-            </span>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-gray-900">{loading ? '...' : counts.teachers.toLocaleString()}</h3>
+            <h3 className="text-2xl font-bold text-gray-900">
+              {loading ? '...' : (stats?.totalTeachers ?? 0).toLocaleString('vi-VN')}
+            </h3>
             <p className="text-xs font-medium text-gray-500">Giảng Viên & Cán Bộ</p>
-          </div>
-          <div className="mt-3 flex items-center justify-between border-t border-gray-100 pt-3 text-[11px] text-gray-400">
-            <span>Chính thức: <strong className="text-gray-700">{counts.teachers}</strong></span>
-            <span>Thỉnh giảng: <strong className="text-gray-700">0</strong></span>
           </div>
         </div>
 
-        {/* Total Course Classes */}
         <div className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs transition hover:shadow-sm">
           <div className="flex items-center justify-between">
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-purple-50 text-purple-600">
               <Layers className="h-6 w-6" />
             </div>
-            <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-600">
-              Kỳ 2024-1
+            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+              Đã duyệt: {loading ? '...' : statusCounts.APPROVED ?? 0}
             </span>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-gray-900">{loading ? '...' : counts.classes.toLocaleString()}</h3>
-            <p className="text-xs font-medium text-gray-500">Lớp Học Phần Mở</p>
-          </div>
-          <div className="mt-3 flex items-center justify-between border-t border-gray-100 pt-3 text-[11px] text-gray-400">
-            <span>Đã xếp TKB: <strong className="text-gray-700">{counts.classes}</strong></span>
-            <span>Chờ xếp: <strong className="text-gray-700">0</strong></span>
+            <h3 className="text-2xl font-bold text-gray-900">
+              {loading ? '...' : (stats?.totalClasses ?? 0).toLocaleString('vi-VN')}
+            </h3>
+            <p className="text-xs font-medium text-gray-500">Tổng Lớp Học Phần</p>
           </div>
         </div>
 
-        {/* Total Courses */}
         <div className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs transition hover:shadow-sm">
           <div className="flex items-center justify-between">
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
               <BookOpen className="h-6 w-6" />
             </div>
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-600">
-              Chương trình ĐT
-            </span>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-gray-900">{loading ? '...' : counts.courses.toLocaleString()}</h3>
+            <h3 className="text-2xl font-bold text-gray-900">
+              {loading ? '...' : (stats?.totalCourses ?? 0).toLocaleString('vi-VN')}
+            </h3>
             <p className="text-xs font-medium text-gray-500">Tổng Môn Học</p>
-          </div>
-          <div className="mt-3 flex items-center justify-between border-t border-gray-100 pt-3 text-[11px] text-gray-400">
-            <span>Lý thuyết & TH: <strong className="text-gray-700">{counts.courses}</strong></span>
-            <span>Tiên quyết: <strong className="text-gray-700">Đầy đủ</strong></span>
           </div>
         </div>
       </div>
 
       {/* Main Content 2-Columns Grid */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        {/* Left Column: Workflow Management & Quick Modules */}
         <div className="space-y-6 lg:col-span-2">
-          {/* Workflow Tasks */}
+          {/* Workflow */}
           <div className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs">
             <div className="flex items-center justify-between border-b border-gray-100 pb-4">
               <div>
                 <h3 className="text-sm font-bold text-gray-900">Quy Trình Quản Lý Đào Tạo (Workflow Management)</h3>
                 <p className="text-xs text-gray-500">Các bước nghiệp vụ chính của Admin trường học</p>
               </div>
-              <span className="rounded-md bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-700">
-                Học kỳ 1 / 2026-2027
-              </span>
             </div>
 
             <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {/* Step 1: Faculties & Majors */}
               <div
                 onClick={() => onNavigateTab('faculties')}
                 className="group flex flex-col justify-between rounded-xl border border-gray-100 p-4 transition hover:border-blue-200 hover:bg-blue-50/20 hover:shadow-xs cursor-pointer"
               >
                 <div>
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 bg-amber-50 px-2 py-0.5 rounded">Bước 1</span>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 bg-amber-50 px-2 py-0.5 rounded">
+                      Bước 1
+                    </span>
                     <ArrowUpRight className="h-4 w-4 text-gray-400 group-hover:text-blue-600 transition" />
                   </div>
-                  <h4 className="mt-2 text-sm font-bold text-gray-900">Khoa & Ngành Đào Tạo</h4>
-                  <p className="mt-1 text-xs text-gray-500">Quản lý cơ cấu các Khoa viện và Ngành học trực thuộc.</p>
+                  <h4 className="mt-2 text-sm font-bold text-gray-900">Khoa & Bộ Môn</h4>
+                  <p className="mt-1 text-xs text-gray-500">Quản lý cơ cấu Khoa/Viện, Bộ môn và lãnh đạo đơn vị.</p>
                 </div>
                 <div className="mt-3 flex items-center gap-1.5 text-xs font-semibold text-blue-600">
-                  <span>Quản lý Khoa/Ngành</span>
+                  <span>Quản lý Khoa/BM</span>
                   <ChevronRight className="h-3.5 w-3.5" />
                 </div>
               </div>
 
-              {/* Step 2: Homerooms & Auto Assign */}
               <div
                 onClick={() => onNavigateTab('homerooms')}
                 className="group flex flex-col justify-between rounded-xl border border-gray-100 p-4 transition hover:border-blue-200 hover:bg-blue-50/20 hover:shadow-xs cursor-pointer"
               >
                 <div>
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 px-2 py-0.5 rounded">Bước 2</span>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 px-2 py-0.5 rounded">
+                      Bước 2
+                    </span>
                     <ArrowUpRight className="h-4 w-4 text-gray-400 group-hover:text-blue-600 transition" />
                   </div>
                   <h4 className="mt-2 text-sm font-bold text-gray-900">Lớp Hành Chính & Auto Assign</h4>
@@ -237,18 +209,19 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({ onNavigateTab, use
                 </div>
               </div>
 
-              {/* Step 3: Course Classes */}
               <div
                 onClick={() => onNavigateTab('classes')}
                 className="group flex flex-col justify-between rounded-xl border border-gray-100 p-4 transition hover:border-blue-200 hover:bg-blue-50/20 hover:shadow-xs cursor-pointer"
               >
                 <div>
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-purple-600 bg-purple-50 px-2 py-0.5 rounded">Bước 3</span>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-purple-600 bg-purple-50 px-2 py-0.5 rounded">
+                      Bước 3
+                    </span>
                     <ArrowUpRight className="h-4 w-4 text-gray-400 group-hover:text-blue-600 transition" />
                   </div>
-                  <h4 className="mt-2 text-sm font-bold text-gray-900">Mở Lớp Học Phần</h4>
-                  <p className="mt-1 text-xs text-gray-500">Gán lớp hành chính hoặc tự động rải sinh viên vào lớp học phần.</p>
+                  <h4 className="mt-2 text-sm font-bold text-gray-900">Mở & Giao Lớp Học Phần</h4>
+                  <p className="mt-1 text-xs text-gray-500">Giao Bộ môn phân công giảng viên và theo dõi duyệt Khoa.</p>
                 </div>
                 <div className="mt-3 flex items-center gap-1.5 text-xs font-semibold text-blue-600">
                   <span>Xem Lớp Học Phần</span>
@@ -256,18 +229,19 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({ onNavigateTab, use
                 </div>
               </div>
 
-              {/* Step 4: Schedule */}
               <div
                 onClick={() => onNavigateTab('schedule')}
                 className="group flex flex-col justify-between rounded-xl border border-gray-100 p-4 transition hover:border-blue-200 hover:bg-blue-50/20 hover:shadow-xs cursor-pointer"
               >
                 <div>
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded">Bước 4</span>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded">
+                      Bước 4
+                    </span>
                     <ArrowUpRight className="h-4 w-4 text-gray-400 group-hover:text-blue-600 transition" />
                   </div>
                   <h4 className="mt-2 text-sm font-bold text-gray-900">Xếp Thời Khóa Biểu Hàng Loạt</h4>
-                  <p className="mt-1 text-xs text-gray-500">Tự động kiểm tra trùng phòng học và trùng giáo viên giảng dạy.</p>
+                  <p className="mt-1 text-xs text-gray-500">Tự động kiểm tra trùng phòng học và trùng giảng viên.</p>
                 </div>
                 <div className="mt-3 flex items-center gap-1.5 text-xs font-semibold text-blue-600">
                   <span>Xem Lịch Biểu</span>
@@ -277,45 +251,49 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({ onNavigateTab, use
             </div>
           </div>
 
-          {/* Attendance Stats Preview matching Figma */}
-          <div className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-4">
+          {/* Class Assignment & Attendance Real Stats */}
+          <div className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs space-y-4">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
               <div>
-                <h3 className="text-sm font-bold text-gray-900">Tình Trạng Điểm Danh Sinh Viên</h3>
-                <p className="text-xs text-gray-500">Thống kê điểm danh toàn trường hôm nay</p>
+                <h3 className="text-sm font-bold text-gray-900">Trạng Thái Phân Công Lớp Học Phần</h3>
+                <p className="text-xs text-gray-500">Tổng hợp trực tiếp theo luồng duyệt 2 tầng</p>
               </div>
               <button
-                onClick={() => onNavigateTab('attendance')}
+                onClick={() => onNavigateTab('classes')}
                 className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
               >
-                Chấm Điểm Danh &rarr;
+                Quản lý lớp &rarr;
               </button>
             </div>
 
-            <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="rounded-lg bg-emerald-50/70 p-3 text-center border border-emerald-100">
-                <span className="text-2xl font-bold text-emerald-700">92%</span>
-                <p className="mt-1 text-xs text-emerald-800 font-medium">Có mặt (Present)</p>
-              </div>
-              <div className="rounded-lg bg-rose-50/70 p-3 text-center border border-rose-100">
-                <span className="text-2xl font-bold text-rose-700">4%</span>
-                <p className="mt-1 text-xs text-rose-800 font-medium">Vắng (Absent)</p>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="rounded-lg bg-gray-50 p-3 text-center border border-gray-200">
+                <span className="text-xl font-bold text-gray-800">{statusCounts.UNASSIGNED ?? 0}</span>
+                <p className="mt-1 text-[11px] text-gray-600 font-medium">Chưa giao</p>
               </div>
               <div className="rounded-lg bg-blue-50/70 p-3 text-center border border-blue-100">
-                <span className="text-2xl font-bold text-blue-700">2.5%</span>
-                <p className="mt-1 text-xs text-blue-800 font-medium">Có phép (Excused)</p>
+                <span className="text-xl font-bold text-blue-700">{statusCounts.DRAFT ?? 0}</span>
+                <p className="mt-1 text-[11px] text-blue-800 font-medium">BM đang xếp</p>
               </div>
               <div className="rounded-lg bg-amber-50/70 p-3 text-center border border-amber-100">
-                <span className="text-2xl font-bold text-amber-700">1.5%</span>
-                <p className="mt-1 text-xs text-amber-800 font-medium">Trễ (Late)</p>
+                <span className="text-xl font-bold text-amber-700">{statusCounts.PENDING_DEAN ?? 0}</span>
+                <p className="mt-1 text-[11px] text-amber-800 font-medium">Chờ Khoa duyệt</p>
+              </div>
+              <div className="rounded-lg bg-emerald-50/70 p-3 text-center border border-emerald-100">
+                <span className="text-xl font-bold text-emerald-700">{statusCounts.APPROVED ?? 0}</span>
+                <p className="mt-1 text-[11px] text-emerald-800 font-medium">Đã duyệt</p>
+              </div>
+              <div className="rounded-lg bg-rose-50/70 p-3 text-center border border-rose-100">
+                <span className="text-xl font-bold text-rose-700">{statusCounts.REJECTED ?? 0}</span>
+                <p className="mt-1 text-[11px] text-rose-800 font-medium">Yêu cầu sửa</p>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Right Column: Quick Links & Events */}
+        {/* Right Column */}
         <div className="space-y-6">
-          {/* Quick Shortcuts matching Figma Quick Links */}
+          {/* Quick Links */}
           <div className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs">
             <h3 className="text-sm font-bold text-gray-900 mb-4">Lối Tắt Nhanh (Quick Links)</h3>
             <div className="grid grid-cols-3 gap-3">
@@ -340,48 +318,40 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({ onNavigateTab, use
               </button>
 
               <button
-                onClick={() => onNavigateTab('courses')}
+                onClick={() => onNavigateTab('finance')}
                 className="flex flex-col items-center justify-center p-3 rounded-xl border border-gray-100 hover:bg-blue-50 hover:border-blue-200 transition cursor-pointer group"
               >
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-100 text-blue-600 group-hover:scale-105 transition">
-                  <BookOpen className="h-5 w-5" />
+                  <Banknote className="h-5 w-5" />
                 </div>
-                <span className="mt-2 text-[11px] font-medium text-gray-700">Môn Học</span>
+                <span className="mt-2 text-[11px] font-medium text-gray-700">Học Phí</span>
               </button>
             </div>
           </div>
 
-          {/* To Do / System Status */}
-          <div className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3 mb-3">
-              <h3 className="text-sm font-bold text-gray-900">Công Việc Học Vụ Cần Làm</h3>
-              <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded">3 Cần xử lý</span>
+          {/* Real Operations Summary */}
+          <div className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs space-y-3">
+            <h3 className="text-sm font-bold text-gray-900 border-b border-gray-100 pb-3">
+              Chỉ Số Vận Hành Thật
+            </h3>
+
+            <div className="flex items-center justify-between rounded-lg bg-emerald-50/70 border border-emerald-100 px-3.5 py-2.5 text-xs">
+              <span className="text-emerald-900 font-medium">Tỷ lệ chuyên cần tháng này</span>
+              <strong className="text-sm font-bold text-emerald-700">
+                {stats?.attendanceRateThisMonth !== null && stats?.attendanceRateThisMonth !== undefined
+                  ? `${stats.attendanceRateThisMonth}%`
+                  : 'Chưa có dữ liệu'}
+              </strong>
             </div>
 
-            <div className="space-y-3">
-              <div className="flex items-start gap-3 p-2.5 rounded-lg bg-gray-50/60 border border-gray-100">
-                <input type="checkbox" defaultChecked className="mt-1 h-3.5 w-3.5 rounded text-blue-600" />
-                <div className="text-xs">
-                  <p className="font-semibold text-gray-900 line-through text-gray-400">Import danh sách sinh viên K26</p>
-                  <span className="text-[10px] text-gray-400">Đã hoàn thành lúc 09:30 AM</span>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-3 p-2.5 rounded-lg bg-blue-50/40 border border-blue-100">
-                <input type="checkbox" className="mt-1 h-3.5 w-3.5 rounded text-blue-600 cursor-pointer" />
-                <div className="text-xs">
-                  <p className="font-semibold text-gray-900">Tự động phân lớp hành chính K26</p>
-                  <span className="text-[10px] text-blue-600">Còn sinh viên chưa gán lớp</span>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-3 p-2.5 rounded-lg bg-amber-50/40 border border-amber-100">
-                <input type="checkbox" className="mt-1 h-3.5 w-3.5 rounded text-blue-600 cursor-pointer" />
-                <div className="text-xs">
-                  <p className="font-semibold text-gray-900">Xếp TKB học kỳ 1 cho lớp học phần CS101</p>
-                  <span className="text-[10px] text-amber-600">Hạn chót: 20/10/2026</span>
-                </div>
-              </div>
+            <div
+              onClick={() => onNavigateTab('finance')}
+              className="flex items-center justify-between rounded-lg bg-amber-50/70 border border-amber-100 px-3.5 py-2.5 text-xs cursor-pointer hover:bg-amber-50 transition"
+            >
+              <span className="text-amber-900 font-medium">Hóa đơn học phí chưa hoàn tất</span>
+              <strong className="text-sm font-bold text-amber-700">
+                {stats?.unpaidInvoicesCount ?? 0} phiếu
+              </strong>
             </div>
           </div>
         </div>

@@ -11,6 +11,10 @@ import DataTable, { type Column, type DataTableFilter } from '../../../component
 import StatusBadge from '../../../components/common/StatusBadge';
 import Button from '../../../components/common/Button';
 import { SearchableSelect } from '../../../components/common/SearchableSelect';
+import { getApiErrorMessage } from '../../../utils/apiError';
+
+const normalizeCode = (s: string) => s.trim().toUpperCase();
+const normalizeName = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
 
 export default function CoursesTab() {
   const [courses, setCourses] = useState<Course[]>([]);
@@ -29,6 +33,7 @@ export default function CoursesTab() {
     description: '',
   });
   const [submitLoading, setSubmitLoading] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -67,10 +72,27 @@ export default function CoursesTab() {
     return undefined;
   };
 
+  const duplicateCourseCode = useMemo(() => {
+    const code = normalizeCode(formData.code);
+    if (!code) return null;
+    return courses.find(
+      (c) => c.id !== editingCourse?.id && normalizeCode(c.code || '') === code
+    ) || null;
+  }, [courses, editingCourse?.id, formData.code]);
+
+  const duplicateCourseName = useMemo(() => {
+    const name = normalizeName(formData.name);
+    if (!name) return null;
+    return courses.find(
+      (c) => c.id !== editingCourse?.id && normalizeName(c.name || '') === name
+    ) || null;
+  }, [courses, editingCourse?.id, formData.name]);
+
   const openCreateModal = () => {
     setEditingCourse(null);
     setSelectedFormFacultyId('');
     setFormData({ code: '', name: '', credits: 3, departmentId: '', description: '' });
+    setModalError(null);
     setShowModal(true);
   };
 
@@ -85,21 +107,35 @@ export default function CoursesTab() {
       departmentId: course.departmentId || dept?.id || '',
       description: course.description || '',
     });
+    setModalError(null);
     setShowModal(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
+
+    if (duplicateCourseCode) {
+      setModalError(`Mã môn học "${duplicateCourseCode.code}" đã tồn tại (${duplicateCourseCode.name}).`);
+      return;
+    }
+    if (duplicateCourseName) {
+      setModalError(`Tên môn học "${duplicateCourseName.name}" đã tồn tại (mã ${duplicateCourseName.code}).`);
+      return;
+    }
+
     setSubmitLoading(true);
     setMessage(null);
     try {
       const payload = {
         ...formData,
+        code: formData.code.trim(),
+        name: formData.name.trim().replace(/\s+/g, ' '),
         departmentId: formData.departmentId || undefined,
       };
       if (editingCourse) {
         await academicService.updateCourse(editingCourse.id, payload);
-        setMessage({ type: 'success', text: `Cập nhật Môn học ${formData.code} thành công!` });
+        setMessage({ type: 'success', text: `Cập nhật Môn học ${payload.code} thành công!` });
       } else {
         await academicService.createCourse(payload);
         setMessage({ type: 'success', text: 'Tạo Môn học mới thành công!' });
@@ -107,7 +143,7 @@ export default function CoursesTab() {
       setShowModal(false);
       fetchData();
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.response?.data?.message || 'Không thể lưu Môn học' });
+      setModalError(getApiErrorMessage(err, 'Không thể lưu Môn học'));
     } finally {
       setSubmitLoading(false);
     }
@@ -287,17 +323,36 @@ export default function CoursesTab() {
             </div>
 
             <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+              {modalError && (
+                <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{modalError}</span>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-gray-700">Mã Môn Học *</label>
                   <input
                     required
                     value={formData.code}
-                    onChange={(e) => setFormData({ ...formData, code: e.target.value })}
+                    onChange={(e) => {
+                      setFormData({ ...formData, code: e.target.value });
+                      if (modalError) setModalError(null);
+                    }}
                     type="text"
                     placeholder="Ví dụ: CS101, SE202..."
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                    className={`w-full rounded-lg border px-3.5 py-2 text-xs text-gray-800 outline-none ${
+                      duplicateCourseCode
+                        ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                        : 'border-gray-200 bg-gray-50/50 focus:border-blue-500 focus:bg-white'
+                    }`}
                   />
+                  {duplicateCourseCode && (
+                    <p className="text-[11px] font-medium text-rose-600">
+                      Trùng mã với môn {duplicateCourseCode.code} ({duplicateCourseCode.name}).
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
@@ -319,37 +374,52 @@ export default function CoursesTab() {
                 <input
                   required
                   value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  onChange={(e) => {
+                    setFormData({ ...formData, name: e.target.value });
+                    if (modalError) setModalError(null);
+                  }}
                   type="text"
                   placeholder="Nhập môn Lập trình, Cấu trúc dữ liệu..."
-                  className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                  className={`w-full rounded-lg border px-3.5 py-2 text-xs text-gray-800 outline-none ${
+                    duplicateCourseName
+                      ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                      : 'border-gray-200 bg-gray-50/50 focus:border-blue-500 focus:bg-white'
+                  }`}
                 />
+                {duplicateCourseName && (
+                  <p className="text-[11px] font-medium text-rose-600">
+                    Tên môn học đã tồn tại (mã {duplicateCourseName.code}).
+                  </p>
+                )}
               </div>
 
               {/* Chọn Khoa -> Lọc Bộ Môn quản lý */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-gray-700">Lọc Theo Khoa (Tùy chọn)</label>
-                  <select
+                  <SearchableSelect
+                    minItemsForSearch={0}
                     value={selectedFormFacultyId}
-                    onChange={(e) => {
-                      setSelectedFormFacultyId(e.target.value);
+                    onChange={(val) => {
+                      setSelectedFormFacultyId(val);
                       setFormData((prev) => ({ ...prev, departmentId: '' }));
                     }}
-                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
-                  >
-                    <option value="">-- Tất cả Khoa --</option>
-                    {faculties.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.code} - {f.name}
-                      </option>
-                    ))}
-                  </select>
+                    placeholder="-- Tất cả Khoa --"
+                    searchPlaceholder="Tìm theo mã hoặc tên khoa..."
+                    options={[
+                      { value: '', label: '-- Tất cả Khoa --' },
+                      ...faculties.map((f) => ({
+                        value: f.id,
+                        label: `${f.code} - ${f.name}`,
+                      })),
+                    ]}
+                  />
                 </div>
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-gray-700">Bộ Môn Quản Lý</label>
                   <SearchableSelect
+                    minItemsForSearch={0}
                     options={[
                       { value: '', label: '-- Chưa gán Bộ môn --' },
                       ...departmentOptionsForForm,
@@ -377,7 +447,11 @@ export default function CoursesTab() {
                 <Button type="button" variant="outline" onClick={() => setShowModal(false)}>
                   Hủy
                 </Button>
-                <Button type="submit" isLoading={submitLoading}>
+                <Button
+                  type="submit"
+                  disabled={Boolean(duplicateCourseCode) || Boolean(duplicateCourseName)}
+                  isLoading={submitLoading}
+                >
                   {editingCourse ? 'Cập Nhật Môn Học' : 'Lưu Môn Học'}
                 </Button>
               </div>

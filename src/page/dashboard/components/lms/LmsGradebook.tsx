@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   lmsService,
   type GradeWeightsData,
@@ -15,17 +15,52 @@ import {
   X,
   Sparkles,
 } from 'lucide-react';
+import { LmsSubmitButton, LmsToast, useEscapeKey, useLmsToast } from './LmsFeedback';
 
 interface LmsGradebookProps {
   classId: string;
   user: any;
+  classStudents?: any[];
   isAdminAuditor?: boolean;
 }
 
-export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdminAuditor = false }) => {
+const mapClassStudentsToRoster = (students: any[]) =>
+  students.map((item: any, idx: number) => {
+    const s = item?.student || item;
+    return {
+      studentId: s?.id || item?.studentId || `st-${idx + 1}`,
+      userId: s?.user?.id || s?.userId || '',
+      studentCode: s?.studentCode || s?.code || `SV${String(idx + 1).padStart(3, '0')}`,
+      fullName: s?.user?.profile?.fullName || s?.profile?.fullName || s?.fullName || `Sinh viên ${idx + 1}`,
+      quizAvg: 0,
+      assignmentAvg: 0,
+      midterm: 0,
+      riskReason: '',
+    };
+  });
+
+const getLetterGrade = (score: number): string => {
+  if (score >= 9.0) return 'A+';
+  if (score >= 8.5) return 'A';
+  if (score >= 8.0) return 'B+';
+  if (score >= 7.0) return 'B';
+  if (score >= 6.5) return 'C+';
+  if (score >= 5.5) return 'C';
+  if (score >= 5.0) return 'D';
+  return 'F';
+};
+
+export const LmsGradebook: React.FC<LmsGradebookProps> = ({
+  classId,
+  user,
+  classStudents = [],
+  isAdminAuditor = false,
+}) => {
   const isAdmin = user?.role === 'ADMIN' || isAdminAuditor;
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
+  const { toast, showToast, clearToast } = useLmsToast();
+  const [submitting, setSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'gradebook' | 'analytics'>('gradebook');
 
@@ -40,75 +75,140 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
 
-  // Student list grades (Teacher view)
-  const [rosterGrades] = useState<any[]>([
-    {
-      studentId: 'st-01',
-      studentCode: '26107002',
-      fullName: 'Nguyễn Văn An',
-      quizAvg: 8.5,
-      assignmentAvg: 9.0,
-      midterm: 8.0,
-      processScore: 8.55,
-      letterGrade: 'A',
-      rank: 3,
-      isAtRisk: false,
-    },
-    {
-      studentId: 'st-02',
-      studentCode: '26107003',
-      fullName: 'Trần Thị Mai',
-      quizAvg: 9.5,
-      assignmentAvg: 9.2,
-      midterm: 9.0,
-      processScore: 9.23,
-      letterGrade: 'A+',
-      rank: 1,
-      isAtRisk: false,
-    },
-    {
-      studentId: 'st-03',
-      studentCode: '26107004',
-      fullName: 'Lê Hoàng Nam',
-      quizAvg: 7.0,
-      assignmentAvg: 8.0,
-      midterm: 7.5,
-      processScore: 7.55,
-      letterGrade: 'B',
-      rank: 15,
-      isAtRisk: false,
-    },
-    {
-      studentId: 'st-04',
-      studentCode: '26107005',
-      fullName: 'Phạm Minh Đức',
-      quizAvg: 4.0,
-      assignmentAvg: 4.5,
-      midterm: 5.0,
-      processScore: 4.5,
-      letterGrade: 'F',
-      rank: 42,
-      isAtRisk: true,
-      riskReason: 'Nợ 2 bài tập, điểm Quiz dưới trung bình (<5.0)',
-    },
-    {
-      studentId: 'st-05',
-      studentCode: '26107006',
-      fullName: 'Đỗ Thảo Linh',
-      quizAvg: 4.5,
-      assignmentAvg: 5.0,
-      midterm: 4.0,
-      processScore: 4.55,
-      letterGrade: 'F',
-      rank: 41,
-      isAtRisk: true,
-      riskReason: 'Chưa nộp bài tập lớn, vắng 2 buổi học',
-    },
-  ]);
+  // Raw student list grades (mapped from API or real classStudents)
+  const [rawRoster, setRawRoster] = useState<any[]>(() =>
+    classStudents.length > 0 ? mapClassStudentsToRoster(classStudents) : []
+  );
+
+  useEffect(() => {
+    let active = true;
+    const fetchGradebook = async () => {
+      try {
+        const res = await lmsService.getGradebook(classId);
+        const data = res?.data?.data || res?.data;
+        if (!active) return;
+        if (data?.weights) {
+          setWeights(data.weights);
+          setWeightForm(data.weights);
+        }
+        if (Array.isArray(data?.roster) && data.roster.length > 0) {
+          setRawRoster(data.roster);
+          return;
+        }
+      } catch {
+        // fallback to real classStudents below
+      }
+      if (!active) return;
+      setRawRoster(classStudents.length > 0 ? mapClassStudentsToRoster(classStudents) : []);
+    };
+    fetchGradebook();
+    return () => {
+      active = false;
+    };
+  }, [classId, classStudents]);
+
+  // Dynamically calculate processScore, letterGrade, isAtRisk, and rank whenever weights or rawRoster change
+  const rosterGrades = useMemo(() => {
+    const computed = rawRoster.map((st) => {
+      const score = Number(
+        (
+          st.quizAvg * weights.quizWeight +
+          st.assignmentAvg * weights.assignmentWeight +
+          st.midterm * weights.midtermWeight
+        ).toFixed(2)
+      );
+      const letterGrade = getLetterGrade(score);
+      const isAtRisk = score < 5.0 || st.quizAvg < 5.0 || st.assignmentAvg < 5.0;
+      return {
+        ...st,
+        processScore: score,
+        letterGrade,
+        isAtRisk,
+        riskReason:
+          st.riskReason ||
+          (score < 5.0 ? 'Điểm tổng kết quá trình dưới 5.0' : 'Có đầu điểm thành phần dưới 5.0'),
+      };
+    });
+
+    const sortedByScore = [...computed].sort((a, b) => b.processScore - a.processScore);
+    return computed.map((st) => ({
+      ...st,
+      rank: sortedByScore.findIndex((s) => s.studentId === st.studentId) + 1,
+    }));
+  }, [rawRoster, weights]);
+
+  // Dynamic Analytics Metrics
+  const analyticsStats = useMemo(() => {
+    if (rosterGrades.length === 0) {
+      return { max: '0.00', min: '0.00', avg: '0.00', stdDev: '0.00' };
+    }
+    const scores = rosterGrades.map((s) => s.processScore);
+    const max = Math.max(...scores);
+    const min = Math.min(...scores);
+    const avg = scores.reduce((a, b) => a + b, 0) / scores.length;
+    const variance = scores.reduce((acc, val) => acc + Math.pow(val - avg, 2), 0) / scores.length;
+    const stdDev = Math.sqrt(variance);
+    return {
+      max: max.toFixed(2),
+      min: min.toFixed(2),
+      avg: avg.toFixed(2),
+      stdDev: stdDev.toFixed(2),
+    };
+  }, [rosterGrades]);
 
   // Modals
   const [showWeightModal, setShowWeightModal] = useState(false);
+
+  useEscapeKey(showWeightModal, () => setShowWeightModal(false));
   const [weightForm, setWeightForm] = useState<GradeWeightsData>(weights);
+  const [weightError, setWeightError] = useState<string | null>(null);
+
+  const handleExportCsv = () => {
+    const qPct = Math.round(weights.quizWeight * 100);
+    const aPct = Math.round(weights.assignmentWeight * 100);
+    const mPct = Math.round(weights.midtermWeight * 100);
+    const escapeCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+
+    const headers = [
+      'Xếp Hạng',
+      'Mã SV',
+      'Họ và Tên',
+      `Quiz (${qPct}%)`,
+      `Bài Tập (${aPct}%)`,
+      `Giữa Kỳ (${mPct}%)`,
+      'Tổng Kết Quá Trình',
+      'Xếp Loại',
+      'Cảnh Báo',
+    ];
+
+    const rows = [...rosterGrades]
+      .sort((a, b) => a.rank - b.rank)
+      .map((st) => [
+        st.rank,
+        st.studentCode,
+        st.fullName,
+        st.quizAvg,
+        st.assignmentAvg,
+        st.midterm,
+        st.processScore,
+        st.letterGrade,
+        st.isAtRisk ? st.riskReason || 'Có nguy cơ' : 'Bình thường',
+      ]);
+
+    const csvContent =
+      '\uFEFF' + [headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))].join('\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `so_diem_lms_${classId || 'lop'}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    showToast('Đã xuất file CSV bảng điểm quá trình.');
+  };
 
   const handleSyncToErp = async () => {
     setSyncing(true);
@@ -116,28 +216,55 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
     try {
       await lmsService.syncToErp(classId);
       setSyncMessage('Đã đồng bộ toàn bộ điểm quá trình sang phân hệ ERP Khảo Thí thành công!');
+      setSyncing(false);
     } catch {
       // demo fallback
       setTimeout(() => {
-        setSyncMessage('Đã đồng bộ 45/45 điểm sinh viên sang hệ thống ERP Khảo Thí thành công!');
+        setSyncMessage(`Đã đồng bộ ${rosterGrades.length}/${rosterGrades.length} điểm sinh viên sang hệ thống ERP Khảo Thí thành công!`);
         setSyncing(false);
-      }, 700);
+      }, 600);
     }
   };
 
   const handleSaveWeights = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      await lmsService.updateGradeWeights(classId, weightForm);
-    } catch {
-      // fallback
+    if (submitting) return;
+    const totalPct = Math.round(
+      (weightForm.quizWeight + weightForm.assignmentWeight + weightForm.midtermWeight) * 100
+    );
+    if (totalPct !== 100) {
+      setWeightError(`Tổng trọng số phải bằng 100% (hiện tại: ${totalPct}%).`);
+      return;
     }
-    setWeights(weightForm);
-    setShowWeightModal(false);
+    setWeightError(null);
+    setSubmitting(true);
+
+    try {
+      try {
+        await lmsService.updateGradeWeights(classId, weightForm);
+      } catch {
+        // fallback
+      }
+      setWeights(weightForm);
+      setShowWeightModal(false);
+      showToast('Đã lưu cấu hình trọng số điểm quá trình.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  // Student specific record (An)
-  const myRecord = rosterGrades[0];
+  // Student specific record matching logged-in student
+  const myRecord = useMemo(() => {
+    if (!isStudent || rosterGrades.length === 0) return undefined;
+    const myCode = user?.studentCode || user?.code || user?.username;
+    return (
+      rosterGrades.find(
+        (r) =>
+          (myCode && r.studentCode === myCode) ||
+          (user?.id && (r.userId === user.id || r.studentId === user.id))
+      ) || rosterGrades[0]
+    );
+  }, [isStudent, rosterGrades, user]);
 
   return (
     <div className="space-y-6">
@@ -151,18 +278,29 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
             </h3>
             <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600">
               <span className="rounded bg-blue-50 px-2 py-0.5 font-semibold text-blue-700">
-                Quiz: {weights.quizWeight * 100}%
+                Quiz: {Math.round(weights.quizWeight * 100)}%
               </span>
               <span className="rounded bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700">
-                Bài tập / Đồ án: {weights.assignmentWeight * 100}%
+                Bài tập / Đồ án: {Math.round(weights.assignmentWeight * 100)}%
               </span>
               <span className="rounded bg-amber-50 px-2 py-0.5 font-semibold text-amber-700">
-                Giữa kỳ: {weights.midtermWeight * 100}%
+                Giữa kỳ: {Math.round(weights.midtermWeight * 100)}%
               </span>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {(isAdmin || isTeacher) && (
+              <button
+                onClick={handleExportCsv}
+                disabled={rosterGrades.length === 0}
+                className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                title="Tải bảng điểm quá trình định dạng CSV (mở được bằng Excel)"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <span>Xuất CSV Bảng Điểm</span>
+              </button>
+            )}
             {isAdminAuditor ? (
               <span className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-2xs">
                 <span>Thanh Tra Sổ Điểm Quá Trình (Auditor Mode)</span>
@@ -170,7 +308,11 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
             ) : isTeacher ? (
               <>
                 <button
-                  onClick={() => setShowWeightModal(true)}
+                  onClick={() => {
+                    setWeightForm(weights);
+                    setWeightError(null);
+                    setShowWeightModal(true);
+                  }}
                   className="flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition cursor-pointer"
                 >
                   <Edit2 className="h-3.5 w-3.5 text-gray-500" />
@@ -179,8 +321,8 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
 
                 <button
                   onClick={handleSyncToErp}
-                  disabled={syncing}
-                  className="flex items-center gap-1.5 rounded-xl bg-linear-to-r from-emerald-600 to-teal-600 px-4 py-2 text-xs font-bold text-white hover:from-emerald-700 hover:to-teal-700 transition shadow-xs cursor-pointer disabled:opacity-60"
+                  disabled={syncing || rosterGrades.length === 0}
+                  className="flex items-center gap-1.5 rounded-xl bg-linear-to-r from-emerald-600 to-teal-600 px-4 py-2 text-xs font-bold text-white hover:from-emerald-700 hover:to-teal-700 transition shadow-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
                   <span>{syncing ? 'Đang Đồng Bộ...' : 'Chốt Điểm & Đồng Bộ Sang ERP'}</span>
@@ -198,8 +340,15 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
         )}
       </div>
 
-      {/* STUDENT VIEW: Personal Grade Card with Rank */}
-      {isStudent && (
+      {/* STUDENT VIEW: Personal Grade Card or Empty State */}
+      {isStudent && !myRecord && (
+        <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-8 text-center text-xs text-gray-500">
+          <p className="font-semibold text-gray-700 mb-1">Lớp học phần này chưa có sinh viên đăng ký hoặc chưa có dữ liệu điểm.</p>
+          <p>Vui lòng kiểm tra lại sau khi giảng viên cập nhật sổ điểm.</p>
+        </div>
+      )}
+
+      {isStudent && myRecord && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="rounded-2xl border border-blue-100 bg-blue-50/50 p-6 text-center space-y-2">
             <span className="text-[11px] font-bold text-blue-600 uppercase tracking-wider">
@@ -207,7 +356,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
             </span>
             <p className="text-4xl font-extrabold text-blue-700 font-mono">#{myRecord.rank}</p>
             <span className="inline-flex items-center gap-1 text-xs text-blue-600 font-semibold">
-              <Sparkles className="h-3.5 w-3.5 text-amber-500" /> Nằm trong Top 10% của lớp
+              <Sparkles className="h-3.5 w-3.5 text-amber-500" /> Xếp hạng {myRecord.rank}/{rosterGrades.length}
             </span>
           </div>
 
@@ -226,15 +375,15 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
               Chi Tiết Từng Đầu Mục
             </span>
             <div className="flex justify-between border-b border-gray-100 pb-1.5">
-              <span className="text-gray-600">Điểm Quiz (30%):</span>
+              <span className="text-gray-600">Điểm Quiz ({Math.round(weights.quizWeight * 100)}%):</span>
               <strong className="text-gray-900">{myRecord.quizAvg} / 10</strong>
             </div>
             <div className="flex justify-between border-b border-gray-100 pb-1.5">
-              <span className="text-gray-600">Điểm Bài tập (40%):</span>
+              <span className="text-gray-600">Điểm Bài tập ({Math.round(weights.assignmentWeight * 100)}%):</span>
               <strong className="text-gray-900">{myRecord.assignmentAvg} / 10</strong>
             </div>
             <div className="flex justify-between">
-              <span className="text-gray-600">Điểm Giữa kỳ (30%):</span>
+              <span className="text-gray-600">Điểm Giữa kỳ ({Math.round(weights.midtermWeight * 100)}%):</span>
               <strong className="text-gray-900">{myRecord.midterm} / 10</strong>
             </div>
           </div>
@@ -276,16 +425,23 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
                       <th className="py-3 px-4">Thứ Hạng</th>
                       <th className="py-3 px-4">MSSV</th>
                       <th className="py-3 px-4">Họ và Tên</th>
-                      <th className="py-3 px-4 text-center">Quiz ({weights.quizWeight * 100}%)</th>
-                      <th className="py-3 px-4 text-center">Bài Tập ({weights.assignmentWeight * 100}%)</th>
-                      <th className="py-3 px-4 text-center">Giữa Kỳ ({weights.midtermWeight * 100}%)</th>
+                      <th className="py-3 px-4 text-center">Quiz ({Math.round(weights.quizWeight * 100)}%)</th>
+                      <th className="py-3 px-4 text-center">Bài Tập ({Math.round(weights.assignmentWeight * 100)}%)</th>
+                      <th className="py-3 px-4 text-center">Giữa Kỳ ({Math.round(weights.midtermWeight * 100)}%)</th>
                       <th className="py-3 px-4 text-center">Tổng Kết Quá Trình</th>
                       <th className="py-3 px-4 text-center">Điểm Chữ</th>
                       <th className="py-3 px-4">Cảnh Báo</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {rosterGrades.map((st) => (
+                    {rosterGrades.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="py-10 px-4 text-center text-xs text-gray-500">
+                          Lớp học phần này chưa có sinh viên đăng ký.
+                        </td>
+                      </tr>
+                    ) : (
+                      rosterGrades.map((st) => (
                       <tr key={st.studentId} className="hover:bg-gray-50/50">
                         <td className="py-3 px-4 font-mono font-bold text-gray-600">#{st.rank}</td>
                         <td className="py-3 px-4 font-mono font-bold text-blue-600">{st.studentCode}</td>
@@ -319,7 +475,8 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
                           )}
                         </td>
                       </tr>
-                    ))}
+                    ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -333,19 +490,19 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div className="rounded-xl border border-gray-100 bg-white p-4 shadow-xs text-center">
                   <span className="text-[10px] text-gray-400 uppercase font-semibold">Điểm Cao Nhất</span>
-                  <p className="text-2xl font-extrabold text-emerald-600 font-mono mt-1">9.23</p>
+                  <p className="text-2xl font-extrabold text-emerald-600 font-mono mt-1">{analyticsStats.max}</p>
                 </div>
                 <div className="rounded-xl border border-gray-100 bg-white p-4 shadow-xs text-center">
                   <span className="text-[10px] text-gray-400 uppercase font-semibold">Điểm Thấp Nhất</span>
-                  <p className="text-2xl font-extrabold text-rose-600 font-mono mt-1">4.50</p>
+                  <p className="text-2xl font-extrabold text-rose-600 font-mono mt-1">{analyticsStats.min}</p>
                 </div>
                 <div className="rounded-xl border border-gray-100 bg-white p-4 shadow-xs text-center">
                   <span className="text-[10px] text-gray-400 uppercase font-semibold">Điểm Trung Bình</span>
-                  <p className="text-2xl font-extrabold text-blue-600 font-mono mt-1">7.48</p>
+                  <p className="text-2xl font-extrabold text-blue-600 font-mono mt-1">{analyticsStats.avg}</p>
                 </div>
                 <div className="rounded-xl border border-gray-100 bg-white p-4 shadow-xs text-center">
                   <span className="text-[10px] text-gray-400 uppercase font-semibold">Độ Lệch Chuẩn</span>
-                  <p className="text-2xl font-extrabold text-purple-600 font-mono mt-1">1.42</p>
+                  <p className="text-2xl font-extrabold text-purple-600 font-mono mt-1">{analyticsStats.stdDev}</p>
                 </div>
               </div>
 
@@ -382,13 +539,15 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
                           <p className="text-rose-700 font-medium">Lý do: {st.riskReason}</p>
                         </div>
 
-                        <button
-                          onClick={() => alert(`Đã gửi thông báo nhắc nhở đến sinh viên ${st.fullName} qua email và App!`)}
-                          className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 transition cursor-pointer self-end sm:self-center shadow-2xs"
-                        >
-                          <Send className="h-3 w-3" />
-                          <span>Gửi Cảnh Báo Nhắc Nhở</span>
-                        </button>
+                        {!isAdminAuditor && (
+                          <button
+                            onClick={() => showToast(`Đã gửi thông báo nhắc nhở đến sinh viên ${st.fullName} qua email và App!`)}
+                            className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 transition cursor-pointer self-end sm:self-center shadow-2xs"
+                          >
+                            <Send className="h-3 w-3" />
+                            <span>Gửi Cảnh Báo Nhắc Nhở</span>
+                          </button>
+                        )}
                       </div>
                     ))}
                 </div>
@@ -462,8 +621,20 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
               </div>
 
               <div className="rounded-lg bg-gray-50 p-2 text-center text-gray-500">
-                Tổng trọng số: {(weightForm.quizWeight + weightForm.assignmentWeight + weightForm.midtermWeight) * 100}%
+                Tổng trọng số:{' '}
+                <strong className="text-gray-800">
+                  {Math.round(
+                    (weightForm.quizWeight + weightForm.assignmentWeight + weightForm.midtermWeight) * 100
+                  )}
+                  %
+                </strong>
               </div>
+
+              {weightError && (
+                <div className="rounded-lg bg-rose-50 border border-rose-200 p-2 text-rose-700 text-center font-semibold">
+                  {weightError}
+                </div>
+              )}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -473,17 +644,14 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({ classId, user, isAdm
                 >
                   Hủy
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
-                >
-                  Lưu Trọng Số
-                </button>
+                <LmsSubmitButton loading={submitting} label="Lưu Trọng Số" loadingLabel="Đang lưu..." />
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <LmsToast toast={toast} onClose={clearToast} />
     </div>
   );
 };
