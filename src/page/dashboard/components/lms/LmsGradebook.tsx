@@ -216,13 +216,13 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
     try {
       await lmsService.syncToErp(classId);
       setSyncMessage('Đã đồng bộ toàn bộ điểm quá trình sang phân hệ ERP Khảo Thí thành công!');
+    } catch (err: any) {
+      showToast(
+        err?.response?.data?.message || 'Không thể đồng bộ điểm sang ERP. Vui lòng thử lại.',
+        'error'
+      );
+    } finally {
       setSyncing(false);
-    } catch {
-      // demo fallback
-      setTimeout(() => {
-        setSyncMessage(`Đã đồng bộ ${rosterGrades.length}/${rosterGrades.length} điểm sinh viên sang hệ thống ERP Khảo Thí thành công!`);
-        setSyncing(false);
-      }, 600);
     }
   };
 

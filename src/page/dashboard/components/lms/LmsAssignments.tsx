@@ -72,11 +72,13 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   // Groups state (loaded from API or localStorage per classId, no hardcoded demo)
   const [groups, setGroups] = useState<AssignmentGroup[]>([]);
 
+  const cachePrefix = user?.id ? `${user.id}_` : '';
+
   const updateGroupsState = (updater: (prev: AssignmentGroup[]) => AssignmentGroup[]) => {
     setGroups((prev) => {
       const next = updater(prev);
       if (classId) {
-        localStorage.setItem(`lms_groups_${classId}`, JSON.stringify(next));
+        localStorage.setItem(`lms_groups_${cachePrefix}${classId}`, JSON.stringify(next));
       }
       return next;
     });
@@ -86,7 +88,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     if (!classId) return;
     let active = true;
     try {
-      const stored = localStorage.getItem(`lms_groups_${classId}`);
+      const stored = localStorage.getItem(`lms_groups_${cachePrefix}${classId}`);
       if (stored) {
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed)) setGroups(parsed);
@@ -216,7 +218,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   const getLocalSubmissions = (assignmentId?: string): any[] => {
     if (!assignmentId) return [];
     try {
-      const parsed = JSON.parse(localStorage.getItem(`lms_submissions_${assignmentId}`) || '[]');
+      const parsed = JSON.parse(localStorage.getItem(`lms_submissions_${cachePrefix}${assignmentId}`) || '[]');
       return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
@@ -281,8 +283,12 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     try {
       try {
         await lmsService.submitAssignment(selectedAssignment.id!, submitForm);
-      } catch {
-        // Demo fallback
+      } catch (err: any) {
+        showToast(
+          err?.response?.data?.message || 'Không thể nộp bài tập. Vui lòng kiểm tra thời hạn hoặc thử lại.',
+          'error'
+        );
+        return;
       }
 
       if (selectedAssignment.id) {
@@ -301,7 +307,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
           score: null,
         };
         const updatedSubs = [newSub, ...existing.filter((s) => s.id !== newSub.id)];
-        localStorage.setItem(`lms_submissions_${selectedAssignment.id}`, JSON.stringify(updatedSubs));
+        localStorage.setItem(`lms_submissions_${cachePrefix}${selectedAssignment.id}`, JSON.stringify(updatedSubs));
       }
 
       updateAssignmentsState((prev) =>
@@ -321,8 +327,9 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     try {
       try {
         await lmsService.gradeSubmission(selectedSubmissionId, gradingForm);
-      } catch {
-        // fallback
+      } catch (err: any) {
+        showToast(err?.response?.data?.message || 'Không thể lưu điểm chấm bài. Vui lòng thử lại.', 'error');
+        return;
       }
       const updatedSubs = submissionsList.map((s) =>
         s.id === selectedSubmissionId

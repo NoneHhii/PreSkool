@@ -394,8 +394,9 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         };
         try {
           await lmsService.updateMaterial(editingMaterialId, payload);
-        } catch {
-          // Demo fallback
+        } catch (err: any) {
+          showToast(err?.response?.data?.message || 'Không thể cập nhật học liệu trên máy chủ.', 'error');
+          return;
         }
         updateModulesState((prev) =>
           prev.map((m) => {
@@ -431,8 +432,9 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       try {
         const res = await lmsService.createMaterial(selectedModuleId, newMat);
         if (res?.data?.id) newMat.id = res.data.id;
-      } catch {
-        // Demo fallback
+      } catch (err: any) {
+        showToast(err?.response?.data?.message || 'Không thể lưu học liệu lên máy chủ.', 'error');
+        return;
       }
 
       updateModulesState((prev) =>
