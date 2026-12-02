@@ -511,6 +511,15 @@ export const teamsService = {
     return api.post(`/v1/teams/channels/${channelId}/files`, data);
   },
 
+  uploadFile: (file: File, scope = 'TEAMS') => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('scope', scope);
+    return api.post('/v1/files/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+
   getChannelTasks: (channelId: string) => {
     return api.get(`/v1/teams/channels/${channelId}/tasks`);
   },

@@ -1,6 +1,22 @@
 import axios, { type InternalAxiosRequestConfig } from 'axios';
 import { clearScopedAppStorage } from '../utils/authStorage';
-import { updateSocketAuthToken } from './socket';
+import { disconnectSocket, updateSocketAuthToken } from './socket';
+
+export const clearAppStorage = () => {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && (key.startsWith('preskool_') || key.startsWith('lms_'))) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // ignore storage errors
+  }
+};
 
 const getBaseURL = () => {
   if (
@@ -24,7 +40,8 @@ const api = axios.create({
   },
 });
 
-const clearAuthAndRedirect = () => {
+export const clearAuthAndRedirect = () => {
+  disconnectSocket();
   clearScopedAppStorage();
   if (typeof window !== 'undefined' && window.location.pathname !== '/') {
     window.location.assign('/');

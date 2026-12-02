@@ -4,25 +4,41 @@ let socket: Socket | null = null;
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || "https://preskool-be.onrender.com";
 
 /**
- * Khởi tạo kết nối Socket với JWT Token
+ * Đọc JWT mới nhất từ localStorage (ưu tiên accessToken -> token -> fallback)
+ */
+const getLatestAuthToken = (fallbackToken?: string): string => {
+  try {
+    return (
+      localStorage.getItem("accessToken") ||
+      localStorage.getItem("token") ||
+      fallbackToken ||
+      ""
+    );
+  } catch {
+    return fallbackToken || "";
+  }
+};
+
+/**
+ * Khởi tạo kết nối Socket với dynamic JWT auth callback
  */
 export const connectSocket = (token?: string): Socket => {
-  const authToken = token || localStorage.getItem("token") || "";
-
   if (socket?.connected) {
     return socket;
   }
 
-  // Nếu socket đã khởi tạo nhưng chưa kết nối, tái sử dụng hoặc tạo mới
+  // Nếu socket đã khởi tạo nhưng chưa kết nối, cập nhật dynamic auth callback và kết nối lại
   if (socket) {
-    socket.auth = { token: authToken };
+    socket.auth = (cb) => {
+      cb({ token: getLatestAuthToken(token) });
+    };
     socket.connect();
     return socket;
   }
 
   socket = io(SOCKET_URL, {
-    auth: {
-      token: authToken, // Truyền JWT token qua handshake auth
+    auth: (cb) => {
+      cb({ token: getLatestAuthToken(token) });
     },
     transports: ["websocket", "polling"],
     reconnection: true,
@@ -37,6 +53,12 @@ export const connectSocket = (token?: string): Socket => {
 
   socket.on("connect_error", (error) => {
     console.error("🔴 [Socket] Lỗi kết nối Socket:", error.message);
+    // Cập nhật lại dynamic auth để lần reconnect tiếp theo luôn dùng JWT mới nhất trong localStorage
+    if (socket) {
+      socket.auth = (cb) => {
+        cb({ token: getLatestAuthToken() });
+      };
+    }
   });
 
   socket.on("disconnect", (reason) => {
@@ -81,4 +103,3 @@ export default {
   updateSocketAuthToken,
   disconnectSocket,
 };
-

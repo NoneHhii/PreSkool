@@ -29,8 +29,23 @@ import {
   X,
 } from 'lucide-react';
 import { showTeamsToast } from './TeamsToast';
+import { getEndedMeetings, addEndedMeetings } from './teamsSecurity';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const getUserDisplayName = (u: any): string => {
+  const name = u?.profile?.fullName || u?.fullName || u?.name || u?.email || 'Thành viên';
+  return String(name).trim() || 'Thành viên';
+};
+
+interface WhiteboardStroke {
+  prevX: number;
+  prevY: number;
+  currX: number;
+  currY: number;
+  color: string;
+  width: number;
+}
 
 interface RemotePeer {
   userId: string;
@@ -131,6 +146,7 @@ interface RealAttendanceRecord {
 interface TeamsMeetingRoomProps {
   meeting: MeetingData;
   user: any;
+  teamOwnerId?: string;
   directoryUsers?: DirectoryUser[];
   onLeave: () => void;
 }
@@ -138,13 +154,22 @@ interface TeamsMeetingRoomProps {
 export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   meeting,
   user,
+  teamOwnerId,
   directoryUsers = [],
   onLeave,
 }) => {
-  const isHost =
-    user?.role === 'ADMIN' ||
-    (user?.role === 'TEACHER' &&
-      (!meeting.hostId || meeting.hostId === user?.id || meeting.hostId === user?.teacher?.id));
+  const currentUserId = String(user?.id || '');
+  const currentTeacherId = String(user?.teacher?.id || '');
+  const normalizedRole = String(user?.role || '').toUpperCase();
+  const [resolvedHostId, setResolvedHostId] = useState<string>(
+    String(meeting.hostId || (meeting as any).createdById || '')
+  );
+  const isHost = Boolean(
+    normalizedRole === 'ADMIN' ||
+      (currentUserId && resolvedHostId && currentUserId === resolvedHostId) ||
+      (currentTeacherId && resolvedHostId && currentTeacherId === resolvedHostId) ||
+      (currentUserId && teamOwnerId && currentUserId === String(teamOwnerId))
+  );
   const meetingKey = meeting.roomCode || meeting.id;
   const realMeetingUuid = UUID_REGEX.test(meeting.id)
     ? meeting.id
@@ -155,6 +180,13 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   // Pre-join state
   const [isJoined, setIsJoined] = useState(false);
   const [joiningMeeting, setJoiningMeeting] = useState(false);
+  const [requiredPasscode, setRequiredPasscode] = useState<string>(meeting.passcode || '');
+  const [prejoinPasscode, setPrejoinPasscode] = useState('');
+  const [prejoinPasscodeError, setPrejoinPasscodeError] = useState<string | null>(null);
+
+  // Guard chống mở trùng 2 tab cùng 1 phòng họp trên cùng 1 tài khoản (TC-RT-02)
+  const [duplicateTabWarning, setDuplicateTabWarning] = useState(false);
+  const duplicateTabRef = useRef(false);
 
   // 1. Hardware media state
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
@@ -286,6 +318,9 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   const [penColor, setPenColor] = useState('#6366f1');
   const [penWidth] = useState(3);
   const [isDrawing, setIsDrawing] = useState(false);
+  const [whiteboardStrokes, setWhiteboardStrokes] = useState<WhiteboardStroke[]>([]);
+  const whiteboardStrokesRef = useRef<WhiteboardStroke[]>([]);
+  whiteboardStrokesRef.current = whiteboardStrokes;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastDrawPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
@@ -296,7 +331,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   // End Meeting & Attendance Modal
   const [showEndMeetingModal, setShowEndMeetingModal] = useState(false);
   const [endingMeeting, setEndingMeeting] = useState(false);
-  const [recordingUrl, setRecordingUrl] = useState(`https://storage.preskool.edu.vn/recordings/${meetingKey}.mp4`);
+  const [recordingUrl, setRecordingUrl] = useState('');
   const [savingRecording, setSavingRecording] = useState(false);
   const [savedRecordingSuccess, setSavedRecordingSuccess] = useState(false);
 
@@ -344,69 +379,90 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     let isUnmounted = false;
 
     const startLocalMedia = async () => {
+      let stream: MediaStream | null = null;
+      let audioOnlyFallback = false;
+
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
+        stream = await navigator.mediaDevices.getUserMedia({
           video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
-
-        // Chống rò rỉ khi getUserMedia trả về trễ (Async Race Condition)
-        if (isUnmounted) {
-          stream.getTracks().forEach((t) => {
-            try {
-              t.stop();
-            } catch {}
+      } catch (videoErr: any) {
+        if (isUnmounted) return;
+        console.warn('Video+Audio getUserMedia failed, trying audio-only fallback:', videoErr);
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: false,
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           });
+          audioOnlyFallback = true;
+        } catch (audioErr: any) {
+          if (isUnmounted) return;
+          console.warn('Cannot open webcam/microphone:', audioErr);
+          setMediaError(
+            audioErr.name === 'NotAllowedError'
+              ? 'Trình duyệt chưa được cấp quyền Camera/Microphone.'
+              : 'Không phát hiện thiết bị Camera hoặc Microphone trên thiết bị này.'
+          );
           return;
         }
+      }
 
-        setLocalStream(stream);
-        localStreamRef.current = stream;
-        setMediaError(null);
+      if (!stream) return;
 
-        if (prejoinVideoRef.current) {
-          prejoinVideoRef.current.srcObject = stream;
+      // Chống rò rỉ khi getUserMedia trả về trễ (Async Race Condition)
+      if (isUnmounted) {
+        stream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {}
+        });
+        return;
+      }
+
+      setLocalStream(stream);
+      localStreamRef.current = stream;
+      setMediaError(null);
+
+      if (audioOnlyFallback) {
+        setIsCameraOn(false);
+        showTeamsToast('info', 'Không tìm thấy camera, đã chuyển sang chế độ chỉ âm thanh.');
+      }
+
+      if (prejoinVideoRef.current) {
+        prejoinVideoRef.current.srcObject = stream;
+      }
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = stream;
+      }
+
+      // Setup real-time voice volume detection via AudioContext
+      try {
+        const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+        if (AudioContextClass && stream.getAudioTracks().length > 0) {
+          const audioCtx = new AudioContextClass();
+          audioContextRef.current = audioCtx;
+          const source = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 256;
+          source.connect(analyser);
+
+          const dataArray = new Uint8Array(analyser.frequencyBinCount);
+          const checkVolume = () => {
+            if (isUnmounted || !analyser) return;
+            analyser.getByteFrequencyData(dataArray);
+            let sum = 0;
+            for (let i = 0; i < dataArray.length; i++) {
+              sum += dataArray[i];
+            }
+            const avg = sum / dataArray.length;
+            setAudioVolume(Math.round(avg));
+            animFrameRef.current = requestAnimationFrame(checkVolume);
+          };
+          checkVolume();
         }
-        if (localVideoRef.current) {
-          localVideoRef.current.srcObject = stream;
-        }
-
-        // Setup real-time voice volume detection via AudioContext
-        try {
-          const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-          if (AudioContextClass) {
-            const audioCtx = new AudioContextClass();
-            audioContextRef.current = audioCtx;
-            const source = audioCtx.createMediaStreamSource(stream);
-            const analyser = audioCtx.createAnalyser();
-            analyser.fftSize = 256;
-            source.connect(analyser);
-
-            const dataArray = new Uint8Array(analyser.frequencyBinCount);
-            const checkVolume = () => {
-              if (isUnmounted || !analyser) return;
-              analyser.getByteFrequencyData(dataArray);
-              let sum = 0;
-              for (let i = 0; i < dataArray.length; i++) {
-                sum += dataArray[i];
-              }
-              const avg = sum / dataArray.length;
-              setAudioVolume(Math.round(avg));
-              animFrameRef.current = requestAnimationFrame(checkVolume);
-            };
-            checkVolume();
-          }
-        } catch (e) {
-          console.warn('AudioContext volume meter warning:', e);
-        }
-      } catch (err: any) {
-        if (isUnmounted) return;
-        console.warn('Cannot open webcam/microphone:', err);
-        setMediaError(
-          err.name === 'NotAllowedError'
-            ? 'Trình duyệt chưa được cấp quyền Camera/Microphone.'
-            : 'Không phát hiện thiết bị Camera hoặc Microphone trên thiết bị này.'
-        );
+      } catch (e) {
+        console.warn('AudioContext volume meter warning:', e);
       }
     };
 
@@ -418,50 +474,75 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     };
   }, []);
 
+  // Tự động tắt micro cục bộ ngay lập tức nếu isMuteForced đang bật cho người tham gia (bao gồm người vào sau)
+  useEffect(() => {
+    if (isMuteForced && !isHost) {
+      if (localStreamRef.current) {
+        localStreamRef.current.getAudioTracks().forEach((t) => {
+          t.enabled = false;
+        });
+      }
+      setIsMicOn(false);
+    }
+  }, [isMuteForced, isHost, localStream]);
+
+  // Đồng bộ đa tab: nếu tab khác đăng xuất hoặc đổi tài khoản -> tắt ngay Camera/Mic & đóng WebRTC
+  useEffect(() => {
+    const handleStorageSessionChange = (e: StorageEvent) => {
+      if (e.key !== 'token' && e.key !== 'accessToken' && e.key !== 'user') return;
+      let shouldTerminate = e.newValue === null;
+      if (!shouldTerminate && e.newValue !== e.oldValue) {
+        if (e.key === 'user') {
+          try {
+            const oldUser = e.oldValue ? JSON.parse(e.oldValue) : null;
+            const newUser = JSON.parse(e.newValue!);
+            if (oldUser?.id && newUser?.id && oldUser.id === newUser.id && oldUser.role === newUser.role) {
+              return;
+            }
+          } catch {
+            // terminate
+          }
+        }
+        shouldTerminate = true;
+      }
+      if (shouldTerminate) {
+        cleanupMediaAndConnections();
+        socketService.disconnect();
+      }
+    };
+    window.addEventListener('storage', handleStorageSessionChange);
+    return () => window.removeEventListener('storage', handleStorageSessionChange);
+  }, []);
+
   // Kiểm tra trạng thái phòng ngay khi mở TeamsMeetingRoom (mount)
   useEffect(() => {
     let isCancelled = false;
 
     const checkEndedInitial = async () => {
-      try {
-        const endedList: string[] = JSON.parse(
-          localStorage.getItem('preskool_ended_meetings') || '[]'
-        );
-        if (
-          endedList.includes(meeting.id) ||
-          endedList.includes(meetingKey) ||
-          (realMeetingUuid && endedList.includes(realMeetingUuid))
-        ) {
-          showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
-          onLeave();
-          return;
-        }
-      } catch {}
+      const endedList: string[] = getEndedMeetings(currentUserId);
+      if (
+        endedList.includes(meeting.id) ||
+        endedList.includes(meetingKey) ||
+        (realMeetingUuid && endedList.includes(realMeetingUuid))
+      ) {
+        showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
+        onLeave();
+        return;
+      }
 
       if (realMeetingUuid) {
         try {
           const res = await teamsService.getMeetingDetail(realMeetingUuid);
           if (isCancelled) return;
           const detail = res.data?.data;
+          if (detail?.hostId) {
+            setResolvedHostId(String(detail.hostId));
+          }
+          if (detail?.passcode) {
+            setRequiredPasscode(String(detail.passcode));
+          }
           if (detail?.status === 'ENDED') {
-            try {
-              const endedList: string[] = JSON.parse(
-                localStorage.getItem('preskool_ended_meetings') || '[]'
-              );
-              localStorage.setItem(
-                'preskool_ended_meetings',
-                JSON.stringify(
-                  Array.from(
-                    new Set([
-                      ...endedList,
-                      meetingKey,
-                      meeting.id,
-                      ...(realMeetingUuid ? [realMeetingUuid] : []),
-                    ])
-                  )
-                )
-              );
-            } catch {}
+            addEndedMeetings([meetingKey, meeting.id, realMeetingUuid], currentUserId);
             showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
             onLeave();
             return;
@@ -483,7 +564,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     return () => {
       isCancelled = true;
     };
-  }, [meeting.id, meetingKey, realMeetingUuid, onLeave]);
+  }, [meeting.id, meetingKey, realMeetingUuid, currentUserId, onLeave]);
 
   // Polling DB mỗi 6 giây kiểm tra trạng thái phòng đã ENDED chưa (dự phòng an toàn)
   useEffect(() => {
@@ -492,27 +573,15 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     const interval = setInterval(async () => {
       try {
         const res = await teamsService.getMeetingDetail(realMeetingUuid);
-        if (res.data?.data?.status === 'ENDED') {
-          try {
-            const endedList: string[] = JSON.parse(
-              localStorage.getItem('preskool_ended_meetings') || '[]'
-            );
-            localStorage.setItem(
-              'preskool_ended_meetings',
-              JSON.stringify(
-                Array.from(
-                  new Set([
-                    ...endedList,
-                    meetingKey,
-                    meeting.id,
-                    ...(realMeetingUuid ? [realMeetingUuid] : []),
-                  ])
-                )
-              )
-            );
-          } catch {}
+        const detail = res.data?.data;
+        if (detail?.status === 'ENDED') {
+          addEndedMeetings([meetingKey, meeting.id, realMeetingUuid], currentUserId);
           showTeamsToast('warning', 'Chủ phòng đã kết thúc buổi họp.');
           handleLeaveRoom();
+          return;
+        }
+        if (detail && detail.isMuteForced !== undefined) {
+          setIsMuteForced(Boolean(detail.isMuteForced));
         }
       } catch {
         // ignore polling error
@@ -520,7 +589,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     }, 6000);
 
     return () => clearInterval(interval);
-  }, [isJoined, realMeetingUuid, meetingKey, meeting.id]);
+  }, [isJoined, realMeetingUuid, meetingKey, meeting.id, currentUserId]);
 
   // Tự cuộn xuống đáy khi có tin nhắn chat mới
   useEffect(() => {
@@ -538,6 +607,25 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       localVideoRef.current.srcObject = localStream;
     }
   }, [localStream, isJoined, isCameraOn]);
+
+  // Vẽ lại toàn bộ nét vẽ đã lưu mỗi khi mở lại bảng trắng (không bị trắng tinh)
+  useEffect(() => {
+    if (!showWhiteboard || !canvasRef.current) return;
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (const s of whiteboardStrokes) {
+      ctx.beginPath();
+      ctx.moveTo(s.prevX, s.prevY);
+      ctx.lineTo(s.currX, s.currY);
+      ctx.strokeStyle = s.color || '#6366f1';
+      ctx.lineWidth = s.width || 3;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+  }, [showWhiteboard, whiteboardStrokes]);
 
   // Sync screen share stream to screenVideoRef
   useEffect(() => {
@@ -563,7 +651,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         const copy = new Map(prev);
         copy.set(user.id, {
           userId: user.id,
-          fullName: user.fullName || user.username || 'Bạn',
+          fullName: getUserDisplayName(user),
           studentCode: selfUser?.studentCode,
           studentProfileId: selfUser?.studentProfileId || user?.student?.id,
           role: user.role || 'STUDENT',
@@ -576,11 +664,108 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     }
   }, [isJoined, user?.id]);
 
+  // Tải báo cáo điểm danh thực tế từ Backend (getAttendanceReport) khi mở modal kết thúc buổi họp
+  useEffect(() => {
+    if (!showEndMeetingModal || !realMeetingUuid || !isHost) return;
+    let cancelled = false;
+    teamsService
+      .getAttendanceReport(realMeetingUuid)
+      .then((res: any) => {
+        if (cancelled) return;
+        const report = res.data?.data;
+        const list = Array.isArray(report?.attendances) ? report.attendances : [];
+        if (list.length === 0) return;
+
+        setRealAttendance((prev) => {
+          const merged = new Map(prev);
+          list.forEach((a: any) => {
+            if (!a?.userId) return;
+            const dirUser = findUser(a.userId);
+            const existing = merged.get(a.userId);
+            merged.set(a.userId, {
+              userId: a.userId,
+              fullName:
+                a.fullName ||
+                existing?.fullName ||
+                dirUser?.fullName ||
+                'Thành viên',
+              studentCode:
+                (a.studentCode && a.studentCode !== 'N/A' ? a.studentCode : undefined) ||
+                existing?.studentCode ||
+                dirUser?.studentCode,
+              studentProfileId: existing?.studentProfileId || dirUser?.studentProfileId,
+              role: existing?.role || dirUser?.role || 'STUDENT',
+              joinedAt: a.joinedAt
+                ? new Date(a.joinedAt).toLocaleTimeString('vi-VN')
+                : existing?.joinedAt || new Date().toLocaleTimeString('vi-VN'),
+              leftAt: a.leftAt
+                ? new Date(a.leftAt).toLocaleTimeString('vi-VN')
+                : existing?.leftAt,
+              totalDurationMinutes:
+                typeof a.totalDurationMinutes === 'number'
+                  ? a.totalDurationMinutes
+                  : existing?.totalDurationMinutes || 1,
+              status: a.status || existing?.status || 'PRESENT',
+            });
+          });
+          return merged;
+        });
+      })
+      .catch((err) => {
+        console.warn('Could not load backend attendance report:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showEndMeetingModal, realMeetingUuid, isHost]);
+
+  // Bảo vệ khi mở 2 tab cùng 1 phòng họp bởi cùng 1 tài khoản (TC-RT-02)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('BroadcastChannel' in window)) return;
+    const channelName = `preskool_meeting_lock_${meetingKey}_${currentUserId || 'guest'}`;
+    const tabId = socketService.clientId;
+    let lockChannel: BroadcastChannel | null = null;
+
+    try {
+      lockChannel = new BroadcastChannel(channelName);
+      lockChannel.onmessage = (event) => {
+        const msg = event.data || {};
+        if (!msg.tabId || msg.tabId === tabId) return;
+
+        if (msg.type === 'PING_MEETING_TAB') {
+          if (!duplicateTabRef.current) {
+            lockChannel?.postMessage({ type: 'PONG_MEETING_TAB', tabId });
+          }
+        } else if (msg.type === 'PONG_MEETING_TAB') {
+          duplicateTabRef.current = true;
+          setDuplicateTabWarning(true);
+          setIsJoined(false);
+          cleanupMediaAndConnections();
+          showTeamsToast(
+            'warning',
+            'Bạn đang mở phòng họp này ở một tab khác. Đã chặn khởi tạo WebRTC trùng lặp để không làm gián đoạn cuộc gọi.'
+          );
+        }
+      };
+
+      lockChannel.postMessage({ type: 'PING_MEETING_TAB', tabId });
+    } catch {
+      // ignore BroadcastChannel errors
+    }
+
+    return () => {
+      try {
+        lockChannel?.close();
+      } catch {}
+    };
+  }, [meetingKey, currentUserId]);
+
   // ============================================================
   // 2. WEBRTC P2P SIGNALING MATCHING teams.socket.ts
   // ============================================================
   useEffect(() => {
-    if (!isJoined) return;
+    if (!isJoined || duplicateTabWarning) return;
 
     const rtcConfig: RTCConfiguration = {
       iceServers: [
@@ -645,7 +830,8 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     socketService.emit('join_meeting', meetingKey);
 
     // 2. When another user joins: initiate WebRTC Offer
-    const handleUserJoined = async (data: { userId: string }) => {
+    const handleUserJoined = async (data: { userId: string; meetingId?: string }) => {
+      if (data?.meetingId && data.meetingId !== meetingKey) return;
       const remoteUserId = data?.userId;
       if (!remoteUserId || remoteUserId === user?.id) return;
 
@@ -776,7 +962,8 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     };
 
     // 6. When a user leaves
-    const handleUserLeft = (data: { userId: string }) => {
+    const handleUserLeft = (data: { userId: string; meetingId?: string }) => {
+      if (data?.meetingId && data.meetingId !== meetingKey) return;
       const leftUserId = data?.userId;
       if (!leftUserId) return;
 
@@ -810,7 +997,8 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     };
 
     // 7. Interactive Hand Raising
-    const handleHandRaised = (data: { userId: string; userName: string }) => {
+    const handleHandRaised = (data: { userId: string; userName: string; meetingId?: string }) => {
+      if (data?.meetingId && data.meetingId !== meetingKey) return;
       setHandsQueue((prev) => {
         if (prev.some((h) => h.userId === data.userId)) return prev;
         return [
@@ -824,15 +1012,36 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       });
     };
 
-    const handleHandLowered = (data: { userId: string }) => {
+    const handleHandLowered = (data: { userId: string; meetingId?: string }) => {
+      if (data?.meetingId && data.meetingId !== meetingKey) return;
       setHandsQueue((prev) => prev.filter((h) => h.userId !== data.userId));
       if (data.userId === user?.id) {
         setHasRaisedHand(false);
       }
     };
 
+    // Helper xác thực người gửi lệnh điều hành (chặn spoof từ STUDENT)
+    const isAuthorizedControlSender = (senderId?: string): boolean => {
+      if (!senderId) return false;
+      const sid = String(senderId);
+      const senderUser = directoryUsers.find((u) => u.id === sid);
+      if (senderUser && String(senderUser.role || '').toUpperCase() === 'STUDENT') {
+        return false;
+      }
+      if (resolvedHostId && sid === String(resolvedHostId)) return true;
+      if (teamOwnerId && sid === String(teamOwnerId)) return true;
+      if (senderUser && String(senderUser.role || '').toUpperCase() === 'ADMIN') return true;
+      return false;
+    };
+
     // 8. Forced Mute
-    const handleForceMuted = () => {
+    const handleForceMuted = (payload?: any) => {
+      if (payload?.meetingId && payload.meetingId !== meetingKey) return;
+      const senderId = payload?.byHostId || payload?.senderId;
+      if (senderId && !isAuthorizedControlSender(senderId)) {
+        return;
+      }
+      setIsMuteForced(true);
       if (!isHost) {
         if (localStreamRef.current) {
           localStreamRef.current.getAudioTracks().forEach((t) => (t.enabled = false));
@@ -842,34 +1051,35 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       }
     };
 
-    // 9. Live Poll
-    const handleNewPoll = (poll: LivePoll) => {
-      setActivePoll(poll);
+    // 9. Live Poll (chuẩn hóa payload & chống crash options.map)
+    const handleNewPoll = (rawPoll: any) => {
+      const poll = rawPoll?.poll ?? rawPoll?.pollData ?? rawPoll;
+      const incomingMeetingId = rawPoll?.meetingId || poll?.meetingId;
+      if (incomingMeetingId && incomingMeetingId !== meetingKey) return;
+      if (!poll || !Array.isArray(poll.options) || poll.options.length === 0) return;
+
+      setActivePoll(poll as LivePoll);
       setShowPollModal(true);
     };
 
-    // 10. Whiteboard & Real-time Control Packets
+    // 10. Whiteboard & Real-time Control Packets (cách ly tuyệt đối theo meetingKey)
     const handleWhiteboardStroke = (rawStroke: any) => {
       const packet = rawStroke?.strokeData?.stroke || rawStroke?.stroke || rawStroke;
       if (!packet) return;
 
+      const incomingMeetingId =
+        rawStroke?.meetingId ||
+        packet?.meetingId ||
+        rawStroke?.strokeData?.meetingId;
+      if (incomingMeetingId && incomingMeetingId !== meetingKey) return;
+
+      const controlSenderId = packet.senderId || rawStroke?.userId;
+
       if (packet.__controlType === 'MEETING_ENDED') {
-        const endedList: string[] = JSON.parse(
-          localStorage.getItem('preskool_ended_meetings') || '[]'
-        );
-        localStorage.setItem(
-          'preskool_ended_meetings',
-          JSON.stringify(
-            Array.from(
-              new Set([
-                ...endedList,
-                meetingKey,
-                meeting.id,
-                ...(realMeetingUuid ? [realMeetingUuid] : []),
-              ])
-            )
-          )
-        );
+        if (!isAuthorizedControlSender(controlSenderId)) {
+          return;
+        }
+        addEndedMeetings([meetingKey, meeting.id, realMeetingUuid], currentUserId);
         showTeamsToast('warning', 'Chủ phòng đã kết thúc buổi họp.');
         handleLeaveRoom();
         return;
@@ -881,11 +1091,17 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       }
 
       if (packet.__controlType === 'CHAT_LOCK_TOGGLE') {
+        if (!isAuthorizedControlSender(controlSenderId)) {
+          return;
+        }
         setIsMeetingChatLocked(Boolean(packet.isChatLocked));
         return;
       }
 
       if (packet.__controlType === 'MUTE_FORCED_TOGGLE') {
+        if (!isAuthorizedControlSender(controlSenderId)) {
+          return;
+        }
         const isForced = Boolean(packet.isMuteForced);
         setIsMuteForced(isForced);
         if (isForced && !isHost) {
@@ -907,23 +1123,131 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         return;
       }
 
-      // Drawing strokes on Whiteboard canvas
+      if (packet.__controlType === 'POLL_VOTE_UPDATE' && packet.pollId) {
+        if (packet.results && typeof packet.results === 'object') {
+          setActivePoll((prev) => {
+            if (!prev || prev.id !== packet.pollId) return prev;
+            return {
+              ...prev,
+              results: packet.results,
+              totalVotes:
+                typeof packet.totalVotes === 'number'
+                  ? packet.totalVotes
+                  : Object.values(packet.results as Record<string, number>).reduce(
+                      (acc, n) => acc + Number(n || 0),
+                      0
+                    ),
+            };
+          });
+        } else if (packet.option) {
+          setActivePoll((prev) => {
+            if (!prev || prev.id !== packet.pollId) return prev;
+            const currentVotes = prev.results?.[packet.option] || 0;
+            return {
+              ...prev,
+              results: {
+                ...(prev.results || {}),
+                [packet.option]: currentVotes + 1,
+              },
+              totalVotes: (prev.totalVotes || 0) + 1,
+            };
+          });
+        }
+        return;
+      }
+
+      // Drawing strokes on Whiteboard canvas (lưu lại vào whiteboardStrokes để không mất khi đóng/mở bảng)
       if (typeof packet.prevX === 'number' && typeof packet.currX === 'number') {
+        const strokeItem: WhiteboardStroke = {
+          prevX: packet.prevX,
+          prevY: packet.prevY,
+          currX: packet.currX,
+          currY: packet.currY,
+          color: packet.color || '#6366f1',
+          width: packet.width || 3,
+        };
+        setWhiteboardStrokes((prev) => [...prev, strokeItem]);
+
         if (!canvasRef.current) return;
         const ctx = canvasRef.current.getContext('2d');
         if (!ctx) return;
 
         ctx.beginPath();
-        ctx.moveTo(packet.prevX, packet.prevY);
-        ctx.lineTo(packet.currX, packet.currY);
-        ctx.strokeStyle = packet.color || '#6366f1';
-        ctx.lineWidth = packet.width || 3;
+        ctx.moveTo(strokeItem.prevX, strokeItem.prevY);
+        ctx.lineTo(strokeItem.currX, strokeItem.currY);
+        ctx.strokeStyle = strokeItem.color;
+        ctx.lineWidth = strokeItem.width;
         ctx.lineCap = 'round';
         ctx.stroke();
       }
     };
 
+    // Đồng bộ cập nhật phiếu bầu qua sự kiện live_poll_vote (BroadcastChannel / Socket)
+    const handlePollVoteEvent = (data: {
+      meetingId?: string;
+      pollId?: string;
+      option?: string;
+      results?: Record<string, number>;
+      totalVotes?: number;
+    }) => {
+      if (data?.meetingId && data.meetingId !== meetingKey) return;
+      if (!data?.pollId) return;
+      setActivePoll((prev) => {
+        if (!prev || prev.id !== data.pollId) return prev;
+        if (data.results && typeof data.results === 'object') {
+          return {
+            ...prev,
+            results: data.results,
+            totalVotes:
+              typeof data.totalVotes === 'number'
+                ? data.totalVotes
+                : Object.values(data.results).reduce((acc, n) => acc + Number(n || 0), 0),
+          };
+        }
+        if (data.option) {
+          const currentVotes = prev.results?.[data.option] || 0;
+          return {
+            ...prev,
+            results: {
+              ...(prev.results || {}),
+              [data.option]: currentVotes + 1,
+            },
+            totalVotes: (prev.totalVotes || 0) + 1,
+          };
+        }
+        return prev;
+      });
+    };
+
+    // 11. Tự đồng bộ lại phòng họp khi Socket.IO kết nối lại sau rớt mạng
+    const handleSocketReconnect = async () => {
+      if (duplicateTabRef.current) return;
+      socketService.emit('join_meeting', meetingKey);
+      if (realMeetingUuid) {
+        try {
+          const res = await teamsService.getMeetingDetail(realMeetingUuid);
+          const detail = res.data?.data;
+          if (detail?.status === 'ENDED') {
+            addEndedMeetings([meetingKey, meeting.id, realMeetingUuid], currentUserId);
+            showTeamsToast('warning', 'Chủ phòng đã kết thúc buổi họp.');
+            handleLeaveRoom();
+            return;
+          }
+          if (detail) {
+            if (detail.hostId) setResolvedHostId(String(detail.hostId));
+            setIsMuteForced(Boolean(detail.isMuteForced));
+            if (detail.whiteboardData?.isChatLocked !== undefined) {
+              setIsMeetingChatLocked(Boolean(detail.whiteboardData.isChatLocked));
+            }
+          }
+        } catch {
+          // ignore reconnect sync errors
+        }
+      }
+    };
+
     // Register all socket listeners
+    socketService.on('connect', handleSocketReconnect);
     socketService.on('user_joined_meeting', handleUserJoined);
     socketService.on('webrtc_offer', handleWebRTCOffer);
     socketService.on('webrtc_answer', handleWebRTCAnswer);
@@ -933,11 +1257,15 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     socketService.on('hand_lowered', handleHandLowered);
     socketService.on('force_muted_by_host', handleForceMuted);
     socketService.on('new_live_poll', handleNewPoll);
+    socketService.on('live_poll_vote', handlePollVoteEvent);
     socketService.on('whiteboard_stroke', handleWhiteboardStroke);
 
     return () => {
-      socketService.emit('leave_meeting', meetingKey);
+      if (!duplicateTabRef.current) {
+        socketService.emit('leave_meeting', meetingKey);
+      }
 
+      socketService.off('connect', handleSocketReconnect);
       socketService.off('user_joined_meeting', handleUserJoined);
       socketService.off('webrtc_offer', handleWebRTCOffer);
       socketService.off('webrtc_answer', handleWebRTCAnswer);
@@ -947,13 +1275,14 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       socketService.off('hand_lowered', handleHandLowered);
       socketService.off('force_muted_by_host', handleForceMuted);
       socketService.off('new_live_poll', handleNewPoll);
+      socketService.off('live_poll_vote', handlePollVoteEvent);
       socketService.off('whiteboard_stroke', handleWhiteboardStroke);
 
       peerConnectionsRef.current.forEach((pc) => pc.close());
       peerConnectionsRef.current.clear();
       pendingCandidatesRef.current.clear();
     };
-  }, [isJoined, meetingKey, user?.id, isHost]);
+  }, [isJoined, duplicateTabWarning, meetingKey, user?.id, isHost]);
 
   // Load ERP Schedules for Teacher Roll Call
   useEffect(() => {
@@ -973,6 +1302,10 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
 
   // Hardware toggles
   const handleToggleMic = () => {
+    if (isMuteForced && !isHost) {
+      showTeamsToast('warning', 'Micro đang bị khóa bởi chủ tọa.');
+      return;
+    }
     const next = !isMicOn;
     setIsMicOn(next);
     if (localStreamRef.current) {
@@ -1036,16 +1369,44 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         setIsScreenSharing(true);
 
         const screenTrack = displayStream.getVideoTracks()[0];
+        const screenAudioTrack = displayStream.getAudioTracks()[0];
 
-        // Replace track on all existing peer connections
-        peerConnectionsRef.current.forEach((pc) => {
+        // Replace track hoặc addTrack + chủ động Renegotiation cho các peer (kể cả khi máy không có webcam trước đó)
+        const renegotiationTasks: Promise<void>[] = [];
+        peerConnectionsRef.current.forEach((pc, targetUserId) => {
+          let needsRenegotiation = false;
           const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video');
           if (videoSender) {
             videoSender.replaceTrack(screenTrack).catch(() => {});
           } else {
             pc.addTrack(screenTrack, displayStream);
+            needsRenegotiation = true;
+          }
+
+          if (screenAudioTrack) {
+            pc.addTrack(screenAudioTrack, displayStream);
+            needsRenegotiation = true;
+          }
+
+          if (needsRenegotiation) {
+            renegotiationTasks.push(
+              (async () => {
+                try {
+                  const offer = await pc.createOffer();
+                  await pc.setLocalDescription(offer);
+                  socketService.emit('webrtc_offer', {
+                    meetingId: meetingKey,
+                    targetUserId,
+                    sdp: offer,
+                  });
+                } catch (err) {
+                  console.warn('Screen share renegotiation error:', err);
+                }
+              })()
+            );
           }
         });
+        await Promise.allSettled(renegotiationTasks);
 
         screenTrack.onended = () => {
           stopScreenShareAndRestoreCamera();
@@ -1053,7 +1414,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
 
         socketService.emit('whiteboard_draw', {
           meetingId: meetingKey,
-          stroke: { __controlType: 'SCREEN_SHARE_TOGGLE', presenterId: user?.id },
+          stroke: { __controlType: 'SCREEN_SHARE_TOGGLE', presenterId: user?.id, meetingId: meetingKey },
         });
       } catch (err) {
         console.warn('Screen share cancelled:', err);
@@ -1062,8 +1423,9 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     }
   };
 
-  // Toggle 2 chiều: Cấm chat / Mở lại chat (Host)
+  // Toggle 2 chiều: Cấm chat / Mở lại chat (Host) — KHÔNG xóa strokes của Whiteboard
   const handleToggleMeetingChatLock = async () => {
+    if (!isHost) return;
     const nextLocked = !isMeetingChatLocked;
     setIsMeetingChatLocked(nextLocked);
 
@@ -1072,28 +1434,35 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       stroke: {
         __controlType: 'CHAT_LOCK_TOGGLE',
         isChatLocked: nextLocked,
+        senderId: currentUserId,
+        meetingId: meetingKey,
       },
     });
 
     if (realMeetingUuid) {
       teamsService
-        .updateWhiteboard(realMeetingUuid, { isChatLocked: nextLocked, strokes: [] } as any)
+        .updateWhiteboard(realMeetingUuid, {
+          isChatLocked: nextLocked,
+          strokes: whiteboardStrokesRef.current,
+        } as any)
         .catch(() => {});
     }
   };
 
   // Toggle 2 chiều: Tắt mic toàn phòng / Mở lại mic (Host)
   const handleToggleMuteAll = async () => {
+    if (!isHost) return;
     const nextMuted = !isMuteForced;
     setIsMuteForced(nextMuted);
     if (nextMuted) {
-      socketService.emit('mute_all_forced', { meetingId: meetingKey });
+      socketService.emit('mute_all_forced', { meetingId: meetingKey, byHostId: currentUserId });
     }
     socketService.emit('whiteboard_draw', {
       meetingId: meetingKey,
       stroke: {
         __controlType: 'MUTE_FORCED_TOGGLE',
         isMuteForced: nextMuted,
+        senderId: currentUserId,
       },
     });
     if (realMeetingUuid) {
@@ -1113,7 +1482,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     const msgItem = {
       id: `m-chat-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       senderId: user?.id || 'guest',
-      senderName: user?.fullName || user?.username || 'Bạn',
+      senderName: getUserDisplayName(user),
       senderRole: user?.role || 'MEMBER',
       content: meetingChatInput.trim(),
       createdAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
@@ -1126,6 +1495,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       meetingId: meetingKey,
       stroke: {
         __controlType: 'MEETING_CHAT_MSG',
+        meetingId: meetingKey,
         message: msgItem,
       },
     });
@@ -1133,11 +1503,12 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
 
   // Raise / Lower hand
   const handleToggleRaiseHand = async () => {
+    const displayName = getUserDisplayName(user);
     if (!hasRaisedHand) {
       setHasRaisedHand(true);
       socketService.emit('raise_hand', {
         meetingId: meetingKey,
-        userName: user?.fullName || 'Bạn',
+        userName: displayName,
       });
     } else {
       setHasRaisedHand(false);
@@ -1149,56 +1520,72 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       socketService.emit('lower_hand', {
         meetingId: meetingKey,
         userId: user?.id,
-        userName: user?.fullName || 'Bạn',
+        userName: displayName,
       });
       setHandsQueue((prev) =>
-        prev.filter((h) => h.userId !== user?.id && h.userName !== (user?.fullName || 'Bạn'))
+        prev.filter((h) => h.userId !== user?.id && h.userName !== displayName)
       );
     }
   };
 
-  // Whiteboard drawing
+  // Whiteboard drawing (Chỉ Host mới được phép vẽ; scale tọa độ chuẩn theo kích thước Canvas)
+  const getScaledCanvasCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current!;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
+    const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    };
+  };
+
   const handleStartDraw = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!isHost) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     setIsDrawing(true);
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+    const { x, y } = getScaledCanvasCoords(e);
     lastDrawPos.current = { x, y };
     ctx.beginPath();
     ctx.moveTo(x, y);
   };
 
   const handleDraw = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDrawing) return;
+    if (!isHost || !isDrawing) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const rect = canvas.getBoundingClientRect();
-    const currX = e.clientX - rect.left;
-    const currY = e.clientY - rect.top;
+    const { x: currX, y: currY } = getScaledCanvasCoords(e);
+    const strokeItem: WhiteboardStroke = {
+      prevX: lastDrawPos.current.x,
+      prevY: lastDrawPos.current.y,
+      currX,
+      currY,
+      color: penColor,
+      width: penWidth,
+    };
 
-    ctx.lineTo(currX, currY);
-    ctx.strokeStyle = penColor;
-    ctx.lineWidth = penWidth;
+    ctx.beginPath();
+    ctx.moveTo(strokeItem.prevX, strokeItem.prevY);
+    ctx.lineTo(strokeItem.currX, strokeItem.currY);
+    ctx.strokeStyle = strokeItem.color;
+    ctx.lineWidth = strokeItem.width;
     ctx.lineCap = 'round';
     ctx.stroke();
+
+    setWhiteboardStrokes((prev) => [...prev, strokeItem]);
 
     socketService.emit('whiteboard_draw', {
       meetingId: meetingKey,
       stroke: {
-        prevX: lastDrawPos.current.x,
-        prevY: lastDrawPos.current.y,
-        currX,
-        currY,
-        color: penColor,
-        width: penWidth,
+        ...strokeItem,
+        meetingId: meetingKey,
       },
     });
 
@@ -1211,53 +1598,43 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
 
   // Leave Room
   const handleLeaveRoom = () => {
-    socketService.emit('leave_meeting', meetingKey);
+    if (!duplicateTabRef.current) {
+      socketService.emit('leave_meeting', meetingKey);
+    }
     cleanupMediaAndConnections();
     onLeave();
   };
 
   // Confirm End Meeting by Host
   const handleConfirmEndMeeting = async () => {
+    if (!isHost) {
+      showTeamsToast('warning', 'Chỉ chủ tọa mới có quyền kết thúc buổi họp.');
+      return;
+    }
     setEndingMeeting(true);
     try {
       if (realMeetingUuid) {
+        const trimmedUrl = recordingUrl.trim();
         const validUrl =
-          recordingUrl.trim().startsWith('http://') || recordingUrl.trim().startsWith('https://')
-            ? recordingUrl.trim()
+          trimmedUrl.startsWith('http://') || trimmedUrl.startsWith('https://')
+            ? trimmedUrl
             : undefined;
-        await teamsService.endMeeting(realMeetingUuid, {
-          recordingUrl: validUrl,
-          targetLmsWeek: 1,
-        });
+        await teamsService.endMeeting(
+          realMeetingUuid,
+          validUrl ? { recordingUrl: validUrl } : {}
+        );
       }
     } catch (err) {
       console.warn('End meeting API warning:', err);
     }
 
-    // Lưu vào danh sách phòng đã kết thúc
-    try {
-      const endedList: string[] = JSON.parse(
-        localStorage.getItem('preskool_ended_meetings') || '[]'
-      );
-      localStorage.setItem(
-        'preskool_ended_meetings',
-        JSON.stringify(
-          Array.from(
-            new Set([
-              ...endedList,
-              meetingKey,
-              meeting.id,
-              ...(realMeetingUuid ? [realMeetingUuid] : []),
-            ])
-          )
-        )
-      );
-    } catch {}
+    // Lưu vào danh sách phòng đã kết thúc theo userId
+    addEndedMeetings([meetingKey, meeting.id, realMeetingUuid], currentUserId);
 
     // Phát tín hiệu Socket đóng phòng tức thì cho toàn bộ người tham gia
     socketService.emit('whiteboard_draw', {
       meetingId: meetingKey,
-      stroke: { __controlType: 'MEETING_ENDED' },
+      stroke: { __controlType: 'MEETING_ENDED', senderId: currentUserId },
     });
 
     setEndingMeeting(false);
@@ -1356,38 +1733,92 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     setUserVotedOption(option);
     if (!activePoll) return;
 
-    try {
-      await teamsService.votePoll(activePoll.id, option);
-    } catch {
-      // fallback
+    let syncedResults: Record<string, number> | null = null;
+    let syncedTotalVotes: number | null = null;
+
+    if (UUID_REGEX.test(activePoll.id)) {
+      try {
+        await teamsService.votePoll(activePoll.id, option);
+        const res = await teamsService.getPollResults(activePoll.id);
+        const resultData = res.data?.data;
+        if (resultData?.distribution && typeof resultData.distribution === 'object') {
+          syncedResults = resultData.distribution;
+          syncedTotalVotes =
+            typeof resultData.totalVotes === 'number'
+              ? resultData.totalVotes
+              : Object.values(resultData.distribution as Record<string, number>).reduce(
+                  (acc, n) => acc + Number(n || 0),
+                  0
+                );
+        }
+      } catch (err) {
+        console.warn('Vote poll API warning:', err);
+      }
     }
 
+    const currentVotes = activePoll.results?.[option] || 0;
+    const nextResults = syncedResults || {
+      ...(activePoll.results || {}),
+      [option]: currentVotes + 1,
+    };
+    const nextTotalVotes =
+      syncedTotalVotes !== null ? syncedTotalVotes : (activePoll.totalVotes || 0) + 1;
+
+    setActivePoll({
+      ...activePoll,
+      results: nextResults,
+      totalVotes: nextTotalVotes,
+    });
+
+    // Đồng bộ kết quả phiếu bầu realtime cho tất cả người tham gia trong phòng
     socketService.emit('live_poll_vote', {
       meetingId: meetingKey,
       pollId: activePoll.id,
       option,
+      results: nextResults,
+      totalVotes: nextTotalVotes,
     });
-
-    const currentVotes = activePoll.results?.[option] || 0;
-    const updatedPoll = {
-      ...activePoll,
-      results: {
-        ...(activePoll.results || {}),
-        [option]: currentVotes + 1,
+    socketService.emit('whiteboard_draw', {
+      meetingId: meetingKey,
+      stroke: {
+        __controlType: 'POLL_VOTE_UPDATE',
+        meetingId: meetingKey,
+        pollId: activePoll.id,
+        option,
+        results: nextResults,
+        totalVotes: nextTotalVotes,
       },
-      totalVotes: (activePoll.totalVotes || 0) + 1,
-    };
-    setActivePoll(updatedPoll);
+    });
   };
 
-  const handleCreatePollSubmit = (e: React.FormEvent) => {
+  const handleCreatePollSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isHost) return;
     if (!newPollQuestion.trim()) return;
-    const opts = newPollOptions.filter((o) => o.trim());
+    const opts = newPollOptions.map((o) => o.trim()).filter(Boolean);
     if (opts.length < 2) return;
 
+    let realPollId = `poll-${Date.now()}`;
+    if (realMeetingUuid) {
+      try {
+        const res = await teamsService.createPoll(realMeetingUuid, {
+          question: newPollQuestion.trim(),
+          options: opts,
+        });
+        if (res.data?.data?.id) {
+          realPollId = String(res.data.data.id);
+        }
+      } catch (err: any) {
+        showTeamsToast(
+          'error',
+          err.response?.data?.message || err.message || 'Không thể lưu bình chọn vào cơ sở dữ liệu.'
+        );
+        return;
+      }
+    }
+
     const pollData: LivePoll = {
-      id: `poll-${Date.now()}`,
+      id: realPollId,
       meetingId: meetingKey,
       question: newPollQuestion.trim(),
       options: opts,
@@ -1415,36 +1846,38 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     return `${m < 10 ? '0' : ''}${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
-  // Join meeting from Pre-join screen with ended status check
+  // Join meeting from Pre-join screen with ended status & passcode check
   const handleJoinMeetingPrejoin = async () => {
-    if (joiningMeeting) return;
+    if (joiningMeeting || duplicateTabWarning) return;
+
+    const expectedPass = requiredPasscode.trim();
+    if (expectedPass && !isHost && prejoinPasscode.trim() !== expectedPass) {
+      setPrejoinPasscodeError('Mật khẩu phòng họp không chính xác. Vui lòng nhập lại.');
+      return;
+    }
+
     setJoiningMeeting(true);
     try {
       if (realMeetingUuid) {
         const res = await teamsService.getMeetingDetail(realMeetingUuid);
         const detail = res.data?.data;
+        if (detail?.hostId) {
+          setResolvedHostId(String(detail.hostId));
+        }
+        if (detail?.passcode && !isHost && prejoinPasscode.trim() !== String(detail.passcode).trim()) {
+          setRequiredPasscode(String(detail.passcode));
+          setPrejoinPasscodeError('Phòng họp này yêu cầu mật khẩu. Vui lòng nhập mật khẩu để tham gia.');
+          setJoiningMeeting(false);
+          return;
+        }
         if (detail?.status === 'ENDED') {
-          try {
-            const endedList: string[] = JSON.parse(
-              localStorage.getItem('preskool_ended_meetings') || '[]'
-            );
-            localStorage.setItem(
-              'preskool_ended_meetings',
-              JSON.stringify(
-                Array.from(
-                  new Set([
-                    ...endedList,
-                    meetingKey,
-                    meeting.id,
-                    ...(realMeetingUuid ? [realMeetingUuid] : []),
-                  ])
-                )
-              )
-            );
-          } catch {}
+          addEndedMeetings([meetingKey, meeting.id, realMeetingUuid], currentUserId);
           showTeamsToast('warning', 'Buổi họp này đã kết thúc và không thể tham gia lại.');
           onLeave();
           return;
+        }
+        if (detail?.isMuteForced) {
+          setIsMuteForced(true);
         }
         await teamsService.joinMeeting(realMeetingUuid).catch(() => {});
       }
@@ -1549,13 +1982,54 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
 
             <button
               onClick={handleJoinMeetingPrejoin}
-              disabled={joiningMeeting}
-              className="rounded-2xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 px-7 py-3 text-sm font-bold text-white shadow-lg transition cursor-pointer flex items-center gap-2"
+              disabled={joiningMeeting || duplicateTabWarning}
+              className="rounded-2xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed px-7 py-3 text-sm font-bold text-white shadow-lg transition cursor-pointer flex items-center gap-2"
             >
               <CheckCircle className="h-5 w-5" />
-              <span>{joiningMeeting ? 'Đang kiểm tra phòng...' : 'Tham Gia Cuộc Họp Ngay'}</span>
+              <span>
+                {duplicateTabWarning
+                  ? 'Đang Mở Ở Tab Khác'
+                  : joiningMeeting
+                  ? 'Đang kiểm tra phòng...'
+                  : 'Tham Gia Cuộc Họp Ngay'}
+              </span>
             </button>
           </div>
+
+          {duplicateTabWarning && (
+            <div className="rounded-2xl bg-amber-500/15 border border-amber-500/40 p-4 text-left flex items-start gap-2.5 text-xs text-amber-200">
+              <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold text-amber-300">Phát hiện trùng phiên phòng họp</p>
+                <p className="mt-0.5 text-amber-200/90">
+                  Tài khoản của bạn đã tham gia phòng họp này ở một tab trình duyệt khác. Vui lòng quay lại tab đang mở để tránh xung đột WebRTC và ngắt âm thanh/video.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Passcode input on prejoin if meeting requires passcode and user is not host */}
+          {requiredPasscode && !isHost && (
+            <div className="rounded-2xl bg-gray-800/80 border border-gray-700 p-4 space-y-2 text-left">
+              <label className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                <Lock className="h-3.5 w-3.5" />
+                <span>Phòng họp yêu cầu mật khẩu</span>
+              </label>
+              <input
+                type="password"
+                value={prejoinPasscode}
+                onChange={(e) => {
+                  setPrejoinPasscode(e.target.value);
+                  setPrejoinPasscodeError(null);
+                }}
+                placeholder="Nhập mật khẩu phòng họp..."
+                className="w-full rounded-xl border border-gray-600 bg-gray-900 px-3 py-2 text-xs text-white font-mono outline-none focus:border-emerald-500"
+              />
+              {prejoinPasscodeError && (
+                <p className="text-[11px] text-rose-400 font-semibold">{prejoinPasscodeError}</p>
+              )}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -1646,16 +2120,22 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
                 </span>
 
                 <div className="flex items-center gap-2">
-                  {['#6366f1', '#ef4444', '#10b981', '#f59e0b', '#000000'].map((c) => (
-                    <button
-                      key={c}
-                      onClick={() => setPenColor(c)}
-                      className={`h-5 w-5 rounded-full border-2 transition cursor-pointer ${
-                        penColor === c ? 'border-gray-900 scale-125' : 'border-white'
-                      }`}
-                      style={{ backgroundColor: c }}
-                    />
-                  ))}
+                  {isHost ? (
+                    ['#6366f1', '#ef4444', '#10b981', '#f59e0b', '#000000'].map((c) => (
+                      <button
+                        key={c}
+                        onClick={() => setPenColor(c)}
+                        className={`h-5 w-5 rounded-full border-2 transition cursor-pointer ${
+                          penColor === c ? 'border-gray-900 scale-125' : 'border-white'
+                        }`}
+                        style={{ backgroundColor: c }}
+                      />
+                    ))
+                  ) : (
+                    <span className="rounded-md bg-amber-100 text-amber-800 px-2 py-0.5 text-[11px] font-semibold">
+                      Chế độ chỉ xem
+                    </span>
+                  )}
                   <button
                     onClick={() => setShowWhiteboard(false)}
                     className="rounded-lg bg-gray-200 hover:bg-gray-300 px-2 py-1 text-[11px] font-bold text-gray-700 cursor-pointer"
@@ -1669,11 +2149,13 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
                 ref={canvasRef}
                 width={1200}
                 height={700}
-                onMouseDown={handleStartDraw}
-                onMouseMove={handleDraw}
-                onMouseUp={handleEndDraw}
-                onMouseLeave={handleEndDraw}
-                className="flex-1 bg-white cursor-crosshair w-full h-full touch-none"
+                onMouseDown={isHost ? handleStartDraw : undefined}
+                onMouseMove={isHost ? handleDraw : undefined}
+                onMouseUp={isHost ? handleEndDraw : undefined}
+                onMouseLeave={isHost ? handleEndDraw : undefined}
+                className={`flex-1 bg-white w-full h-full touch-none ${
+                  isHost ? 'cursor-crosshair' : 'cursor-default'
+                }`}
               />
             </div>
           ) : (
@@ -1691,7 +2173,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
                 ) : (
                   <div className="flex flex-col items-center justify-center p-4">
                     <div className="h-16 w-16 rounded-full bg-violet-600/30 text-violet-300 flex items-center justify-center text-xl font-bold mb-2">
-                      {user?.fullName?.charAt(0) || 'B'}
+                      {getUserDisplayName(user).charAt(0).toUpperCase()}
                     </div>
                     <span className="text-xs text-gray-400">Camera của bạn đang tắt</span>
                   </div>
@@ -1705,7 +2187,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
 
                 <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between bg-black/60 backdrop-blur-md px-3 py-1.5 rounded-xl text-xs">
                   <span className="font-semibold text-white truncate">
-                    {user?.fullName || 'Bạn'}
+                    {getUserDisplayName(user)}
                   </span>
                   <div className="flex items-center gap-1.5 text-emerald-400">
                     {isMicOn ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5 text-rose-500" />}
@@ -1857,10 +2339,21 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         <div className="flex items-center gap-2 sm:gap-2.5">
           <button
             onClick={handleToggleMic}
-            className={`flex h-12 w-12 items-center justify-center rounded-2xl transition cursor-pointer ${
-              isMicOn ? 'bg-gray-800 hover:bg-gray-700 text-white' : 'bg-rose-600 hover:bg-rose-700 text-white'
+            disabled={isMuteForced && !isHost}
+            className={`flex h-12 w-12 items-center justify-center rounded-2xl transition ${
+              isMuteForced && !isHost
+                ? 'bg-rose-900/70 text-rose-300 opacity-60 cursor-not-allowed'
+                : isMicOn
+                ? 'bg-gray-800 hover:bg-gray-700 text-white cursor-pointer'
+                : 'bg-rose-600 hover:bg-rose-700 text-white cursor-pointer'
             }`}
-            title={isMicOn ? 'Tắt Micro' : 'Bật Micro'}
+            title={
+              isMuteForced && !isHost
+                ? 'Giảng viên đã khóa micro toàn phòng'
+                : isMicOn
+                ? 'Tắt Micro'
+                : 'Bật Micro'
+            }
           >
             {isMicOn ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
           </button>

@@ -34,6 +34,8 @@ import AdvisorTab from './components/AdvisorTab';
 import StudentAffairsTab from './components/StudentAffairsTab';
 import LmsTab from './components/LmsTab';
 import TeamsTab from './components/TeamsTab';
+import { disconnectSocket } from '../../services/socket';
+import { clearAppStorage } from '../../services/api';
 
 const TEACHER_IMPORT_COLUMNS = [
   { col: 'employeeCode', required: true, desc: 'Mã cán bộ / giảng viên (VD: GV202501)' },
@@ -170,6 +172,39 @@ export default function Dashboard() {
       setActiveTab(queryTab);
     }
   }, [queryTab, user, navigate]);
+
+  // Đồng bộ đa tab khi đăng xuất hoặc chuyển tài khoản
+  useEffect(() => {
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key !== 'token' && e.key !== 'accessToken' && e.key !== 'user') return;
+
+      if (e.newValue === null) {
+        disconnectSocket();
+        clearAppStorage();
+        navigate('/', { replace: true });
+        return;
+      }
+
+      if (e.newValue !== e.oldValue) {
+        if (e.key === 'user') {
+          try {
+            const oldUser = e.oldValue ? JSON.parse(e.oldValue) : null;
+            const newUser = JSON.parse(e.newValue);
+            if (oldUser?.id && newUser?.id && oldUser.id === newUser.id && oldUser.role === newUser.role) {
+              return;
+            }
+          } catch {
+            // fall through to reload
+          }
+        }
+        disconnectSocket();
+        window.location.reload();
+      }
+    };
+
+    window.addEventListener('storage', handleStorageChange);
+    return () => window.removeEventListener('storage', handleStorageChange);
+  }, [navigate]);
 
   const handleSelectTab = (rawTab: string) => {
     const [tabPath, queryPart] = rawTab.split('?');

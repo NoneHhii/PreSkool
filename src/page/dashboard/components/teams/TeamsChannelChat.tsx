@@ -43,6 +43,14 @@ import {
   Search,
 } from 'lucide-react';
 import { showTeamsToast } from './TeamsToast';
+import {
+  getSafeHref,
+  buildMeetingRoomUrl,
+  extractRoomCode,
+  getScopedStorageKey,
+  getEndedMeetings,
+  addEndedMeetings,
+} from './teamsSecurity';
 
 // ============================================================
 // 1. HELPER FUNCTIONS AN TOÀN DỮ LIỆU (CHỐNG CRASH)
@@ -171,11 +179,12 @@ export const normalizeChatMessage = (raw: any, currentUserId: string): ChatMessa
   };
 };
 
-// 5. Định dạng dung lượng tệp (KB / B)
+// 5. Định dạng dung lượng tệp (MB / KB / B)
 export const formatFileSize = (bytes?: number): string => {
   if (!bytes || bytes <= 0) return '';
   if (bytes < 1024) return `${bytes} B`;
-  return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 };
 
 // 6. Phân loại tệp (Word / Excel / PDF / Ảnh / Tệp khác)
@@ -239,117 +248,39 @@ export const getFileTypeMeta = (
   };
 };
 
-// 7. Bộ xử lý tệp dùng chung (Nén ảnh < 60KB & chuyển Word/Excel/PDF <= 58KB sang Data URL sạch)
-const MAX_RAW_DOC_BYTES = 58 * 1024; // 58KB (~77KB Base64, an toàn dưới ngưỡng 100KB của express.json())
-const MAX_BASE64_LENGTH = 77000;
+// 7. Bộ xử lý tải tệp trực tiếp lên Backend/Cloudinary (POST /api/v1/files/upload, giới hạn < 4.5MB trên Vercel)
+const MAX_UPLOAD_BYTES = Math.floor(4.4 * 1024 * 1024); // 4.4MB an toàn dưới ngưỡng 4.5MB của Vercel Serverless
 
 export const handleFileToAttachment = async (file: File): Promise<MessageAttachment> => {
-  const isImage =
-    file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name);
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new Error(
+      `Tệp "${file.name}" (${formatFileSize(file.size)}) vượt quá giới hạn < 4.5MB của máy chủ. Vui lòng chọn tệp nhẹ hơn 4.4MB hoặc dán liên kết Google Drive / OneDrive.`
+    );
+  }
 
-  if (isImage) {
-    const rawDataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh từ máy tính.'));
-      reader.readAsDataURL(file);
-    });
-
-    const cleanRaw = rawDataUrl.replace(/\s+/g, '');
-    if (cleanRaw.length <= MAX_BASE64_LENGTH) {
-      return {
-        name: file.name,
-        url: cleanRaw,
-        size: file.size,
-        type: file.type || 'image/jpeg',
-      };
+  try {
+    const res = await teamsService.uploadFile(file, 'TEAMS');
+    const uploaded = res.data?.data;
+    if (!uploaded?.url) {
+      throw new Error('Máy chủ không trả về đường dẫn tệp sau khi tải lên.');
     }
 
-    // Nén ảnh qua HTML5 Canvas xuống dưới ~60KB
-    const compressedDataUrl = await new Promise<string>((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let maxDim = 900;
-        let quality = 0.72;
-        let resultUrl = '';
-
-        for (let attempt = 0; attempt < 4; attempt++) {
-          let w = img.width;
-          let h = img.height;
-          if (w > maxDim || h > maxDim) {
-            if (w > h) {
-              h = Math.round((h * maxDim) / w);
-              w = maxDim;
-            } else {
-              w = Math.round((w * maxDim) / h);
-              h = maxDim;
-            }
-          }
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            reject(new Error('Trình duyệt không hỗ trợ nén ảnh Canvas.'));
-            return;
-          }
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(0, 0, w, h);
-          ctx.drawImage(img, 0, 0, w, h);
-          resultUrl = canvas.toDataURL('image/jpeg', quality).replace(/\s+/g, '');
-          if (resultUrl.length <= MAX_BASE64_LENGTH) {
-            break;
-          }
-          maxDim = Math.round(maxDim * 0.72);
-          quality = Math.max(0.3, quality - 0.15);
-        }
-        resolve(resultUrl);
-      };
-      img.onerror = () => reject(new Error('Tệp ảnh không hợp lệ.'));
-      img.src = cleanRaw;
-    });
-
-    if (compressedDataUrl.length > MAX_BASE64_LENGTH) {
+    return {
+      name: uploaded.originalName || file.name,
+      url: String(uploaded.url),
+      size: typeof uploaded.sizeBytes === 'number' ? uploaded.sizeBytes : file.size,
+      type: uploaded.mimeType || file.type || 'application/octet-stream',
+    };
+  } catch (err: any) {
+    if (err?.response?.status === 413) {
       throw new Error(
-        `Ảnh "${file.name}" có độ chi tiết quá lớn sau khi nén. Vui lòng chọn ảnh nhẹ hơn hoặc gửi qua link.`
+        `Tệp "${file.name}" vượt quá giới hạn < 4.5MB của máy chủ. Vui lòng chọn tệp nhẹ hơn hoặc dán liên kết Google Drive / OneDrive.`
       );
     }
-
-    const approxBytes = Math.round((compressedDataUrl.length * 3) / 4);
-    return {
-      name: file.name.replace(/\.(png|webp)$/i, '.jpg'),
-      url: compressedDataUrl,
-      size: approxBytes,
-      type: 'image/jpeg',
-    };
-  }
-
-  // Đối với tệp Word, Excel, PDF, Text
-  if (file.size > MAX_RAW_DOC_BYTES) {
     throw new Error(
-      `Tệp "${file.name}" (${formatFileSize(file.size)}) vượt quá giới hạn 58KB tải trực tiếp lên máy chủ. Vui lòng chọn tệp Word/Excel nhẹ hơn (<= 58KB) hoặc chuyển sang chế độ dán liên kết Google Drive / OneDrive.`
+      err?.response?.data?.message || err?.message || 'Không thể tải tệp lên máy chủ.'
     );
   }
-
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || '').replace(/\s+/g, ''));
-    reader.onerror = () => reject(new Error('Không thể đọc tệp từ máy tính.'));
-    reader.readAsDataURL(file);
-  });
-
-  if (!dataUrl || dataUrl.length > MAX_BASE64_LENGTH) {
-    throw new Error(
-      `Tệp "${file.name}" sau khi mã hóa vượt quá giới hạn 100KB của máy chủ. Vui lòng chọn tệp <= 58KB hoặc dán link.`
-    );
-  }
-
-  return {
-    name: file.name,
-    url: dataUrl,
-    size: file.size,
-    type: file.type || 'application/octet-stream',
-  };
 };
 
 // ============================================================
@@ -385,6 +316,34 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
   // Members side drawer state
   const [showMembersPanel, setShowMembersPanel] = useState(false);
   const [memberSearchQuery, setMemberSearchQuery] = useState('');
+  const [privateChannelMemberIds, setPrivateChannelMemberIds] = useState<string[]>([]);
+
+  // Tải đầy đủ danh sách thành viên thật của kênh PRIVATE từ BE (GET /api/v1/teams/channels/:channelId/members)
+  useEffect(() => {
+    if (channel.type !== 'PRIVATE' || !channel.id) {
+      setPrivateChannelMemberIds([]);
+      return;
+    }
+
+    let cancelled = false;
+    teamsService
+      .getChannelMembers(channel.id)
+      .then((res: any) => {
+        if (cancelled) return;
+        const list = Array.isArray(res.data?.data) ? res.data.data : [];
+        const ids = list
+          .map((m: any) => String(m.userId || m.user?.id || ''))
+          .filter(Boolean);
+        setPrivateChannelMemberIds(ids);
+      })
+      .catch((err: any) => {
+        console.warn('Không thể tải danh sách thành viên kênh riêng tư:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [channel.id, channel.type]);
 
   // Chuẩn hóa & sắp xếp danh sách thành viên (OWNER / Giảng viên lên đầu -> Sinh viên A-Z)
   const sortedMembers = useMemo(() => {
@@ -423,23 +382,19 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
 
     let fromCachedIds: string[] = [];
     try {
-      const cache = JSON.parse(
-        localStorage.getItem('preskool_private_channel_members') || '{}'
-      );
+      const cacheKey = getScopedStorageKey('preskool_private_channel_members', currentUserId);
+      const cache = JSON.parse(localStorage.getItem(cacheKey) || '{}');
       if (Array.isArray(cache[channel.id])) {
         fromCachedIds = cache[channel.id].map((id: any) => String(id)).filter(Boolean);
       }
     } catch {}
 
     const allowedUserIds = new Set<string>([
+      ...privateChannelMemberIds,
       ...fromChannelMembers,
       ...fromChannelMemberIds,
       ...fromCachedIds,
     ]);
-
-    if (allowedUserIds.size === 0) {
-      return sortedMembers;
-    }
 
     return sortedMembers.filter((m) => {
       const uid = String(m.user?.id || m.userId || '');
@@ -452,7 +407,16 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       if (isOwnerOrTeacher) return true;
       return Boolean(uid && allowedUserIds.has(uid));
     });
-  }, [sortedMembers, team?.ownerId, channel.id, channel.type, channel.members, channel.memberIds]);
+  }, [
+    sortedMembers,
+    team?.ownerId,
+    currentUserId,
+    channel.id,
+    channel.type,
+    channel.members,
+    channel.memberIds,
+    privateChannelMemberIds,
+  ]);
 
   const filteredMembers = useMemo(() => {
     const q = memberSearchQuery.trim().toLowerCase();
@@ -505,11 +469,9 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
   const [sendingMessage, setSendingMessage] = useState(false);
   const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
 
-  // Filtered messages (bỏ qua tin nhắn link ghi hình giả)
+  // Danh sách tin nhắn hiển thị
   const visibleMessages = useMemo(() => {
-    return messages.filter(
-      (m) => !(m.content && m.content.includes('storage.preskool.edu.vn/recordings/'))
-    );
+    return messages;
   }, [messages]);
 
   // Meeting status synchronization map
@@ -569,37 +531,48 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
   useEffect(() => {
     if (!channel?.id) return;
 
+    let cancelled = false;
+    let wasDisconnected = !socketService.connected;
+
     setReplyingTo(null);
     setPendingAttachments([]);
     setShowLinkAttachInput(false);
+    setTypingUsers({});
 
     // Join Socket.IO channel room
     socketService.emit('join_channel', channel.id);
 
-    // 1. Fetch Channel Messages
-    setLoadingMessages(true);
-    teamsService
-      .getChannelMessages(channel.id)
-      .then((res: any) => {
-        if (Array.isArray(res.data?.data)) {
-          setMessages(res.data.data.map((m: any) => normalizeChatMessage(m, currentUserId)));
-        } else {
+    const fetchMessages = () => {
+      setLoadingMessages(true);
+      teamsService
+        .getChannelMessages(channel.id)
+        .then((res: any) => {
+          if (cancelled) return;
+          if (Array.isArray(res.data?.data)) {
+            setMessages(res.data.data.map((m: any) => normalizeChatMessage(m, currentUserId)));
+          } else {
+            setMessages([]);
+          }
+        })
+        .catch((err: any) => {
+          if (cancelled) return;
+          console.error('Lỗi khi tải tin nhắn kênh:', err);
           setMessages([]);
-        }
-      })
-      .catch((err: any) => {
-        console.error('Lỗi khi tải tin nhắn kênh:', err);
-        setMessages([]);
-      })
-      .finally(() => {
-        setLoadingMessages(false);
-      });
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingMessages(false);
+        });
+    };
+
+    // 1. Fetch Channel Messages
+    fetchMessages();
 
     // 2. Fetch Channel Files
     setLoadingFiles(true);
     teamsService
       .getChannelFiles(channel.id)
       .then((res: any) => {
+        if (cancelled) return;
         if (Array.isArray(res.data?.data)) {
           setFiles(res.data.data);
         } else {
@@ -607,11 +580,12 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
         }
       })
       .catch((err: any) => {
+        if (cancelled) return;
         console.error('Lỗi khi tải tài liệu kênh:', err);
         setFiles([]);
       })
       .finally(() => {
-        setLoadingFiles(false);
+        if (!cancelled) setLoadingFiles(false);
       });
 
     // 3. Fetch Channel Kanban Tasks
@@ -619,6 +593,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     teamsService
       .getChannelTasks(channel.id)
       .then((res: any) => {
+        if (cancelled) return;
         const raw = res.data?.data;
         if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
           const flattened = Object.values(raw).flat() as ChannelTask[];
@@ -630,25 +605,44 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
         }
       })
       .catch((err: any) => {
+        if (cancelled) return;
         console.error('Lỗi khi tải công việc kênh:', err);
         setTasks([]);
       })
       .finally(() => {
-        setLoadingTasks(false);
+        if (!cancelled) setLoadingTasks(false);
       });
 
-    // Listen for new messages via Socket.IO
+    // Listen for new messages via Socket.IO / BroadcastChannel
     const handleNewMessage = (rawMsg: any) => {
-      if (!rawMsg) return;
-      const msg = normalizeChatMessage(rawMsg, currentUserId);
+      if (cancelled || !rawMsg) return;
+      const unwrapped =
+        rawMsg?.message && typeof rawMsg.message === 'object'
+          ? { ...rawMsg.message, channelId: rawMsg.channelId || rawMsg.message.channelId }
+          : rawMsg;
+
+      const hasBody = Boolean(
+        String(unwrapped?.content || '').trim() ||
+          (Array.isArray(unwrapped?.attachments) && unwrapped.attachments.length > 0) ||
+          unwrapped?.codeSnippet?.code
+      );
+      if (!hasBody) return;
+
+      const msg = normalizeChatMessage(unwrapped, currentUserId);
       if (msg.channelId === channel.id) {
         setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
       }
     };
 
-    // Listen for typing events from Socket.IO
-    const handleUserTyping = (data: { userId: string; userName: string; isTyping: boolean }) => {
-      if (!data?.userId || data.userId === currentUserId) return;
+    // Listen for typing events (lọc chặt theo channelId & bỏ qua chính mình)
+    const handleUserTyping = (data: {
+      channelId?: string;
+      userId: string;
+      userName: string;
+      isTyping: boolean;
+    }) => {
+      if (cancelled || !data?.userId || data.userId === currentUserId) return;
+      if (data.channelId !== channel.id) return;
       setTypingUsers((prev) => {
         const next = { ...prev };
         if (data.isTyping) {
@@ -660,13 +654,31 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       });
     };
 
+    const handleSocketDisconnect = () => {
+      wasDisconnected = true;
+    };
+
+    const handleSocketReconnect = () => {
+      if (cancelled) return;
+      socketService.emit('join_channel', channel.id);
+      if (wasDisconnected) {
+        wasDisconnected = false;
+        fetchMessages();
+      }
+    };
+
     socketService.on('new_channel_message', handleNewMessage);
     socketService.on('user_typing', handleUserTyping);
+    socketService.on('disconnect', handleSocketDisconnect);
+    socketService.on('connect', handleSocketReconnect);
 
     return () => {
+      cancelled = true;
       // Giữ nguyên room subscription (không emit leave_channel) để TeamsTab nhận thông báo tin nhắn mới toàn cục
       socketService.off('new_channel_message', handleNewMessage);
       socketService.off('user_typing', handleUserTyping);
+      socketService.off('disconnect', handleSocketDisconnect);
+      socketService.off('connect', handleSocketReconnect);
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     };
   }, [channel.id, currentUserId]);
@@ -678,64 +690,76 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     }
   }, [visibleMessages.length, activeTab]);
 
+  // Chỉ trích xuất danh sách mã MEETING_CARD duy nhất để cắt N+1 API Storm khi nhận tin nhắn văn bản thường
+  const meetingCardCodesKey = useMemo(() => {
+    const codes: string[] = [];
+    messages.forEach((m) => {
+      m.attachments?.forEach((att) => {
+        if (att.type === 'MEETING_CARD' && att.url) {
+          const code = extractRoomCode(att.url);
+          if (code) codes.push(code);
+        }
+      });
+    });
+    return Array.from(new Set(codes)).sort().join(',');
+  }, [messages]);
+
+  const meetingStatusMapRef = useRef(meetingStatusMap);
+  meetingStatusMapRef.current = meetingStatusMap;
+
   // Automatically synchronize MEETING_CARD statuses from endedList & backend
   useEffect(() => {
+    if (!meetingCardCodesKey) return;
     const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     let isCancelled = false;
+    const allCodes = meetingCardCodesKey.split(',').filter(Boolean);
 
     const syncMeetingStatuses = async () => {
-      let endedList: string[] = [];
-      try {
-        endedList = JSON.parse(localStorage.getItem('preskool_ended_meetings') || '[]');
-      } catch {}
+      const endedList: string[] = getEndedMeetings(currentUserId);
 
       const codesToFetch: string[] = [];
       const newStatusUpdates: Record<string, 'LIVE' | 'ENDED' | 'SCHEDULED'> = {};
 
-      messages.forEach((m) => {
-        m.attachments?.forEach((att) => {
-          if (att.type === 'MEETING_CARD' && att.url) {
-            const code = att.url.replace(/^https?:\/\/.*\/room\//, '').split('?')[0].trim();
-            if (!code) return;
-            if (endedList.includes(code)) {
-              newStatusUpdates[code] = 'ENDED';
-            } else if (UUID_REGEX.test(code)) {
-              codesToFetch.push(code);
-            }
-          }
-        });
+      allCodes.forEach((code) => {
+        if (endedList.includes(code)) {
+          newStatusUpdates[code] = 'ENDED';
+        } else if (UUID_REGEX.test(code) && meetingStatusMapRef.current[code] !== 'ENDED') {
+          codesToFetch.push(code);
+        }
       });
 
       if (Object.keys(newStatusUpdates).length > 0) {
         setMeetingStatusMap((prev) => ({ ...prev, ...newStatusUpdates }));
       }
 
-      const uniqueCodes = Array.from(new Set(codesToFetch)).filter(
-        (code) => newStatusUpdates[code] !== 'ENDED' && meetingStatusMap[code] !== 'ENDED'
+      if (codesToFetch.length === 0) return;
+
+      const settled = await Promise.allSettled(
+        codesToFetch.map((code) =>
+          teamsService.getMeetingDetail(code).then((res) => ({ code, detail: res.data?.data }))
+        )
       );
 
-      for (const code of uniqueCodes) {
-        if (isCancelled) break;
-        try {
-          const detailRes = await teamsService.getMeetingDetail(code);
-          if (isCancelled) break;
-          const detail = detailRes.data?.data;
-          const status = detail?.status || (detail?.isLive ? 'LIVE' : 'SCHEDULED');
-          setMeetingStatusMap((prev) => ({ ...prev, [code]: status }));
+      if (isCancelled) return;
+      const fetchedUpdates: Record<string, 'LIVE' | 'ENDED' | 'SCHEDULED'> = {};
+      const newlyEnded: string[] = [];
+
+      settled.forEach((item) => {
+        if (item.status === 'fulfilled' && item.value.detail) {
+          const { code, detail } = item.value;
+          const status = detail.status || (detail.isLive ? 'LIVE' : 'SCHEDULED');
+          fetchedUpdates[code] = status;
           if (status === 'ENDED') {
-            try {
-              const currentEnded: string[] = JSON.parse(
-                localStorage.getItem('preskool_ended_meetings') || '[]'
-              );
-              if (!currentEnded.includes(code)) {
-                localStorage.setItem(
-                  'preskool_ended_meetings',
-                  JSON.stringify([...currentEnded, code])
-                );
-              }
-            } catch {}
+            newlyEnded.push(code);
           }
-        } catch {}
+        }
+      });
+
+      if (Object.keys(fetchedUpdates).length > 0) {
+        setMeetingStatusMap((prev) => ({ ...prev, ...fetchedUpdates }));
+      }
+      if (newlyEnded.length > 0) {
+        addEndedMeetings(newlyEnded, currentUserId);
       }
     };
 
@@ -753,7 +777,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       window.removeEventListener('storage', handleStorageOrFocus);
       window.removeEventListener('focus', handleStorageOrFocus);
     };
-  }, [messages]);
+  }, [meetingCardCodesKey, channel.id, currentUserId]);
 
   // ============================================================
   // 4. CHAT ACTIONS
@@ -787,24 +811,13 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     setProcessingChatFile(true);
     try {
       const att = await handleFileToAttachment(file);
-      const currentBase64Len = pendingAttachments.reduce(
-        (sum, item) => sum + (item.url.startsWith('data:') ? item.url.length : 0),
-        0
-      );
-      if (att.url.startsWith('data:') && currentBase64Len + att.url.length > MAX_BASE64_LENGTH) {
-        showTeamsToast(
-          'warning',
-          'Tổng dung lượng tệp đính kèm trong 1 tin nhắn vượt quá giới hạn 58KB. Vui lòng gửi tin nhắn hiện tại trước khi đính kèm thêm.'
-        );
-        return;
-      }
       setPendingAttachments((prev) => [...prev, att]);
-      showTeamsToast('success', `Đã đính kèm tệp "${att.name}" (${formatFileSize(att.size)})`);
+      showTeamsToast('success', `Đã tải lên & đính kèm "${att.name}" (${formatFileSize(att.size)})`);
       setTimeout(() => {
         messageInputRef.current?.focus();
       }, 0);
     } catch (err: any) {
-      showTeamsToast('warning', err.message || 'Không thể đính kèm tệp này.');
+      showTeamsToast('warning', err.message || 'Không thể tải tệp lên.');
     } finally {
       setProcessingChatFile(false);
     }
@@ -920,7 +933,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
       if (status === 413) {
         showTeamsToast(
           'error',
-          'Tệp đính kèm vượt quá giới hạn 100KB của máy chủ. Vui lòng chọn tệp nhẹ hơn (<= 58KB) hoặc đính kèm bằng liên kết.'
+          'Tệp đính kèm vượt quá giới hạn < 4.5MB của máy chủ. Vui lòng chọn tệp nhẹ hơn hoặc đính kèm bằng liên kết.'
         );
       } else {
         showTeamsToast(
@@ -966,6 +979,10 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
   };
 
   const handleMeetNowInChannel = async () => {
+    if (!isTeacherOrAdmin) {
+      showTeamsToast('warning', 'Chỉ Giảng viên hoặc Quản trị viên mới có quyền mở phòng họp.');
+      return;
+    }
     const meetingTitle = `Họp trực tuyến trong kênh #${channel.displayName || channel.name}`;
     const startTime = new Date().toISOString();
     const endTime = new Date(Date.now() + 7200000).toISOString();
@@ -995,7 +1012,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
         attachments: [
           {
             name: `Tham gia phòng họp: ${meetingTitle}`,
-            url: `https://meet.preskool.edu.vn/room/${realMeetingId}`,
+            url: buildMeetingRoomUrl(realMeetingId),
             type: 'MEETING_CARD',
           },
         ],
@@ -1092,7 +1109,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     } catch (err: any) {
       if (err.response?.status === 413) {
         setFileError(
-          'Tệp vượt quá giới hạn 100KB của máy chủ. Vui lòng chọn tệp <= 58KB hoặc chuyển sang tab Dán liên kết.'
+          'Tệp vượt quá giới hạn < 4.5MB của máy chủ. Vui lòng chọn tệp nhẹ hơn hoặc chuyển sang tab Dán liên kết.'
         );
       } else {
         setFileError(err.response?.data?.message || err.message || 'Không thể lưu tài liệu.');
@@ -1149,22 +1166,38 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
     }
   };
 
-  const handleUpdateTaskStatus = async (taskId: string, nextStatus: TaskStatus) => {
+  const canManageTask = (task: ChannelTask): boolean => {
+    if (isTeacherOrAdmin) return true;
+    const creatorId = String(
+      (task as any).creatorId || (task as any).createdById || (task as any).creator?.id || ''
+    );
+    return Boolean(currentUserId && creatorId && creatorId === currentUserId);
+  };
+
+  const handleUpdateTaskStatus = async (task: ChannelTask, nextStatus: TaskStatus) => {
+    if (!canManageTask(task)) {
+      showTeamsToast('warning', 'Bạn chỉ có thể cập nhật công việc do mình tạo.');
+      return;
+    }
     try {
-      await teamsService.updateTask(taskId, { status: nextStatus });
+      await teamsService.updateTask(task.id, { status: nextStatus });
       setTasks((prev) =>
-        prev.map((t) => (t.id === taskId ? { ...t, status: nextStatus } : t))
+        prev.map((t) => (t.id === task.id ? { ...t, status: nextStatus } : t))
       );
     } catch (err: any) {
       showTeamsToast('error', err.response?.data?.message || err.message || 'Không thể cập nhật trạng thái.');
     }
   };
 
-  const handleDeleteTask = async (taskId: string) => {
+  const handleDeleteTask = async (task: ChannelTask) => {
+    if (!canManageTask(task)) {
+      showTeamsToast('warning', 'Bạn chỉ có thể xóa công việc do mình tạo.');
+      return;
+    }
     if (!window.confirm('Bạn có chắc chắn muốn xóa công việc này?')) return;
     try {
-      await teamsService.deleteTask(taskId);
-      setTasks((prev) => prev.filter((t) => t.id !== taskId));
+      await teamsService.deleteTask(task.id);
+      setTasks((prev) => prev.filter((t) => t.id !== task.id));
     } catch (err: any) {
       showTeamsToast('error', err.response?.data?.message || err.message || 'Không thể xóa công việc.');
     }
@@ -1490,7 +1523,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
 
                   {/* Attachments / Meeting Card */}
                   {msg.attachments?.map((att: MessageAttachment, idx: number) => {
-                    const code = (att.url || '').replace(/^https?:\/\/.*\/room\//, '').split('?')[0].trim();
+                    const code = extractRoomCode(att.url);
                     const isMeetingEnded = meetingStatusMap[code] === 'ENDED';
 
                     return (
@@ -1530,16 +1563,12 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                               </div>
                               <button
                                 onClick={async () => {
-                                  try {
-                                    const endedList: string[] = JSON.parse(
-                                      localStorage.getItem('preskool_ended_meetings') || '[]'
-                                    );
-                                    if (code && endedList.includes(code)) {
-                                      setMeetingStatusMap((prev) => ({ ...prev, [code]: 'ENDED' }));
-                                      showTeamsToast('warning', 'Cuộc họp này đã kết thúc. Bạn không thể tham gia lại.');
-                                      return;
-                                    }
-                                  } catch {}
+                                  const endedList: string[] = getEndedMeetings(currentUserId);
+                                  if (code && endedList.includes(code)) {
+                                    setMeetingStatusMap((prev) => ({ ...prev, [code]: 'ENDED' }));
+                                    showTeamsToast('warning', 'Cuộc họp này đã kết thúc. Bạn không thể tham gia lại.');
+                                    return;
+                                  }
 
                                   const UUID_REGEX =
                                     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1549,18 +1578,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                                       const meetingData = detailRes.data?.data;
                                       if (meetingData?.status === 'ENDED') {
                                         setMeetingStatusMap((prev) => ({ ...prev, [code]: 'ENDED' }));
-                                        try {
-                                          const endedList: string[] = JSON.parse(
-                                            localStorage.getItem('preskool_ended_meetings') || '[]'
-                                          );
-                                          if (!endedList.includes(code)) {
-                                            endedList.push(code);
-                                            localStorage.setItem(
-                                              'preskool_ended_meetings',
-                                              JSON.stringify(endedList)
-                                            );
-                                          }
-                                        } catch {}
+                                        addEndedMeetings([code], currentUserId);
                                         showTeamsToast('warning', 'Cuộc họp này đã kết thúc. Bạn không thể tham gia lại.');
                                         return;
                                       }
@@ -1580,16 +1598,17 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                         ) : (
                           (() => {
                             const meta = getFileTypeMeta(att.name, att.type, att.url);
-                            const isDataUrl = Boolean(att.url && att.url.startsWith('data:'));
+                            const safeAttUrl = getSafeHref(att.url);
+                            const isDataUrl = Boolean(safeAttUrl && safeAttUrl.startsWith('data:'));
 
-                            if (meta.kind === 'IMAGE' && att.url) {
+                            if (meta.kind === 'IMAGE' && safeAttUrl) {
                               return (
                                 <div className="inline-block max-w-xs sm:max-w-sm rounded-xl border border-slate-200 bg-slate-50/70 p-2 space-y-1.5 shadow-2xs">
                                   <img
-                                    src={att.url}
+                                    src={safeAttUrl}
                                     alt={att.name}
                                     onClick={() =>
-                                      setPreviewImageModal({ name: att.name, url: att.url })
+                                      setPreviewImageModal({ name: att.name, url: safeAttUrl })
                                     }
                                     className="max-h-56 w-auto rounded-lg object-contain cursor-zoom-in mx-auto bg-white"
                                   />
@@ -1599,7 +1618,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                                       {att.size ? ` (${formatFileSize(att.size)})` : ''}
                                     </span>
                                     <a
-                                      href={att.url}
+                                      href={safeAttUrl}
                                       download={att.name || 'image.jpg'}
                                       target={isDataUrl ? undefined : '_blank'}
                                       rel={isDataUrl ? undefined : 'noreferrer'}
@@ -1647,25 +1666,31 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                                   </div>
                                 </div>
 
-                                <a
-                                  href={att.url}
-                                  download={isDataUrl ? att.name : undefined}
-                                  target={isDataUrl ? undefined : '_blank'}
-                                  rel={isDataUrl ? undefined : 'noreferrer'}
-                                  className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#5B5FC7] px-3 py-1.5 text-xs font-semibold text-[#5B5FC7] hover:bg-indigo-50 transition shrink-0 shadow-2xs"
-                                >
-                                  {isDataUrl ? (
-                                    <>
-                                      <Download className="h-3.5 w-3.5" />
-                                      <span>Tải xuống</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <ExternalLink className="h-3.5 w-3.5" />
-                                      <span>Mở tệp</span>
-                                    </>
-                                  )}
-                                </a>
+                                {safeAttUrl ? (
+                                  <a
+                                    href={safeAttUrl}
+                                    download={isDataUrl ? att.name : undefined}
+                                    target={isDataUrl ? undefined : '_blank'}
+                                    rel={isDataUrl ? undefined : 'noreferrer'}
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#5B5FC7] px-3 py-1.5 text-xs font-semibold text-[#5B5FC7] hover:bg-indigo-50 transition shrink-0 shadow-2xs"
+                                  >
+                                    {isDataUrl ? (
+                                      <>
+                                        <Download className="h-3.5 w-3.5" />
+                                        <span>Tải xuống</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <ExternalLink className="h-3.5 w-3.5" />
+                                        <span>Mở tệp</span>
+                                      </>
+                                    )}
+                                  </a>
+                                ) : (
+                                  <span className="text-[11px] font-semibold text-rose-500 shrink-0">
+                                    Link không hợp lệ
+                                  </span>
+                                )}
                               </div>
                             );
                           })()
@@ -1877,7 +1902,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                 <input
                   ref={chatFileInputRef}
                   type="file"
-                  accept=".doc,.docx,.xls,.xlsx,.csv,.pdf,.txt,.png,.jpg,.jpeg,.webp"
+                  accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.txt,.md,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif"
                   className="hidden"
                   onChange={handleChatFileSelect}
                 />
@@ -1887,7 +1912,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                   disabled={processingChatFile}
                   onClick={() => chatFileInputRef.current?.click()}
                   className="rounded-xl p-2.5 text-slate-400 hover:bg-slate-100 hover:text-[#5B5FC7] transition cursor-pointer disabled:opacity-40"
-                  title="Đính kèm tệp Word, Excel, PDF, Ảnh từ máy tính (<= 58KB)"
+                  title="Đính kèm tệp Word, Excel, PowerPoint, PDF, ZIP, Ảnh từ máy tính (< 4.5MB)"
                 >
                   <Paperclip className="h-4 w-4" />
                 </button>
@@ -2069,39 +2094,50 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                           <p className="text-[10px] text-slate-400">{dateStr}</p>
                         </td>
                         <td className="p-3.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            {meta.kind === 'IMAGE' && file.url && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPreviewImageModal({ name: file.name, url: file.url })
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 transition cursor-pointer"
-                              >
-                                <ImageIcon className="h-3 w-3" />
-                                <span>Xem</span>
-                              </button>
-                            )}
-                            <a
-                              href={file.url}
-                              download={isDataUrl ? file.name : undefined}
-                              target={isDataUrl ? undefined : '_blank'}
-                              rel={isDataUrl ? undefined : 'noreferrer'}
-                              className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-[#5B5FC7] hover:bg-indigo-100 transition"
-                            >
-                              {isDataUrl ? (
-                                <>
-                                  <Download className="h-3 w-3" />
-                                  <span>Tải xuống</span>
-                                </>
-                              ) : (
-                                <>
-                                  <ExternalLink className="h-3 w-3" />
-                                  <span>Mở / Tải về</span>
-                                </>
-                              )}
-                            </a>
-                          </div>
+                          {(() => {
+                            const safeFileHref = getSafeHref(file.url);
+                            return (
+                              <div className="inline-flex items-center gap-1.5">
+                                {meta.kind === 'IMAGE' && safeFileHref && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPreviewImageModal({ name: file.name, url: safeFileHref })
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 transition cursor-pointer"
+                                  >
+                                    <ImageIcon className="h-3 w-3" />
+                                    <span>Xem</span>
+                                  </button>
+                                )}
+                                {safeFileHref ? (
+                                  <a
+                                    href={safeFileHref}
+                                    download={isDataUrl ? file.name : undefined}
+                                    target={isDataUrl ? undefined : '_blank'}
+                                    rel={isDataUrl ? undefined : 'noreferrer'}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-[#5B5FC7] hover:bg-indigo-100 transition"
+                                  >
+                                    {isDataUrl ? (
+                                      <>
+                                        <Download className="h-3 w-3" />
+                                        <span>Tải xuống</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <ExternalLink className="h-3 w-3" />
+                                        <span>Mở / Tải về</span>
+                                      </>
+                                    )}
+                                  </a>
+                                ) : (
+                                  <span className="text-[11px] font-semibold text-rose-500">
+                                    Link không hợp lệ
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                       </tr>
                     );
@@ -2179,7 +2215,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                       <input
                         ref={tabFileInputRef}
                         type="file"
-                        accept=".doc,.docx,.xls,.xlsx,.csv,.pdf,.txt,.png,.jpg,.jpeg,.webp"
+                        accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.txt,.md,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif"
                         className="hidden"
                         onChange={handleTabFileSelect}
                       />
@@ -2195,7 +2231,7 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                             : 'Bấm để chọn tệp Word, Excel, PDF hoặc Ảnh'}
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          Hỗ trợ .doc, .docx, .xls, .xlsx, .pdf (tệp nhẹ &le; 58KB) &amp; Ảnh (tự động nén)
+                          Hỗ trợ .pdf, .doc/.docx, .ppt/.pptx, .xls/.xlsx, .zip, Ảnh... (tối đa &lt; 4.5MB)
                         </p>
                       </div>
 
@@ -2348,13 +2384,15 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                               <h4 className="font-bold text-xs text-gray-900 leading-snug">
                                 {task.title}
                               </h4>
-                              <button
-                                onClick={() => handleDeleteTask(task.id)}
-                                className="opacity-0 group-hover:opacity-100 text-gray-300 hover:text-rose-600 transition p-0.5 cursor-pointer"
-                                title="Xóa công việc này"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
+                              {canManageTask(task) && (
+                                <button
+                                  onClick={() => handleDeleteTask(task)}
+                                  className="opacity-0 group-hover:opacity-100 text-gray-300 hover:text-rose-600 transition p-0.5 cursor-pointer"
+                                  title="Xóa công việc này"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              )}
                             </div>
 
                             {task.description && (
@@ -2386,44 +2424,46 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                               )}
                             </div>
 
-                            {/* Move status buttons */}
-                            <div className="pt-2 border-t border-gray-100 flex items-center justify-between text-[10px]">
-                              <span className="text-gray-400">Chuyển:</span>
-                              <div className="flex items-center gap-1">
-                                {col.status !== 'TODO' && (
-                                  <button
-                                    onClick={() => handleUpdateTaskStatus(task.id, 'TODO')}
-                                    className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold cursor-pointer"
-                                  >
-                                    Cần làm
-                                  </button>
-                                )}
-                                {col.status !== 'IN_PROGRESS' && (
-                                  <button
-                                    onClick={() => handleUpdateTaskStatus(task.id, 'IN_PROGRESS')}
-                                    className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
-                                  >
-                                    Đang làm
-                                  </button>
-                                )}
-                                {col.status !== 'REVIEW' && (
-                                  <button
-                                    onClick={() => handleUpdateTaskStatus(task.id, 'REVIEW')}
-                                    className="px-1.5 py-0.5 rounded bg-purple-50 hover:bg-purple-100 text-purple-800 font-semibold cursor-pointer"
-                                  >
-                                    Duyệt
-                                  </button>
-                                )}
-                                {col.status !== 'DONE' && (
-                                  <button
-                                    onClick={() => handleUpdateTaskStatus(task.id, 'DONE')}
-                                    className="px-1.5 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold cursor-pointer"
-                                  >
-                                    Xong
-                                  </button>
-                                )}
+                            {/* Move status buttons (Chỉ hiển thị cho người tạo task hoặc Giảng viên/Admin) */}
+                            {canManageTask(task) && (
+                              <div className="pt-2 border-t border-gray-100 flex items-center justify-between text-[10px]">
+                                <span className="text-gray-400">Chuyển:</span>
+                                <div className="flex items-center gap-1">
+                                  {col.status !== 'TODO' && (
+                                    <button
+                                      onClick={() => handleUpdateTaskStatus(task, 'TODO')}
+                                      className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold cursor-pointer"
+                                    >
+                                      Cần làm
+                                    </button>
+                                  )}
+                                  {col.status !== 'IN_PROGRESS' && (
+                                    <button
+                                      onClick={() => handleUpdateTaskStatus(task, 'IN_PROGRESS')}
+                                      className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
+                                    >
+                                      Đang làm
+                                    </button>
+                                  )}
+                                  {col.status !== 'REVIEW' && (
+                                    <button
+                                      onClick={() => handleUpdateTaskStatus(task, 'REVIEW')}
+                                      className="px-1.5 py-0.5 rounded bg-purple-50 hover:bg-purple-100 text-purple-800 font-semibold cursor-pointer"
+                                    >
+                                      Duyệt
+                                    </button>
+                                  )}
+                                  {col.status !== 'DONE' && (
+                                    <button
+                                      onClick={() => handleUpdateTaskStatus(task, 'DONE')}
+                                      className="px-1.5 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold cursor-pointer"
+                                    >
+                                      Xong
+                                    </button>
+                                  )}
+                                </div>
                               </div>
-                            </div>
+                            )}
                           </div>
                         ))
                       )}
@@ -2752,14 +2792,16 @@ export const TeamsChannelChat: React.FC<TeamsChannelChatProps> = ({
                 {previewImageModal.name}
               </span>
               <div className="flex items-center gap-2">
-                <a
-                  href={previewImageModal.url}
-                  download={previewImageModal.name || 'image.jpg'}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#5B5FC7] px-3 py-1.5 font-semibold text-white hover:bg-[#464775] transition"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Tải ảnh về</span>
-                </a>
+                {getSafeHref(previewImageModal.url) && (
+                  <a
+                    href={getSafeHref(previewImageModal.url)!}
+                    download={previewImageModal.name || 'image.jpg'}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#5B5FC7] px-3 py-1.5 font-semibold text-white hover:bg-[#464775] transition"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Tải ảnh về</span>
+                  </a>
+                )}
                 <button
                   type="button"
                   onClick={() => setPreviewImageModal(null)}
