@@ -506,19 +506,20 @@ export default function LmsTab({ user }: { user: any }) {
     let apiSyllabus: SyllabusData | undefined;
 
     try {
-      const [modRes, assRes, spaceRes] = await Promise.all([
-        lmsService.getModules(classId).catch(() => ({ data: [] })),
+      const [assRes, spaceRes] = await Promise.all([
         lmsService.getAssignments(classId).catch(() => ({ data: [] })),
         lmsService.getCourseSpace(classId).catch(() => ({ data: null })),
       ]);
-      if (modRes.data && Array.isArray(modRes.data) && modRes.data.length > 0) {
-        apiModules = modRes.data;
+      const spaceData = spaceRes?.data?.data || spaceRes?.data;
+      const assData = assRes?.data?.data || assRes?.data;
+      if (Array.isArray(spaceData?.modules) && spaceData.modules.length > 0) {
+        apiModules = spaceData.modules;
       }
-      if (assRes.data && Array.isArray(assRes.data) && assRes.data.length > 0) {
-        apiAssignments = assRes.data;
+      if (Array.isArray(assData) && assData.length > 0) {
+        apiAssignments = assData;
       }
-      if (spaceRes.data?.syllabus) {
-        apiSyllabus = spaceRes.data.syllabus;
+      if (spaceData?.syllabus) {
+        apiSyllabus = spaceData.syllabus;
       }
     } catch {
       // Backend not yet populated
