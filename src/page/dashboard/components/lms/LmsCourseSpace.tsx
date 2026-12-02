@@ -330,8 +330,8 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 25 * 1024 * 1024) {
-      showToast('Dung lượng tệp vượt quá giới hạn tối đa 25MB.', 'error');
+    if (file.size > 4.5 * 1024 * 1024) {
+      showToast('Dung lượng tệp vượt quá giới hạn tối đa 4.5MB.', 'error');
       e.target.value = '';
       return;
     }
@@ -1068,7 +1068,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
               </div>
 
               <div>
-                <label className="font-semibold text-gray-700 block mb-1">Hoặc Tải Tệp Từ Thiết Bị (Tối đa 25MB)</label>
+                <label className="font-semibold text-gray-700 block mb-1">Hoặc Tải Tệp Từ Thiết Bị (Tối đa 4.5MB)</label>
                 <label className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-gray-300 bg-gray-50/70 px-3 py-2.5 cursor-pointer hover:border-blue-400 hover:bg-blue-50/40 transition">
                   <div className="flex items-center gap-2 text-gray-600 truncate">
                     <Upload className="h-4 w-4 text-blue-600 shrink-0" />

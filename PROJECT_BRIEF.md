@@ -121,7 +121,7 @@
 
 ### Đã hoàn thành thêm (2026-12-02)
 - **Kiểm toán P0 LMS & Guard `Dashboard.tsx`:** Xóa template giả `getInitialLmsDataForClass` và cache poisoning `localStorage`, lọc danh sách lớp theo vai trò (`ADMIN` / `TEACHER` / `STUDENT`), thay số liệu giả Admin Supervision bằng số liệu thật từ `classes`, đồng bộ `LmsQuizzes` với API thật + chống đếm trùng `visibilitychange`/`blur`, khóa chặt chế độ chỉ đọc `isAdminAuditor` trên mọi sub-tab, và thêm guard phân quyền `overview`/`teacher-overview` ở `Dashboard.tsx`.
-- **Task 1.3 — Upload file thật (`POST /v1/lms/upload`, tối đa 25MB):** Bổ sung `lmsService.uploadFile(file)` & hỗ trợ `FormData` trong `lms.service.ts`; nối upload file trực tiếp lên server cho Học liệu (`LmsCourseSpace.tsx`) và Nộp bài tập (`LmsAssignments.tsx`).
+- **Task 1.3 — Upload file thật (`POST /v1/lms/upload`, tối đa 4.5MB trên Vercel):** Bổ sung `lmsService.uploadFile(file)` & hỗ trợ `FormData` trong `lms.service.ts`; nối upload file trực tiếp lên server (Cloudinary phía BE `0f36dee`) cho Học liệu (`LmsCourseSpace.tsx`) và Nộp bài tập (`LmsAssignments.tsx`).
 - **Hiển thị lỗi API thật khi ghi dữ liệu:** Bỏ cơ chế nuốt lỗi `catch` ở `LmsAssignments`, `LmsCourseSpace`, `LmsGradebook` để hiển thị đúng thông báo từ BE (ví dụ quá hạn `cutOffDate`, chưa mở `openDate`).
 
 ---
@@ -130,12 +130,10 @@
 | Giai đoạn | Task | Mục tiêu |
 |---|---|---|
 | Giai đoạn 1 (Đã xong) | Gộp nhánh, Fix Hooks, CRUD Phần A & B, In-page Feedback, Task 1.1, Task 1.2 | Hoàn thiện khung LMS, Sửa Module/Material, dùng danh sách SV thật theo lớp, 0 lỗi lint/build |
-| Giai đoạn 2 (Đang chốt) | P0 LMS Fixes, Task 1.3 Upload File thật & Test tích hợp BE `origin/main` (`a378dc1`) | FE đã đồng bộ API thật & Upload File; chờ BE bổ sung 4 route Sửa/Xóa Quiz & Question Bank lên `main` và chốt PR |
+| Giai đoạn 2 (Đã khớp API) | P0 LMS Fixes, Task 1.3 Upload File thật & Test tích hợp BE `origin/main` (`0f36dee`) | FE & BE đã khớp 57/57 API LMS + Upload Cloudinary (`< 4.5MB`); sẵn sàng test nghiệm thu & chốt PR |
 
 ---
 
 ## 10. Câu hỏi còn mở (`[CHƯA RÕ]`)
-- Khi deploy production trên Vercel serverless, Backend có chuyển lưu trữ upload từ đĩa `/uploads/lms/...` sang Cloud Storage (S3/Cloudinary/Supabase) hay chạy VPS riêng?
-- Khi nào Backend (`origin/main`) bổ sung 4 route `PUT/DELETE` cho `question-bank` và `quizzes` (hoặc merge nhánh `feat/lms-crud-sync`)?
 - Có cần triển khai tính năng kiểm tra đạo văn (Plagiarism) ở giai đoạn này không?
 - Tiêu chí nghiệm thu cuối cùng trước khi merge nhánh `HHieu` vào `main`.

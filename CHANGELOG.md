@@ -22,16 +22,15 @@ Ghi nhận các đợt cập nhật và nâng cấp hệ thống cho phân hệ 
 - **Khóa chặt `isAdminAuditor` & Guard route `Dashboard.tsx` (`413630e`):**
   - *Vấn đề:* Chế độ Thanh tra (`isAdminAuditor`) vẫn bấm được một số nút tương tác; `Dashboard.tsx` chưa chặn `overview` / `teacher-overview` theo role.
   - *Xử lý:* Ẩn nút `Đánh dấu xong` (và khóa học liệu `isLocked`) ở `LmsCourseSpace.tsx`, khóa vote/bình luận/đánh dấu đúng/gắn video ở `LmsDiscussions.tsx`, ẩn `Gửi Cảnh Báo Nhắc Nhở` ở `LmsGradebook.tsx`, ẩn `Thi Thử`/`Mở Lại Lượt Thi` ở `LmsQuizzes.tsx`; thêm guard `isAdmin`/`isTeacher` và tự redirect về tab mặc định theo role ở `Dashboard.tsx`.
-- **Task 1.3 — Upload File thật (`9df23b5`):**
-  - *Vấn đề:* BE (`origin/main` `a378dc1`) vừa bổ sung `POST /api/v1/lms/upload` (tối đa 25MB) và `multipart/form-data` cho học liệu/nộp bài, trong khi FE vẫn dùng `FileReader`/`URL.createObjectURL` tạm và chưa có ô tải file nộp bài.
-  - *Xử lý:* Thêm `lmsService.uploadFile(file)` + hỗ trợ `FormData` trong `lms.service.ts`; tích hợp upload thật ở modal học liệu (`LmsCourseSpace.tsx`) và modal nộp bài (`LmsAssignments.tsx`).
+- **Task 1.3 — Upload File thật (`9df23b5`, cập nhật giới hạn `4.5MB`):**
+  - *Vấn đề:* BE (`origin/main` `a378dc1` -> `0f36dee`) bổ sung `POST /api/v1/lms/upload` (hỗ trợ Cloudinary, giới hạn payload Vercel `4.5MB`) và `multipart/form-data` cho học liệu/nộp bài, trong khi FE vẫn dùng `FileReader`/`URL.createObjectURL` tạm và chưa có ô tải file nộp bài.
+  - *Xử lý:* Thêm `lmsService.uploadFile(file)` + hỗ trợ `FormData` trong `lms.service.ts`; tích hợp upload thật (giới hạn `4.5MB` khớp Vercel serverless) ở modal học liệu (`LmsCourseSpace.tsx`) và modal nộp bài (`LmsAssignments.tsx`).
 - **Chống nuốt lỗi API khi ghi dữ liệu:**
   - *Vấn đề:* Một số hàm ghi (`handleSubmitAssignment`, `handleGradeSubmit` ở `LmsAssignments.tsx`; `handleCreateMaterial` ở `LmsCourseSpace.tsx`; `handleSyncToErp` ở `LmsGradebook.tsx`) dùng `catch { // fallback }` khiến lỗi từ BE (quá hạn nộp, 403/500) bị nuốt và báo thành công giả.
   - *Xử lý:* Bắt lỗi trả về `err?.response?.data?.message` qua `showToast(..., 'error')` và dừng cập nhật giả; gắn prefix `user.id` cho cache `lms_groups` và `lms_submissions`.
 
-### Vấn đề còn mở phía Backend (`PreSkool-BE` `origin/main` `a378dc1`)
-- **4 route Sửa/Xóa Quiz & Question Bank** (`PUT/DELETE /v1/lms/question-bank/:questionId`, `PUT/DELETE /v1/lms/quizzes/:quizId`) chưa có trên `origin/main` (hiện mới có ở nhánh local `feat/lms-crud-sync`, commit `3c926bd` chưa push).
-- **Lưu file đĩa `/uploads/lms/...`:** chạy ổn trên localhost/VPS, nhưng nếu deploy Vercel serverless sẽ cần chuyển sang Cloud Storage (S3/Cloudinary/Supabase) để giữ file lâu dài.
+### Trạng thái đồng bộ Backend (`PreSkool-BE` `origin/main` `0f36dee`)
+- **Đã khớp 57/57 API LMS** giữa `lms.service.ts` và BE (`0f36dee` đã bổ sung đủ 4 route Sửa/Xóa Quiz & Question Bank, `requireNotAuditor`, `"ADMIN"` cho `/my-calendar`, và upload Cloudinary).
 - **Kiểm tra đạo văn (Plagiarism):** chưa triển khai ở cả BE và FE.
 
 ---

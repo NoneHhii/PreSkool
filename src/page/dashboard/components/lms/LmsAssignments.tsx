@@ -133,8 +133,8 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   const handleSelectSubmissionFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 25 * 1024 * 1024) {
-      showToast('Dung lượng tệp vượt quá giới hạn tối đa 25MB.', 'error');
+    if (file.size > 4.5 * 1024 * 1024) {
+      showToast('Dung lượng tệp vượt quá giới hạn tối đa 4.5MB.', 'error');
       e.target.value = '';
       return;
     }
@@ -786,7 +786,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
             <form onSubmit={handleSubmitAssignment} className="mt-4 space-y-4 text-xs">
               <div>
                 <label className="font-semibold text-gray-700 block mb-1">
-                  Tải Tệp Bài Nộp Từ Thiết Bị (Tối đa 25MB)
+                  Tải Tệp Bài Nộp Từ Thiết Bị (Tối đa 4.5MB)
                 </label>
                 <label className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-gray-300 bg-gray-50/70 px-3 py-2.5 cursor-pointer hover:border-blue-400 hover:bg-blue-50/40 transition mb-2">
                   <div className="flex items-center gap-2 text-gray-600 truncate">
