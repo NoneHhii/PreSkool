@@ -280,8 +280,15 @@ export const lmsService = {
     return api.delete(`/v1/lms/assignments/${assignmentId}`);
   },
 
-  createAssignmentGroup: (classId: string, data: { name: string; memberIds?: string[] }) => {
-    return api.post(`/v1/lms/classes/${classId}/assignment-groups`, data);
+  createAssignmentGroup: (
+    classId: string,
+    data: { name: string; memberIds?: string[]; studentIds?: string[] }
+  ) => {
+    return api.post(`/v1/lms/classes/${classId}/assignment-groups`, {
+      classId,
+      name: data.name,
+      studentIds: data.studentIds ?? data.memberIds,
+    });
   },
 
   autoSplitGroups: (data: { classId: string; groupSize: number; prefix?: string }) => {
@@ -365,8 +372,8 @@ export const lmsService = {
     return api.get(`/v1/lms/quizzes/${quizId}/monitoring`);
   },
 
-  reopenQuizAttempt: (quizId: string, studentId: string) => {
-    return api.post(`/v1/lms/quizzes/${quizId}/students/${studentId}/reopen-attempt`);
+  reopenQuizAttempt: (quizId: string, studentId: string, reason = 'Giảng viên mở lại lượt thi') => {
+    return api.post(`/v1/lms/quizzes/${quizId}/students/${studentId}/reopen-attempt`, { reason });
   },
 
   // 4. Diễn đàn thảo luận & Lớp học ảo
@@ -374,8 +381,11 @@ export const lmsService = {
     return api.get(`/v1/lms/classes/${classId}/forum/threads`);
   },
 
-  createForumThread: (classId: string, data: { title: string; content: string; tags?: string[] }) => {
-    return api.post(`/v1/lms/classes/${classId}/forum/threads`, data);
+  createForumThread: (
+    classId: string,
+    data: { title: string; content: string; moduleId?: string | null; tags?: string[] }
+  ) => {
+    return api.post(`/v1/lms/classes/${classId}/forum/threads`, { ...data, classId });
   },
 
   getForumThreadDetail: (threadId: string) => {
@@ -386,16 +396,16 @@ export const lmsService = {
     return api.post(`/v1/lms/forum/threads/${threadId}/comments`, data);
   },
 
-  voteForum: (data: { threadId: string; vote: number }) => {
+  voteForum: (data: { threadId?: string; commentId?: string; vote: number }) => {
     return api.post('/v1/lms/forum/vote', data);
   },
 
-  pinForumThread: (threadId: string) => {
-    return api.put(`/v1/lms/forum/threads/${threadId}/pin`);
+  pinForumThread: (threadId: string, isPinned = true) => {
+    return api.put(`/v1/lms/forum/threads/${threadId}/pin`, { isPinned });
   },
 
-  markCommentResolved: (commentId: string) => {
-    return api.put(`/v1/lms/forum/comments/${commentId}/mark-resolved`);
+  markCommentResolved: (commentId: string, isCorrectAnswer = true) => {
+    return api.put(`/v1/lms/forum/comments/${commentId}/mark-resolved`, { isCorrectAnswer });
   },
 
   getVirtualClassrooms: (classId: string) => {
@@ -406,11 +416,20 @@ export const lmsService = {
     return api.post(`/v1/lms/classes/${classId}/virtual-classrooms`, data);
   },
 
-  updateRecording: (classroomId: string, data: { recordingUrl: string; title?: string }) => {
+  updateRecording: (
+    classroomId: string,
+    data:
+      | { recordingUrl: string; title?: string; duration?: string }
+      | { recordings: { title: string; url: string; duration?: string }[] }
+  ) => {
     return api.put(`/v1/lms/virtual-classrooms/${classroomId}/recordings`, data);
   },
 
   // 5. Sổ điểm & Phân tích học tập
+  getGradeWeights: (classId: string) => {
+    return api.get(`/v1/lms/classes/${classId}/grade-weights`);
+  },
+
   updateGradeWeights: (classId: string, data: GradeWeightsData) => {
     return api.put(`/v1/lms/classes/${classId}/grade-weights`, data);
   },
@@ -427,6 +446,14 @@ export const lmsService = {
     return api.get(`/v1/lms/classes/${classId}/analytics`);
   },
 
+  sendAtRiskReminders: (classId: string, data?: { studentIds?: string[]; message?: string }) => {
+    return api.post(`/v1/lms/classes/${classId}/at-risk-reminders`, data || {});
+  },
+
+  getSupervisionSummary: () => {
+    return api.get('/v1/lms/admin/supervision-summary');
+  },
+
   // 6. Lịch học tập & Thông báo
   getMyCalendar: () => {
     return api.get('/v1/lms/my-calendar');
@@ -436,8 +463,8 @@ export const lmsService = {
     return api.get(`/v1/lms/classes/${classId}/announcements`);
   },
 
-  createAnnouncement: (classId: string, data: { title: string; content: string }) => {
-    return api.post(`/v1/lms/classes/${classId}/announcements`, data);
+  createAnnouncement: (classId: string, data: { title: string; content: string; isPinned?: boolean }) => {
+    return api.post(`/v1/lms/classes/${classId}/announcements`, { ...data, classId });
   },
 
   getNotifications: () => {
