@@ -19,6 +19,10 @@ import {
   Trash2,
   FileText,
   Layers,
+  Printer,
+  RefreshCw,
+  Award,
+  Receipt,
 } from 'lucide-react';
 
 interface TuitionTabProps {
@@ -31,9 +35,26 @@ export default function TuitionTab({ user }: TuitionTabProps) {
   const isTeacher = user?.role === 'TEACHER';
   const isStudent = user?.role === 'STUDENT';
 
-  const [activeSubTab, setActiveSubTab] = useState<'invoices' | 'configs'>('invoices');
+  const [activeSubTab, setActiveSubTab] = useState<
+    'invoices' | 'configs' | 'reconciliation' | 'exemptions'
+  >('invoices');
   const [invoices, setInvoices] = useState<any[]>([]);
   const [configs, setConfigs] = useState<any[]>([]);
+  const [payments, setPayments] = useState<any[]>([]);
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState<string>('PENDING');
+  const [loadingPayments, setLoadingPayments] = useState(false);
+  const [reconcilingId, setReconcilingId] = useState<string | null>(null);
+  const [syncingInvoiceId, setSyncingInvoiceId] = useState<string | null>(null);
+  const [receiptData, setReceiptData] = useState<any>(null);
+  const [policyExemptions, setPolicyExemptions] = useState<any[]>([]);
+  const [loadingExemptions, setLoadingExemptions] = useState(false);
+  const [savingExemption, setSavingExemption] = useState(false);
+  const [exemptionForm, setExemptionForm] = useState({
+    policyCode: '',
+    name: '',
+    discountPercent: 10,
+    description: '',
+  });
   const [majors, setMajors] = useState<Major[]>([]);
   const [students, setStudents] = useState<any[]>([]);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
@@ -144,6 +165,44 @@ export default function TuitionTab({ user }: TuitionTabProps) {
     }
   }, [isAdmin]);
 
+  const fetchPayments = useCallback(async () => {
+    if (!isAdmin) return;
+    setLoadingPayments(true);
+    try {
+      const res = await financeService.getPayments(
+        paymentStatusFilter ? { status: paymentStatusFilter } : undefined
+      );
+      const raw = res?.data?.data ?? res?.data;
+      setPayments(Array.isArray(raw) ? raw : []);
+    } catch (err: any) {
+      setPayments([]);
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể tải danh sách giao dịch đối soát.'),
+      });
+    } finally {
+      setLoadingPayments(false);
+    }
+  }, [isAdmin, paymentStatusFilter]);
+
+  const fetchPolicyExemptions = useCallback(async () => {
+    if (!isAdmin) return;
+    setLoadingExemptions(true);
+    try {
+      const res = await financeService.getPolicyExemptions();
+      const raw = res?.data?.data ?? res?.data;
+      setPolicyExemptions(Array.isArray(raw) ? raw : []);
+    } catch (err: any) {
+      setPolicyExemptions([]);
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể tải chính sách miễn giảm học phí.'),
+      });
+    } finally {
+      setLoadingExemptions(false);
+    }
+  }, [isAdmin]);
+
   useEffect(() => {
     if (isTeacher) return;
     fetchInvoices();
@@ -153,7 +212,135 @@ export default function TuitionTab({ user }: TuitionTabProps) {
     if (isTeacher || !isAdmin) return;
     fetchConfigs();
     fetchAdminLookups();
-  }, [isTeacher, isAdmin, fetchConfigs, fetchAdminLookups]);
+    fetchPolicyExemptions();
+  }, [isTeacher, isAdmin, fetchConfigs, fetchAdminLookups, fetchPolicyExemptions]);
+
+  useEffect(() => {
+    if (!isAdmin || isTeacher) return;
+    fetchPayments();
+  }, [isAdmin, isTeacher, fetchPayments]);
+
+  const handleSyncCredits = async (invoiceId: string) => {
+    setSyncingInvoiceId(invoiceId);
+    setMessage(null);
+    try {
+      const res = await financeService.syncInvoiceCredits(invoiceId);
+      setMessage({
+        type: 'success',
+        text: res?.data?.message || 'Đã đồng bộ lại số tín chỉ và miễn giảm cho hóa đơn!',
+      });
+      await fetchInvoices();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể đồng bộ tín chỉ hóa đơn.'),
+      });
+    } finally {
+      setSyncingInvoiceId(null);
+    }
+  };
+
+  const handleConfirmPayment = async (paymentId: string) => {
+    setReconcilingId(paymentId);
+    setMessage(null);
+    try {
+      const res = await financeService.confirmPayment(paymentId);
+      setMessage({
+        type: 'success',
+        text: res?.data?.message || 'Đã xác nhận giao dịch thanh toán và gạch nợ!',
+      });
+      await Promise.all([fetchPayments(), fetchInvoices()]);
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể xác nhận giao dịch.'),
+      });
+    } finally {
+      setReconcilingId(null);
+    }
+  };
+
+  const handleRejectPayment = async (paymentId: string) => {
+    const reason = window.prompt('Nhập lý do từ chối giao dịch thanh toán:');
+    if (reason === null) return;
+    setReconcilingId(paymentId);
+    setMessage(null);
+    try {
+      const res = await financeService.rejectPayment(
+        paymentId,
+        reason.trim() || 'Không tìm thấy giao dịch đối soát hợp lệ'
+      );
+      setMessage({
+        type: 'success',
+        text: res?.data?.message || 'Đã từ chối giao dịch thanh toán.',
+      });
+      await Promise.all([fetchPayments(), fetchInvoices()]);
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể từ chối giao dịch.'),
+      });
+    } finally {
+      setReconcilingId(null);
+    }
+  };
+
+  const handleOpenReceipt = async (paymentId: string) => {
+    setMessage(null);
+    try {
+      const res = await financeService.getPaymentReceipt(paymentId);
+      const data = res?.data?.data ?? res?.data;
+      setReceiptData(data || null);
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể tải biên lai thanh toán.'),
+      });
+    }
+  };
+
+  const handleCreateExemption = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!exemptionForm.policyCode.trim() || !exemptionForm.name.trim()) return;
+    setSavingExemption(true);
+    setMessage(null);
+    try {
+      const res = await financeService.createPolicyExemption({
+        policyCode: exemptionForm.policyCode.trim().toUpperCase(),
+        name: exemptionForm.name.trim(),
+        discountPercent: Number(exemptionForm.discountPercent),
+        description: exemptionForm.description.trim() || undefined,
+      });
+      setMessage({
+        type: 'success',
+        text: res?.data?.message || 'Đã thêm chính sách miễn giảm học phí!',
+      });
+      setExemptionForm({ policyCode: '', name: '', discountPercent: 10, description: '' });
+      await fetchPolicyExemptions();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể tạo chính sách miễn giảm.'),
+      });
+    } finally {
+      setSavingExemption(false);
+    }
+  };
+
+  const handleDeleteExemption = async (id: string) => {
+    if (!window.confirm('Xác nhận xóa chính sách miễn giảm này?')) return;
+    setMessage(null);
+    try {
+      await financeService.deletePolicyExemption(id);
+      setMessage({ type: 'success', text: 'Đã xóa chính sách miễn giảm học phí.' });
+      await fetchPolicyExemptions();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể xóa chính sách miễn giảm.'),
+      });
+    }
+  };
 
   const studentInvoiceSummary = useMemo(() => {
     let totalTuition = 0;
@@ -356,17 +543,50 @@ export default function TuitionTab({ user }: TuitionTabProps) {
 
   const handlePaymentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedInvoice) return;
+    const remaining =
+      selectedInvoice.remainingAmount ??
+      Math.max(0, Number(selectedInvoice.totalAmount || 0) - Number(selectedInvoice.paidAmount || 0));
+    const amount = Number(paymentForm.amount);
+
+    if (!Number.isFinite(amount) || amount <= 0 || amount > remaining) {
+      setMessage({
+        type: 'error',
+        text: `Số tiền thanh toán phải lớn hơn 0 và không vượt quá công nợ còn lại (${formatCurrency(remaining)}).`,
+      });
+      return;
+    }
+
+    if (isStudent && paymentForm.paymentMethod === 'CASH') {
+      setMessage({
+        type: 'error',
+        text: 'Sinh viên không thể tự xác nhận thanh toán tiền mặt. Vui lòng chọn phương thức chuyển khoản / ví điện tử.',
+      });
+      return;
+    }
+
     setPaying(true);
     setMessage(null);
     try {
-      const res = await financeService.processPayment({
-        ...paymentForm,
-        amount: Number(paymentForm.amount),
-        transactionRef: paymentForm.transactionRef?.trim() || undefined,
-      });
+      const res = isStudent
+        ? await financeService.submitStudentPaymentIntent({
+            invoiceId: paymentForm.invoiceId,
+            amount,
+            paymentMethod: paymentForm.paymentMethod as 'BANK_TRANSFER' | 'MOMO' | 'VNPAY',
+            transactionRef: paymentForm.transactionRef?.trim() || undefined,
+          })
+        : await financeService.processPayment({
+            ...paymentForm,
+            amount,
+            transactionRef: paymentForm.transactionRef?.trim() || undefined,
+          });
       setMessage({
         type: 'success',
-        text: res?.data?.message || `Thanh toán thành công cho phiếu #${selectedInvoice.invoiceNumber || selectedInvoice.id}!`,
+        text:
+          res?.data?.message ||
+          (isStudent
+            ? `Đã gửi yêu cầu thanh toán chờ đối soát tài chính cho phiếu #${selectedInvoice.invoiceNumber || selectedInvoice.id}!`
+            : `Gạch nợ thành công cho phiếu #${selectedInvoice.invoiceNumber || selectedInvoice.id}!`),
       });
       setShowPaymentModal(false);
       await fetchInvoices();
@@ -466,16 +686,45 @@ export default function TuitionTab({ user }: TuitionTabProps) {
         </button>
 
         {isAdmin && (
-          <button
-            onClick={() => setActiveSubTab('configs')}
-            className={`px-4 py-2 rounded-xl text-sm font-semibold transition cursor-pointer ${
-              activeSubTab === 'configs'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'
-            }`}
-          >
-            Cấu Hình Đơn Giá Tín Chỉ ({configs.length})
-          </button>
+          <>
+            <button
+              onClick={() => setActiveSubTab('reconciliation')}
+              className={`px-4 py-2 rounded-xl text-sm font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                activeSubTab === 'reconciliation'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'
+              }`}
+            >
+              <span>Đối Soát & Biên Lai</span>
+              {payments.filter((p) => p.status === 'PENDING').length > 0 && (
+                <span className="rounded-full bg-rose-500 text-white text-[10px] px-1.5 py-0.5 font-bold">
+                  {payments.filter((p) => p.status === 'PENDING').length}
+                </span>
+              )}
+            </button>
+
+            <button
+              onClick={() => setActiveSubTab('exemptions')}
+              className={`px-4 py-2 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                activeSubTab === 'exemptions'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'
+              }`}
+            >
+              Miễn Giảm Học Phí ({policyExemptions.length})
+            </button>
+
+            <button
+              onClick={() => setActiveSubTab('configs')}
+              className={`px-4 py-2 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                activeSubTab === 'configs'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'
+              }`}
+            >
+              Cấu Hình Đơn Giá Tín Chỉ ({configs.length})
+            </button>
+          </>
         )}
       </div>
 
@@ -549,8 +798,23 @@ export default function TuitionTab({ user }: TuitionTabProps) {
                             <span className="font-mono text-xs text-gray-500">
                               Phiếu #{inv.invoiceNumber || inv.id.slice(0, 8)}
                             </span>
-                            {renderStatusBadge(inv.status)}
-                          </div>
+                              {inv.status !== 'PAID' && remaining > 0 && (
+                                <span className="text-rose-600 font-semibold">
+                                  Còn nợ: {formatCurrency(remaining)}
+                                </span>
+                              )}
+                              {Number(inv.discountAmount || 0) > 0 && (
+                                <span className="text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded text-[11px] font-semibold">
+                                  Miễn giảm: -{formatCurrency(inv.discountAmount)}
+                                  {inv.discountReason ? ` (${inv.discountReason})` : ''}
+                                </span>
+                              )}
+                              {Number(inv.creditBalance || 0) > 0 && (
+                                <span className="text-sky-700 bg-sky-100 border border-sky-200 px-2 py-0.5 rounded text-[11px] font-semibold">
+                                  Số dư hoàn trả / Bảo lưu: {formatCurrency(inv.creditBalance)}
+                                </span>
+                              )}
+                            </div>
 
                           <div className="flex items-center gap-2">
                             <button
@@ -764,10 +1028,21 @@ export default function TuitionTab({ user }: TuitionTabProps) {
                                   Còn lại: {formatCurrency(remaining)}
                                 </div>
                               )}
+                              {Number(inv.discountAmount || 0) > 0 && (
+                                <div className="text-[11px] text-emerald-700">
+                                  Miễn giảm: -{formatCurrency(inv.discountAmount)}
+                                  {inv.discountReason ? ` (${inv.discountReason})` : ''}
+                                </div>
+                              )}
+                              {Number(inv.creditBalance || 0) > 0 && (
+                                <div className="text-[11px] text-sky-700 font-medium">
+                                  Bảo lưu/Dư: {formatCurrency(inv.creditBalance)}
+                                </div>
+                              )}
                             </td>
                             <td className="py-3.5 px-4">{renderStatusBadge(inv.status)}</td>
                             <td className="py-3.5 px-4 text-right">
-                              <div className="flex items-center justify-end gap-2">
+                              <div className="flex items-center justify-end gap-1.5 flex-wrap">
                                 <button
                                   type="button"
                                   onClick={() => setDetailInvoice(inv)}
@@ -775,6 +1050,20 @@ export default function TuitionTab({ user }: TuitionTabProps) {
                                 >
                                   <FileText className="w-3.5 h-3.5" /> Chi tiết
                                 </button>
+                                {(inv.status === 'UNPAID' || inv.status === 'PARTIAL') && (
+                                  <button
+                                    type="button"
+                                    disabled={syncingInvoiceId === inv.id}
+                                    onClick={() => handleSyncCredits(inv.id)}
+                                    title="Tính lại học phí theo tín chỉ thực tế & chính sách miễn giảm"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <RefreshCw
+                                      className={`w-3.5 h-3.5 ${syncingInvoiceId === inv.id ? 'animate-spin' : ''}`}
+                                    />{' '}
+                                    Đồng Bộ TC
+                                  </button>
+                                )}
                                 {inv.status !== 'PAID' && remaining > 0 && (
                                   <button
                                     onClick={() => openPaymentModal(inv)}
@@ -857,6 +1146,262 @@ export default function TuitionTab({ user }: TuitionTabProps) {
         </div>
       )}
 
+      {/* Reconciliation & Receipts View (Admin) */}
+      {activeSubTab === 'reconciliation' && isAdmin && (
+        <div className="space-y-4">
+          <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-semibold text-gray-700">Lọc trạng thái giao dịch:</span>
+              {(['PENDING', 'CONFIRMED', 'REJECTED', ''] as const).map((st) => (
+                <button
+                  key={st || 'ALL'}
+                  type="button"
+                  onClick={() => setPaymentStatusFilter(st)}
+                  className={`px-3 py-1.5 rounded-lg font-semibold border cursor-pointer transition ${
+                    paymentStatusFilter === st
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
+                  }`}
+                >
+                  {st === 'PENDING'
+                    ? 'Chờ đối soát'
+                    : st === 'CONFIRMED'
+                    ? 'Đã xác nhận'
+                    : st === 'REJECTED'
+                    ? 'Đã từ chối'
+                    : 'Tất cả'}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={fetchPayments}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Làm mới
+            </button>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            {loadingPayments ? (
+              <div className="p-10 text-center text-sm text-gray-500">Đang tải giao dịch thanh toán...</div>
+            ) : payments.length === 0 ? (
+              <div className="p-10 text-center text-sm text-gray-400">
+                Không có giao dịch nào phù hợp với bộ lọc hiện tại.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="bg-gray-50 border-b border-gray-100 text-gray-500 font-semibold text-xs">
+                      <th className="py-3 px-4">Số Biên Lai / Mã GD</th>
+                      <th className="py-3 px-4">Sinh Viên / Hóa Đơn</th>
+                      <th className="py-3 px-4">Số Tiền</th>
+                      <th className="py-3 px-4">Phương Thức</th>
+                      <th className="py-3 px-4">Trạng Thái</th>
+                      <th className="py-3 px-4 text-right">Thao Tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 text-xs">
+                    {payments.map((p: any) => {
+                      const stName =
+                        p.invoice?.student?.user?.profile?.fullName ||
+                        p.student?.user?.profile?.fullName ||
+                        'Sinh viên';
+                      const stCode =
+                        p.invoice?.student?.studentCode || p.student?.studentCode || '';
+                      return (
+                        <tr key={p.id} className="hover:bg-gray-50/50">
+                          <td className="py-3 px-4">
+                            <div className="font-mono font-bold text-gray-900">
+                              {p.receiptNumber || p.id.slice(0, 8)}
+                            </div>
+                            {p.transactionRef && (
+                              <div className="text-[11px] text-gray-500 font-mono">
+                                Ref: {p.transactionRef}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-gray-900">
+                              {stName} {stCode ? `(${stCode})` : ''}
+                            </div>
+                            <div className="text-[11px] text-gray-500">
+                              Phiếu #{p.invoice?.invoiceNumber || p.invoiceId?.slice(0, 8)}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-extrabold text-emerald-700">
+                            {formatCurrency(p.amount)}
+                          </td>
+                          <td className="py-3 px-4 font-medium text-gray-700">{p.paymentMethod}</td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                                p.status === 'CONFIRMED'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : p.status === 'REJECTED'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {p.status === 'CONFIRMED'
+                                ? 'Đã xác nhận'
+                                : p.status === 'REJECTED'
+                                ? 'Từ chối'
+                                : 'Chờ đối soát'}
+                            </span>
+                            {p.rejectReason && (
+                              <div className="text-[11px] text-rose-600 mt-0.5">{p.rejectReason}</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              {p.status === 'PENDING' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={reconcilingId === p.id}
+                                    onClick={() => handleConfirmPayment(p.id)}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                                  >
+                                    Xác Nhận Thu
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={reconcilingId === p.id}
+                                    onClick={() => handleRejectPayment(p.id)}
+                                    className="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-semibold disabled:opacity-50 cursor-pointer"
+                                  >
+                                    Từ Chối
+                                  </button>
+                                </>
+                              )}
+                              {(p.status === 'CONFIRMED' || !p.status) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReceipt(p.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 font-semibold cursor-pointer"
+                                >
+                                  <Receipt className="w-3.5 h-3.5" /> Biên Lai
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Policy Exemptions View (Admin) */}
+      {activeSubTab === 'exemptions' && isAdmin && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <form
+            onSubmit={handleCreateExemption}
+            className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm space-y-3 h-fit"
+          >
+            <div className="flex items-center gap-2 border-b border-gray-100 pb-2.5">
+              <Award className="w-4 h-4 text-blue-600" />
+              <h3 className="text-sm font-bold text-gray-900">Thêm Chính Sách Miễn Giảm</h3>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">Mã chính sách *</label>
+              <input
+                required
+                type="text"
+                placeholder="VD: CON_THUONG_BINH, HO_NGHEO..."
+                value={exemptionForm.policyCode}
+                onChange={(e) => setExemptionForm({ ...exemptionForm, policyCode: e.target.value })}
+                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">Tên chính sách *</label>
+              <input
+                required
+                type="text"
+                placeholder="Miễn giảm 50% học phí diện chính sách"
+                value={exemptionForm.name}
+                onChange={(e) => setExemptionForm({ ...exemptionForm, name: e.target.value })}
+                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">Tỷ lệ miễn giảm (%) *</label>
+              <input
+                required
+                type="number"
+                min={1}
+                max={100}
+                value={exemptionForm.discountPercent}
+                onChange={(e) =>
+                  setExemptionForm({ ...exemptionForm, discountPercent: Number(e.target.value) })
+                }
+                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">Mô tả điều kiện</label>
+              <textarea
+                rows={2}
+                value={exemptionForm.description}
+                onChange={(e) => setExemptionForm({ ...exemptionForm, description: e.target.value })}
+                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={savingExemption}
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {savingExemption ? 'Đang lưu...' : 'Tạo Chính Sách'}
+            </button>
+          </form>
+
+          <div className="lg:col-span-2 bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            {loadingExemptions ? (
+              <div className="p-10 text-center text-sm text-gray-500">Đang tải chính sách miễn giảm...</div>
+            ) : policyExemptions.length === 0 ? (
+              <div className="p-10 text-center text-sm text-gray-400">
+                Chưa có chính sách miễn giảm học phí nào.
+              </div>
+            ) : (
+              <div className="divide-y divide-gray-100">
+                {policyExemptions.map((pol: any) => (
+                  <div key={pol.id} className="p-4 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-bold bg-blue-50 text-blue-700 px-2 py-0.5 rounded">
+                          {pol.policyCode}
+                        </span>
+                        <span className="font-bold text-sm text-gray-900">{pol.name}</span>
+                        <span className="rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-xs font-bold">
+                          Giảm {pol.discountPercent}%
+                        </span>
+                      </div>
+                      {pol.description && <p className="text-xs text-gray-500 mt-1">{pol.description}</p>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteExemption(pol.id)}
+                      className="p-1.5 rounded-lg border border-gray-200 text-gray-500 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      title="Xóa chính sách"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Modal: Chi tiết Hóa đơn */}
       {detailInvoice && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
@@ -914,11 +1459,32 @@ export default function TuitionTab({ user }: TuitionTabProps) {
               <div className="space-y-1.5 text-xs">
                 <h4 className="font-bold text-gray-700">Lịch sử thanh toán</h4>
                 {detailInvoice.payments.map((p: any, idx: number) => (
-                  <div key={idx} className="flex justify-between bg-emerald-50/70 px-3 py-2 rounded-lg text-emerald-900">
-                    <span>
-                      {p.paymentMethod} {p.transactionRef ? `(${p.transactionRef})` : ''}
-                    </span>
-                    <strong>{formatCurrency(p.amount)}</strong>
+                  <div
+                    key={p.id || idx}
+                    className="flex items-center justify-between gap-2 bg-emerald-50/70 px-3 py-2 rounded-lg text-emerald-900"
+                  >
+                    <div>
+                      <span>
+                        {p.paymentMethod} {p.transactionRef ? `(${p.transactionRef})` : ''}
+                      </span>
+                      {p.status && (
+                        <span className="ml-2 text-[10px] font-bold px-1.5 py-0.5 rounded bg-white border border-emerald-200">
+                          {p.status}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <strong>{formatCurrency(p.amount)}</strong>
+                      {p.id && (!p.status || p.status === 'CONFIRMED') && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenReceipt(p.id)}
+                          className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          <Receipt className="w-3 h-3" /> Biên lai
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1202,13 +1768,20 @@ export default function TuitionTab({ user }: TuitionTabProps) {
       )}
 
       {/* Modal: Thanh Toán & Gạch Nợ */}
-      {showPaymentModal && selectedInvoice && (
+      {showPaymentModal && selectedInvoice && (() => {
+        const remainingDebt =
+          selectedInvoice.remainingAmount ??
+          Math.max(
+            0,
+            Number(selectedInvoice.totalAmount || 0) - Number(selectedInvoice.paidAmount || 0)
+          );
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-gray-100">
             <div className="flex justify-between items-center pb-4 border-b border-gray-100">
               <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
                 <CreditCard className="w-5 h-5 text-emerald-600" />
-                Thanh Toán Học Phí #{selectedInvoice.invoiceNumber || selectedInvoice.id.slice(0, 8)}
+                {isStudent ? 'Gửi Yêu Cầu Thanh Toán Trực Tuyến' : 'Xác Nhận Gạch Nợ Học Phí'} #{selectedInvoice.invoiceNumber || selectedInvoice.id.slice(0, 8)}
               </h3>
               <button onClick={() => setShowPaymentModal(false)} className="text-gray-400 hover:text-gray-600">
                 <X className="w-5 h-5" />
@@ -1228,14 +1801,7 @@ export default function TuitionTab({ user }: TuitionTabProps) {
                 <div className="flex justify-between text-gray-600">
                   <span>Số tiền còn nợ:</span>
                   <strong className="text-emerald-700 text-sm">
-                    {formatCurrency(
-                      selectedInvoice.remainingAmount ??
-                        Math.max(
-                          0,
-                          Number(selectedInvoice.totalAmount || 0) -
-                            Number(selectedInvoice.paidAmount || 0)
-                        )
-                    )}
+                    {formatCurrency(remainingDebt)}
                   </strong>
                 </div>
               </div>
@@ -1246,6 +1812,7 @@ export default function TuitionTab({ user }: TuitionTabProps) {
                   required
                   type="number"
                   min={1}
+                  max={remainingDebt > 0 ? remainingDebt : undefined}
                   value={paymentForm.amount}
                   onChange={(e) => setPaymentForm({ ...paymentForm, amount: Number(e.target.value) })}
                   className="w-full px-3 py-2 border border-gray-200 rounded-xl"
@@ -1262,7 +1829,7 @@ export default function TuitionTab({ user }: TuitionTabProps) {
                   <option value="BANK_TRANSFER">Chuyển khoản Ngân hàng (Bank Transfer)</option>
                   <option value="VNPAY">Cổng VNPAY</option>
                   <option value="MOMO">Ví MoMo</option>
-                  <option value="CASH">Tiền mặt tại phòng Tài Vụ</option>
+                  {isAdmin && <option value="CASH">Tiền mặt tại phòng Tài Vụ</option>}
                 </select>
               </div>
 
@@ -1287,13 +1854,104 @@ export default function TuitionTab({ user }: TuitionTabProps) {
                 </button>
                 <button
                   type="submit"
-                  disabled={paying}
+                  disabled={paying || remainingDebt <= 0}
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-medium shadow-sm cursor-pointer"
                 >
-                  {paying ? 'Đang xử lý...' : 'Xác Nhận Thanh Toán'}
+                  {paying
+                    ? 'Đang xử lý...'
+                    : isStudent
+                    ? 'Gửi Lệnh Thanh Toán Chờ Đối Soát'
+                    : 'Xác Nhận Gạch Nợ'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+        );
+      })()}
+
+      {/* Modal: Biên Lai Thanh Toán In Ấn (Official Receipt) */}
+      {receiptData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-gray-200 space-y-4">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Receipt className="w-5 h-5 text-emerald-600" />
+                <h3 className="text-base font-bold text-gray-900">Biên Lai Thu Học Phí</h3>
+              </div>
+              <button
+                onClick={() => setReceiptData(null)}
+                className="text-gray-400 hover:text-gray-600 cursor-pointer print:hidden"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs bg-gray-50 p-4 rounded-xl border border-gray-200">
+              <div className="flex justify-between">
+                <span className="text-gray-500">Số biên lai:</span>
+                <strong className="font-mono text-gray-900">
+                  {receiptData.receiptNumber || receiptData.id}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Phiếu báo học phí:</span>
+                <strong className="font-mono">
+                  #{receiptData.invoice?.invoiceNumber || receiptData.invoiceNumber || '—'}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Sinh viên:</span>
+                <strong>
+                  {receiptData.student?.fullName ||
+                    receiptData.invoice?.student?.user?.profile?.fullName ||
+                    'Sinh viên'}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Phương thức:</span>
+                <strong>{receiptData.paymentMethod}</strong>
+              </div>
+              {receiptData.transactionRef && (
+                <div className="flex justify-between">
+                  <span className="text-gray-500">Mã giao dịch:</span>
+                  <strong className="font-mono">{receiptData.transactionRef}</strong>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-gray-500">Ngày xác nhận:</span>
+                <strong>
+                  {receiptData.paidAt || receiptData.confirmedAt || receiptData.createdAt
+                    ? new Date(
+                        receiptData.paidAt || receiptData.confirmedAt || receiptData.createdAt
+                      ).toLocaleString('vi-VN')
+                    : '—'}
+                </strong>
+              </div>
+              <div className="pt-2 border-t border-gray-200 flex justify-between text-sm">
+                <span className="font-bold text-gray-700">Số tiền đã thu:</span>
+                <strong className="text-emerald-700 font-extrabold">
+                  {formatCurrency(receiptData.amount)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 print:hidden">
+              <button
+                type="button"
+                onClick={() => setReceiptData(null)}
+                className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Printer className="w-4 h-4" /> In Biên Lai
+              </button>
+            </div>
           </div>
         </div>
       )}

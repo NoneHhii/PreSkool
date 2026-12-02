@@ -5,6 +5,8 @@ import {
   type LmsModuleData,
   type MaterialData,
 } from '../../../../services/lms.service';
+import { fileService } from '../../../../services/file.service';
+import { getApiErrorMessage } from '../../../../utils/apiError';
 import {
   BookOpen,
   FileText,
@@ -54,6 +56,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
   const isStudent = user?.role === 'STUDENT';
   const { toast, showToast, clearToast } = useLmsToast();
   const [submitting, setSubmitting] = useState(false);
+  const [uploadingFile, setUploadingFile] = useState(false);
   const [selectedFileName, setSelectedFileName] = useState('');
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
@@ -164,24 +167,24 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         progressPercent: 100,
         isCompleted: true,
       });
-    } catch {
-      // Demo fallback
-    }
 
-    updateModulesState((prev) =>
-      prev.map((mod) => {
-        if (mod.id === moduleId && mod.materials) {
-          return {
-            ...mod,
-            materials: mod.materials.map((mat) =>
-              mat.id === materialId ? { ...mat, isCompleted: true, progressPercent: 100 } : mat
-            ),
-          };
-        }
-        return mod;
-      })
-    );
-    showToast('Đã đánh dấu hoàn thành học liệu.');
+      updateModulesState((prev) =>
+        prev.map((mod) => {
+          if (mod.id === moduleId && mod.materials) {
+            return {
+              ...mod,
+              materials: mod.materials.map((mat) =>
+                mat.id === materialId ? { ...mat, isCompleted: true, progressPercent: 100 } : mat
+              ),
+            };
+          }
+          return mod;
+        })
+      );
+      showToast('Đã đánh dấu hoàn thành học liệu.');
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể cập nhật tiến độ học liệu.'), 'error');
+    }
   };
 
   const handleDeleteMaterial = (moduleId: string, materialId: string) => {
@@ -193,22 +196,21 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         setConfirmState((prev) => ({ ...prev, open: false }));
         try {
           await lmsService.deleteMaterial(materialId);
-        } catch {
-          // Demo fallback
+          updateModulesState((prev) =>
+            prev.map((mod) => {
+              if (mod.id === moduleId && mod.materials) {
+                return {
+                  ...mod,
+                  materials: mod.materials.filter((mat) => mat.id !== materialId),
+                };
+              }
+              return mod;
+            })
+          );
+          showToast('Đã xóa học liệu thành công.');
+        } catch (err: any) {
+          showToast(getApiErrorMessage(err, 'Không thể xóa học liệu.'), 'error');
         }
-
-        updateModulesState((prev) =>
-          prev.map((mod) => {
-            if (mod.id === moduleId && mod.materials) {
-              return {
-                ...mod,
-                materials: mod.materials.filter((mat) => mat.id !== materialId),
-              };
-            }
-            return mod;
-          })
-        );
-        showToast('Đã xóa học liệu thành công.');
       },
     });
   };
@@ -219,15 +221,15 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     setSubmitting(true);
     try {
       await lmsService.updateSyllabus(classId, syllabusForm);
-    } catch {
-      // Demo fallback
+      setSyllabus(syllabusForm);
+      onUpdateSyllabus?.(syllabusForm);
+      setShowSyllabusModal(false);
+      showToast('Đã cập nhật đề cương chi tiết học phần.');
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể cập nhật đề cương chi tiết.'), 'error');
     } finally {
       setSubmitting(false);
     }
-    setSyllabus(syllabusForm);
-    onUpdateSyllabus?.(syllabusForm);
-    setShowSyllabusModal(false);
-    showToast('Đã cập nhật đề cương chi tiết học phần.');
   };
 
   const handleOpenCreateModuleModal = () => {
@@ -259,11 +261,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
           title: moduleTitle.trim(),
           description: moduleDesc.trim(),
         };
-        try {
-          await lmsService.updateModule(editingModuleId, payload);
-        } catch {
-          // Demo fallback
-        }
+        await lmsService.updateModule(editingModuleId, payload);
         updateModulesState((prev) =>
           prev.map((m) => (m.id === editingModuleId ? { ...m, ...payload } : m))
         );
@@ -275,7 +273,14 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         return;
       }
 
-      const newMod: LmsModuleData = {
+      const res = await lmsService.createModule({
+        classId,
+        title: moduleTitle.trim(),
+        description: moduleDesc.trim(),
+        week: modules.length + 1,
+        materials: [],
+      });
+      const newMod: LmsModuleData = res?.data?.data || res?.data || {
         id: `mod-${Date.now()}`,
         classId,
         title: moduleTitle.trim(),
@@ -284,13 +289,6 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         materials: [],
       };
 
-      try {
-        const res = await lmsService.createModule(newMod);
-        if (res?.data?.id) newMod.id = res.data.id;
-      } catch {
-        // Demo fallback
-      }
-
       updateModulesState((prev) => [...prev, newMod]);
       setExpandedModules((prev) => ({ ...prev, [newMod.id!]: true }));
       setModuleTitle('');
@@ -298,6 +296,8 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       setShowModuleModal(false);
       showToast('Đã thêm tuần học mới thành công.');
       onRefresh?.();
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể lưu tuần học.'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -325,7 +325,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     setShowMaterialModal(true);
   };
 
-  const handleSelectDeviceFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleSelectDeviceFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setSelectedFileName(file.name);
@@ -341,27 +341,25 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         : 'PDF';
 
     const baseTitle = file.name.replace(/\.[^/.]+$/, '');
-    if (file.size <= 2 * 1024 * 1024) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-        setMaterialForm((prev) => ({
-          ...prev,
-          title: prev.title.trim() ? prev.title : baseTitle,
-          type: detectedType,
-          url: dataUrl,
-        }));
-      };
-      reader.readAsDataURL(file);
-    } else {
-      const objectUrl = URL.createObjectURL(file);
+    setUploadingFile(true);
+    try {
+      const res = await fileService.uploadFile(file, 'LMS_MATERIAL');
+      const uploadedUrl = res?.data?.url;
+      if (!uploadedUrl) {
+        showToast('Máy chủ không trả về đường dẫn tệp sau khi tải lên.', 'error');
+        return;
+      }
       setMaterialForm((prev) => ({
         ...prev,
         title: prev.title.trim() ? prev.title : baseTitle,
         type: detectedType,
-        url: objectUrl,
+        url: uploadedUrl,
       }));
-      showToast('File > 2MB được gắn tạm trong phiên hiện tại (lưu vĩnh viễn cần API upload Backend).', 'info');
+      showToast(`Đã tải lên máy chủ tệp "${file.name}".`);
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể tải tệp học liệu lên máy chủ.'), 'error');
+    } finally {
+      setUploadingFile(false);
     }
   };
 
@@ -381,11 +379,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
           title: materialForm.title.trim(),
           url: materialForm.url.trim(),
         };
-        try {
-          await lmsService.updateMaterial(editingMaterialId, payload);
-        } catch {
-          // Demo fallback
-        }
+        await lmsService.updateMaterial(editingMaterialId, payload);
         updateModulesState((prev) =>
           prev.map((m) => {
             if (m.id === selectedModuleId) {
@@ -407,22 +401,19 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         return;
       }
 
-      const newMat: MaterialData = {
+      const payload: MaterialData = {
         ...materialForm,
         title: materialForm.title.trim(),
         url: materialForm.url.trim(),
-        id: `mat-${Date.now()}`,
         moduleId: selectedModuleId,
+      };
+      const res = await lmsService.createMaterial(selectedModuleId, payload);
+      const newMat: MaterialData = res?.data?.data || res?.data || {
+        ...payload,
+        id: `mat-${Date.now()}`,
         isCompleted: false,
         progressPercent: 0,
       };
-
-      try {
-        const res = await lmsService.createMaterial(selectedModuleId, newMat);
-        if (res?.data?.id) newMat.id = res.data.id;
-      } catch {
-        // Demo fallback
-      }
 
       updateModulesState((prev) =>
         prev.map((m) => {
@@ -440,6 +431,8 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       setMaterialForm(defaultMaterialForm());
       setShowMaterialModal(false);
       showToast('Đã thêm học liệu mới thành công.');
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể lưu học liệu.'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -454,11 +447,11 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         setConfirmState((prev) => ({ ...prev, open: false }));
         try {
           await lmsService.deleteModule(moduleId);
-        } catch {
-          // fallback
+          updateModulesState((prev) => prev.filter((m) => m.id !== moduleId));
+          showToast('Đã xóa tuần học thành công.');
+        } catch (err: any) {
+          showToast(getApiErrorMessage(err, 'Không thể xóa tuần học.'), 'error');
         }
-        updateModulesState((prev) => prev.filter((m) => m.id !== moduleId));
-        showToast('Đã xóa tuần học thành công.');
       },
     });
   };
@@ -1060,15 +1053,18 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                   <div className="flex items-center gap-2 text-gray-600 truncate">
                     <Upload className="h-4 w-4 text-blue-600 shrink-0" />
                     <span className="truncate">
-                      {selectedFileName || 'Chọn file PDF, DOCX, PPTX, Video từ máy...'}
+                      {uploadingFile
+                        ? 'Đang tải tệp lên máy chủ...'
+                        : selectedFileName || 'Chọn file PDF, DOCX, PPTX, Video từ máy...'}
                     </span>
                   </div>
                   <span className="rounded-lg bg-white border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-700 shrink-0">
-                    Chọn file
+                    {uploadingFile ? 'Đang tải...' : 'Chọn file'}
                   </span>
                   <input
                     type="file"
                     accept=".pdf,.doc,.docx,.ppt,.pptx,.mp4,.webm,.zip"
+                    disabled={uploadingFile}
                     onChange={handleSelectDeviceFile}
                     className="hidden"
                   />

@@ -5,7 +5,7 @@ import {
   type Department,
   type Faculty,
 } from '../../../services/academic.service';
-import { BookOpen, AlertCircle, CheckCircle, X, Edit2, GitBranch } from 'lucide-react';
+import { BookOpen, AlertCircle, CheckCircle, X, Edit2, GitBranch, Trash2 } from 'lucide-react';
 import PageHeader from '../../../components/common/PageHeader';
 import DataTable, { type Column, type DataTableFilter } from '../../../components/common/DataTable';
 import StatusBadge from '../../../components/common/StatusBadge';
@@ -29,8 +29,11 @@ export default function CoursesTab() {
     code: '',
     name: '',
     credits: 3,
+    theoryCredits: 2,
+    practiceCredits: 1,
     departmentId: '',
     description: '',
+    prerequisites: [] as string[],
   });
   const [submitLoading, setSubmitLoading] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -91,24 +94,56 @@ export default function CoursesTab() {
   const openCreateModal = () => {
     setEditingCourse(null);
     setSelectedFormFacultyId('');
-    setFormData({ code: '', name: '', credits: 3, departmentId: '', description: '' });
+    setFormData({
+      code: '',
+      name: '',
+      credits: 3,
+      theoryCredits: 2,
+      practiceCredits: 1,
+      departmentId: '',
+      description: '',
+      prerequisites: [],
+    });
     setModalError(null);
     setShowModal(true);
   };
 
   const openEditModal = (course: Course) => {
     const dept = resolveDepartment(course);
+    const total = Number(course.credits || 3);
+    const theory =
+      course.theoryCredits !== undefined ? Number(course.theoryCredits) : Math.max(0, total);
+    const practice =
+      course.practiceCredits !== undefined ? Number(course.practiceCredits) : 0;
     setEditingCourse(course);
     setSelectedFormFacultyId(dept?.facultyId || '');
     setFormData({
       code: course.code,
       name: course.name,
-      credits: course.credits,
+      credits: total,
+      theoryCredits: theory,
+      practiceCredits: practice,
       departmentId: course.departmentId || dept?.id || '',
       description: course.description || '',
+      prerequisites: Array.isArray(course.prerequisites) ? course.prerequisites : [],
     });
     setModalError(null);
     setShowModal(true);
+  };
+
+  const handleDeleteCourse = async (course: Course) => {
+    if (!window.confirm(`Xóa môn học "${course.code} - ${course.name}"?`)) return;
+    setMessage(null);
+    try {
+      await academicService.deleteCourse(course.id);
+      setMessage({ type: 'success', text: `Đã xóa môn học ${course.code}.` });
+      fetchData();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, `Không thể xóa môn học ${course.code}.`),
+      });
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -123,6 +158,12 @@ export default function CoursesTab() {
       setModalError(`Tên môn học "${duplicateCourseName.name}" đã tồn tại (mã ${duplicateCourseName.code}).`);
       return;
     }
+    if (Number(formData.theoryCredits) + Number(formData.practiceCredits) !== Number(formData.credits)) {
+      setModalError(
+        `Tổng Tín chỉ Lý thuyết (${formData.theoryCredits}) + Thực hành (${formData.practiceCredits}) phải bằng Tổng số Tín chỉ (${formData.credits}).`
+      );
+      return;
+    }
 
     setSubmitLoading(true);
     setMessage(null);
@@ -131,6 +172,10 @@ export default function CoursesTab() {
         ...formData,
         code: formData.code.trim(),
         name: formData.name.trim().replace(/\s+/g, ' '),
+        credits: Number(formData.credits),
+        theoryCredits: Number(formData.theoryCredits),
+        practiceCredits: Number(formData.practiceCredits),
+        prerequisites: formData.prerequisites,
         departmentId: formData.departmentId || undefined,
       };
       if (editingCourse) {
@@ -209,13 +254,25 @@ export default function CoursesTab() {
     },
     {
       key: 'credits',
-      header: 'Số Tín Chỉ',
+      header: 'Tín Chỉ (LT/TH)',
       sortable: true,
       sortValue: (row) => row.credits,
       render: (row) => (
-        <span className="inline-flex items-center rounded-md bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-          {row.credits} Tín chỉ
-        </span>
+        <div>
+          <span className="inline-flex items-center rounded-md bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+            {row.credits} TC
+          </span>
+          {(row.theoryCredits !== undefined || row.practiceCredits !== undefined) && (
+            <div className="text-[10px] text-gray-400 mt-0.5">
+              {row.theoryCredits ?? row.credits} LT • {row.practiceCredits ?? 0} TH
+            </div>
+          )}
+          {row.prerequisites && row.prerequisites.length > 0 && (
+            <div className="text-[10px] font-mono text-amber-700 mt-0.5">
+              TQ: {row.prerequisites.join(', ')}
+            </div>
+          )}
+        </div>
       ),
     },
     {
@@ -232,14 +289,24 @@ export default function CoursesTab() {
       key: 'actions',
       header: 'Thao Tác',
       render: (row) => (
-        <button
-          type="button"
-          onClick={() => openEditModal(row)}
-          className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 transition cursor-pointer"
-        >
-          <Edit2 className="h-3.5 w-3.5" />
-          <span>Sửa</span>
-        </button>
+        <div className="inline-flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openEditModal(row)}
+            className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 transition cursor-pointer"
+          >
+            <Edit2 className="h-3.5 w-3.5" />
+            <span>Sửa</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleDeleteCourse(row)}
+            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+            title="Xóa môn học"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
       ),
     },
   ];
@@ -356,17 +423,103 @@ export default function CoursesTab() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-gray-700">Số Tín Chỉ *</label>
+                  <label className="text-xs font-semibold text-gray-700">Tổng Số Tín Chỉ *</label>
                   <input
                     required
                     value={formData.credits}
-                    onChange={(e) => setFormData({ ...formData, credits: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const nextCredits = Number(e.target.value);
+                      setFormData((prev) => ({
+                        ...prev,
+                        credits: nextCredits,
+                        theoryCredits: Math.max(0, nextCredits - prev.practiceCredits),
+                      }));
+                    }}
                     type="number"
                     min={1}
                     max={10}
                     className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-gray-700">Tín Chỉ Lý Thuyết *</label>
+                  <input
+                    required
+                    type="number"
+                    min={0}
+                    max={10}
+                    value={formData.theoryCredits}
+                    onChange={(e) =>
+                      setFormData({ ...formData, theoryCredits: Number(e.target.value) })
+                    }
+                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-gray-700">Tín Chỉ Thực Hành *</label>
+                  <input
+                    required
+                    type="number"
+                    min={0}
+                    max={10}
+                    value={formData.practiceCredits}
+                    onChange={(e) =>
+                      setFormData({ ...formData, practiceCredits: Number(e.target.value) })
+                    }
+                    className="w-full rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-gray-700">
+                  Học Phần Tiên Quyết (Tùy chọn)
+                </label>
+                <div className="flex flex-wrap gap-1.5 mb-1.5">
+                  {formData.prerequisites.map((code) => (
+                    <span
+                      key={code}
+                      className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-mono font-semibold text-amber-800"
+                    >
+                      {code}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            prerequisites: prev.prerequisites.filter((p) => p !== code),
+                          }))
+                        }
+                        className="text-amber-600 hover:text-rose-600 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <SearchableSelect
+                  minItemsForSearch={0}
+                  value=""
+                  onChange={(code) => {
+                    if (!code) return;
+                    setFormData((prev) =>
+                      prev.prerequisites.includes(code)
+                        ? prev
+                        : { ...prev, prerequisites: [...prev.prerequisites, code] }
+                    );
+                  }}
+                  placeholder="+ Thêm môn tiên quyết..."
+                  searchPlaceholder="Gõ mã hoặc tên môn tiên quyết..."
+                  options={courses
+                    .filter((c) => c.id !== editingCourse?.id && !formData.prerequisites.includes(c.code))
+                    .map((c) => ({
+                      value: c.code,
+                      label: `${c.code} - ${c.name}`,
+                    }))}
+                />
               </div>
 
               <div className="space-y-1.5">

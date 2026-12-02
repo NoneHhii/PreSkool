@@ -302,12 +302,50 @@ export default function Profile() {
                           </div>
                           <div>
                             <span className="text-gray-400 block">Trạng thái học vụ</span>
-                            <span className="inline-flex mt-0.5 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 border border-emerald-200">
-                              {profile.student.status === 'STUDYING'
+                            <span
+                              className={`inline-flex mt-0.5 rounded-full px-2 py-0.5 text-[11px] font-bold border ${
+                                profile.student.status === 'ACTIVE' || profile.student.status === 'STUDYING'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : profile.student.status === 'SUSPENDED'
+                                  ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                  : profile.student.status === 'DROPPED'
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : 'bg-blue-50 text-blue-700 border-blue-200'
+                              }`}
+                            >
+                              {profile.student.status === 'ACTIVE' || profile.student.status === 'STUDYING'
                                 ? 'Đang theo học'
-                                : profile.student.status || 'Đang học'}
+                                : profile.student.status === 'SUSPENDED'
+                                ? 'Bảo lưu / Tạm nghỉ'
+                                : profile.student.status === 'DROPPED'
+                                ? 'Thôi học'
+                                : profile.student.status === 'GRADUATED'
+                                ? 'Đã tốt nghiệp'
+                                : profile.student.status || 'Đang theo học'}
                             </span>
                           </div>
+                          {profile.student.homeroomClass?.advisor && (
+                            <div>
+                              <span className="text-gray-400 block">Cố vấn học tập</span>
+                              <span className="font-semibold text-gray-900">
+                                {profile.student.homeroomClass.advisor.fullName || 'Cố vấn'}
+                                {profile.student.homeroomClass.advisor.teacherCode
+                                  ? ` (${profile.student.homeroomClass.advisor.teacherCode})`
+                                  : ''}
+                              </span>
+                              {(profile.student.homeroomClass.advisor.email ||
+                                profile.student.homeroomClass.advisor.phone) && (
+                                <span className="block text-[11px] text-gray-500 mt-0.5">
+                                  {[
+                                    profile.student.homeroomClass.advisor.email,
+                                    profile.student.homeroomClass.advisor.phone,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' • ')}
+                                </span>
+                              )}
+                            </div>
+                          )}
                           {profile.student.enrollmentDate && (
                             <div>
                               <span className="text-gray-400 block">Ngày nhập học</span>

@@ -39,8 +39,9 @@ export default function FacultiesTab() {
   const [selectedFacultyId, setSelectedFacultyId] = useState<string>('');
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Create Faculty Modal
+  // Create / Edit Faculty Modal
   const [showFacultyModal, setShowFacultyModal] = useState(false);
+  const [editingFaculty, setEditingFaculty] = useState<Faculty | null>(null);
   const [facultyForm, setFacultyForm] = useState({ code: '', name: '', description: '' });
   const [facultySubmitLoading, setFacultySubmitLoading] = useState(false);
   const [facultyModalError, setFacultyModalError] = useState<string | null>(null);
@@ -120,14 +121,22 @@ export default function FacultiesTab() {
   const duplicateFacultyCode = useMemo(() => {
     const code = normalizeCode(facultyForm.code);
     if (!code) return null;
-    return faculties.find((f) => normalizeCode(f.code || '') === code) || null;
-  }, [faculties, facultyForm.code]);
+    return (
+      faculties.find(
+        (f) => f.id !== editingFaculty?.id && normalizeCode(f.code || '') === code
+      ) || null
+    );
+  }, [faculties, editingFaculty?.id, facultyForm.code]);
 
   const duplicateFacultyName = useMemo(() => {
     const name = normalizeName(facultyForm.name);
     if (!name) return null;
-    return faculties.find((f) => normalizeName(f.name || '') === name) || null;
-  }, [faculties, facultyForm.name]);
+    return (
+      faculties.find(
+        (f) => f.id !== editingFaculty?.id && normalizeName(f.name || '') === name
+      ) || null
+    );
+  }, [faculties, editingFaculty?.id, facultyForm.name]);
 
   const duplicateDeptCode = useMemo(() => {
     const code = normalizeCode(deptForm.code);
@@ -152,11 +161,39 @@ export default function FacultiesTab() {
   }, [departments, editingDept?.id, deptForm.facultyId, deptForm.name]);
 
   const openCreateFacultyModal = () => {
+    setEditingFaculty(null);
+    setFacultyForm({ code: '', name: '', description: '' });
     setFacultyModalError(null);
     setShowFacultyModal(true);
   };
 
-  // Create Faculty
+  const openEditFacultyModal = (fac: Faculty) => {
+    setEditingFaculty(fac);
+    setFacultyForm({
+      code: fac.code,
+      name: fac.name,
+      description: fac.description || '',
+    });
+    setFacultyModalError(null);
+    setShowFacultyModal(true);
+  };
+
+  const handleDeleteFaculty = async (fac: Faculty) => {
+    if (!window.confirm(`Xóa Khoa "${fac.name} (${fac.code})"?`)) return;
+    setMessage(null);
+    try {
+      await academicService.deleteFaculty(fac.id);
+      setMessage({ type: 'success', text: `Đã xóa Khoa ${fac.name}.` });
+      fetchData();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, `Không thể xóa Khoa ${fac.name}.`),
+      });
+    }
+  };
+
+  // Create / Update Faculty
   const handleCreateFaculty = async (e: React.FormEvent) => {
     e.preventDefault();
     setFacultyModalError(null);
@@ -182,13 +219,19 @@ export default function FacultiesTab() {
         code: facultyForm.code.trim(),
         name: facultyForm.name.trim().replace(/\s+/g, ' '),
       };
-      await academicService.createFaculty(payload);
-      setMessage({ type: 'success', text: 'Tạo Khoa mới thành công!' });
+      if (editingFaculty) {
+        await academicService.updateFaculty(editingFaculty.id, payload);
+        setMessage({ type: 'success', text: `Đã cập nhật Khoa ${payload.name}!` });
+      } else {
+        await academicService.createFaculty(payload);
+        setMessage({ type: 'success', text: 'Tạo Khoa mới thành công!' });
+      }
       setFacultyForm({ code: '', name: '', description: '' });
+      setEditingFaculty(null);
       setShowFacultyModal(false);
       fetchData();
     } catch (err: any) {
-      setFacultyModalError(getApiErrorMessage(err, 'Không thể tạo Khoa'));
+      setFacultyModalError(getApiErrorMessage(err, 'Không thể lưu thông tin Khoa'));
     } finally {
       setFacultySubmitLoading(false);
     }
@@ -204,6 +247,13 @@ export default function FacultiesTab() {
   const handleSaveLeadership = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!leadershipFaculty) return;
+    if (deanId && viceDeanId && deanId === viceDeanId) {
+      setMessage({
+        type: 'error',
+        text: 'Trưởng Khoa và Phó Khoa không được là cùng một giảng viên.',
+      });
+      return;
+    }
     setLeadershipSaving(true);
     setMessage(null);
     try {
@@ -440,7 +490,23 @@ export default function FacultiesTab() {
             className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100 transition cursor-pointer"
           >
             <Crown className="h-3.5 w-3.5 text-amber-600" />
-            <span>Chỉ định Lãnh đạo Khoa</span>
+            <span>Lãnh đạo</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openEditFacultyModal(row)}
+            className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-medium text-gray-700 hover:bg-blue-50 hover:text-blue-600 transition cursor-pointer"
+            title="Chỉnh sửa Khoa"
+          >
+            <Edit2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleDeleteFaculty(row)}
+            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+            title="Xóa Khoa"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
       ),

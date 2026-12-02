@@ -1,4 +1,6 @@
 import axios, { type InternalAxiosRequestConfig } from 'axios';
+import { clearScopedAppStorage } from '../utils/authStorage';
+import { updateSocketAuthToken } from './socket';
 
 const getBaseURL = () => {
   if (
@@ -23,9 +25,7 @@ const api = axios.create({
 });
 
 const clearAuthAndRedirect = () => {
-  localStorage.removeItem('token');
-  localStorage.removeItem('refreshToken');
-  localStorage.removeItem('user');
+  clearScopedAppStorage();
   if (typeof window !== 'undefined' && window.location.pathname !== '/') {
     window.location.assign('/');
   }
@@ -95,6 +95,7 @@ api.interceptors.response.use(
               if (newRefreshToken) {
                 localStorage.setItem('refreshToken', newRefreshToken);
               }
+              updateSocketAuthToken(newAccessToken);
               return newAccessToken;
             })
             .finally(() => {

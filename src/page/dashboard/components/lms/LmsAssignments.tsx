@@ -6,6 +6,8 @@ import {
   type SubmissionData,
   type GradeSubmissionData,
 } from '../../../../services/lms.service';
+import { fileService } from '../../../../services/file.service';
+import { getApiErrorMessage } from '../../../../utils/apiError';
 import {
   FileText,
   Clock,
@@ -47,6 +49,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
   const { toast, showToast, clearToast } = useLmsToast();
   const [submitting, setSubmitting] = useState(false);
+  const [uploadingSubmissionFile, setUploadingSubmissionFile] = useState(false);
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
     title: string;
@@ -242,36 +245,16 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
 
     setSubmitting(true);
     try {
-      try {
-        await lmsService.submitAssignment(selectedAssignment.id!, submitForm);
-      } catch {
-        // Demo fallback
-      }
-
-      if (selectedAssignment.id) {
-        const existing = getLocalSubmissions(selectedAssignment.id);
-        const studentCode = user?.studentCode || user?.code || user?.username || 'SV';
-        const studentName = user?.profile?.fullName || user?.fullName || user?.username || 'Sinh viên';
-        const newSub = {
-          id: `sub-${user?.id || Date.now()}`,
-          studentName,
-          studentCode,
-          submittedAt: new Date().toISOString(),
-          fileUrl: submitForm.fileUrl,
-          linkUrl: submitForm.linkUrl,
-          onlineText: submitForm.onlineText,
-          comments: submitForm.comments,
-          score: null,
-        };
-        const updatedSubs = [newSub, ...existing.filter((s) => s.id !== newSub.id)];
-        localStorage.setItem(`lms_submissions_${selectedAssignment.id}`, JSON.stringify(updatedSubs));
-      }
+      await lmsService.submitAssignment(selectedAssignment.id!, submitForm);
 
       updateAssignmentsState((prev) =>
         prev.map((a) => (a.id === selectedAssignment.id ? { ...a, isSubmitted: true } : a))
       );
       showToast('Nộp bài tập thành công! Hệ thống đã ghi nhận bài nộp và cập nhật trạng thái.');
       setShowSubmitModal(false);
+      onRefresh?.();
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể nộp bài tập.'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -282,22 +265,17 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     if (!selectedSubmissionId || submitting) return;
     setSubmitting(true);
     try {
-      try {
-        await lmsService.gradeSubmission(selectedSubmissionId, gradingForm);
-      } catch {
-        // fallback
-      }
+      await lmsService.gradeSubmission(selectedSubmissionId, gradingForm);
       const updatedSubs = submissionsList.map((s) =>
         s.id === selectedSubmissionId
           ? { ...s, score: gradingForm.score, feedback: gradingForm.feedback, rubricScores: gradingForm.rubricScores }
           : s
       );
       setSubmissionsList(updatedSubs);
-      if (selectedAssignment?.id) {
-        localStorage.setItem(`lms_submissions_${selectedAssignment.id}`, JSON.stringify(updatedSubs));
-      }
       showToast(`Đã lưu điểm thành công: ${gradingForm.score}/${selectedAssignment?.maxScore || 10}!`);
       setShowGradingModal(false);
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể chấm điểm bài nộp.'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -341,11 +319,11 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
         setConfirmState((prev) => ({ ...prev, open: false }));
         try {
           await lmsService.deleteAssignment(assId);
-        } catch {
-          // fallback
+          updateAssignmentsState((prev) => prev.filter((a) => a.id !== assId));
+          showToast('Đã xóa bài tập thành công.');
+        } catch (err: any) {
+          showToast(getApiErrorMessage(err, 'Không thể xóa bài tập.'), 'error');
         }
-        updateAssignmentsState((prev) => prev.filter((a) => a.id !== assId));
-        showToast('Đã xóa bài tập thành công.');
       },
     });
   };
@@ -356,11 +334,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     setSubmitting(true);
     try {
       if (editingAssignmentId) {
-        try {
-          await lmsService.updateAssignment(editingAssignmentId, createForm);
-        } catch {
-          // fallback
-        }
+        await lmsService.updateAssignment(editingAssignmentId, createForm);
         updateAssignmentsState((prev) =>
           prev.map((a) => (a.id === editingAssignmentId ? { ...a, ...createForm, classId } : a))
         );
@@ -372,23 +346,20 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
         return;
       }
 
-      const newAss: AssignmentData = {
+      const res = await lmsService.createAssignment({ ...createForm, classId });
+      const created: AssignmentData = res?.data?.data || res?.data || {
         ...createForm,
         classId,
         id: `ass-${Date.now()}`,
         isSubmitted: false,
       };
-      try {
-        const res = await lmsService.createAssignment(newAss);
-        if (res?.data?.id) newAss.id = res.data.id;
-      } catch {
-        // fallback
-      }
-      updateAssignmentsState((prev) => [newAss, ...prev]);
+      updateAssignmentsState((prev) => [created, ...prev]);
       setCreateForm(defaultCreateForm());
       setShowCreateModal(false);
       showToast('Đã giao bài tập mới thành công.');
       onRefresh?.();
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể lưu bài tập.'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -618,10 +589,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
 
                   {isAdminAuditor ? (
                     <button
-                      onClick={() => {
-                        setSelectedAssignment(ass);
-                        setShowGradingModal(true);
-                      }}
+                      onClick={() => handleOpenGrading(ass)}
                       className="flex items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
                     >
                       <Award className="h-4 w-4 text-indigo-600" />
@@ -742,8 +710,35 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
             <form onSubmit={handleSubmitAssignment} className="mt-4 space-y-4 text-xs">
               <div>
                 <label className="font-semibold text-gray-700 block mb-1">
-                  Đường dẫn Báo cáo / File URL (Cloud Storage / Drive)
+                  Tải Tệp Báo Cáo Từ Máy Hoặc Dán URL *
                 </label>
+                <div className="mb-2 flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 cursor-pointer">
+                    <UploadCloud className="h-3.5 w-3.5" />
+                    <span>{uploadingSubmissionFile ? 'Đang tải tệp lên...' : 'Chọn tệp từ thiết bị'}</span>
+                    <input
+                      type="file"
+                      className="hidden"
+                      disabled={uploadingSubmissionFile}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        setUploadingSubmissionFile(true);
+                        try {
+                          const res = await fileService.uploadFile(file, 'ASSIGNMENT');
+                          if (res?.data?.url) {
+                            setSubmitForm((prev) => ({ ...prev, fileUrl: res.data.url }));
+                            showToast(`Đã tải lên tệp "${file.name}".`);
+                          }
+                        } catch (err: any) {
+                          showToast(getApiErrorMessage(err, 'Không thể tải tệp bài nộp.'), 'error');
+                        } finally {
+                          setUploadingSubmissionFile(false);
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
                 <input
                   type="url"
                   placeholder="https://storage.preskool.edu.vn/... / https://drive.google.com/..."

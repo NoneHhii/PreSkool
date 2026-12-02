@@ -45,6 +45,10 @@ export const teacherService = {
     return api.get(`/v1/teacher/classes/${classId}/roster`);
   },
 
+  getMyRescheduleRequests: () => {
+    return api.get('/v1/teacher/reschedule-requests/me');
+  },
+
   requestReschedule: (data: RescheduleRequestData) => {
     return api.post('/v1/teacher/reschedule-requests', data);
   },

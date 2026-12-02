@@ -78,6 +78,7 @@ export interface TeamData {
   description?: string;
   avatarUrl?: string;
   ownerId?: string;
+  type?: string;
   classId?: string;
   homeroomClassId?: string;
   role?: 'OWNER' | 'MEMBER' | 'AUDITOR';
@@ -561,6 +562,45 @@ export const teamsService = {
 
   getMyAppointments: () => {
     return api.get('/v1/teams/appointments');
+  },
+
+  getAdminAllTeams: () => {
+    return api.get('/v1/teams/admin/all');
+  },
+
+  deleteTeam: (teamId: string) => {
+    return api.delete(`/v1/teams/${teamId}`);
+  },
+
+  updateChannel: (channelId: string, data: { name?: string; description?: string }) => {
+    return api.put(`/v1/teams/channels/${channelId}`, data);
+  },
+
+  deleteChannel: (channelId: string) => {
+    return api.delete(`/v1/teams/channels/${channelId}`);
+  },
+
+  getChannelMembers: (channelId: string) => {
+    return api.get(`/v1/teams/channels/${channelId}/members`);
+  },
+
+  addChannelMember: (channelId: string, userId: string) => {
+    return api.post(`/v1/teams/channels/${channelId}/members`, { userId });
+  },
+
+  removeChannelMember: (channelId: string, userId: string) => {
+    return api.delete(`/v1/teams/channels/${channelId}/members/${userId}`);
+  },
+
+  deleteMessage: (messageId: string, isChannel = true) => {
+    return api.delete(`/v1/teams/messages/${messageId}?isChannel=${isChannel}`);
+  },
+
+  syncMeetingAttendance: (
+    meetingId: string,
+    data: { scheduleId: string; presentThresholdSeconds?: number }
+  ) => {
+    return api.post(`/v1/teams/meetings/${meetingId}/sync-attendance`, data);
   },
 
   getActivityFeed: () => {

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { academicService, type Major, type Faculty } from '../../../services/academic.service';
-import { GraduationCap, AlertCircle, CheckCircle, X } from 'lucide-react';
+import { GraduationCap, AlertCircle, CheckCircle, X, Edit2, Trash2 } from 'lucide-react';
 import PageHeader from '../../../components/common/PageHeader';
 import DataTable, { type Column } from '../../../components/common/DataTable';
 import StatusBadge from '../../../components/common/StatusBadge';
@@ -16,6 +16,7 @@ export default function MajorsTab() {
   const [faculties, setFaculties] = useState<Faculty[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
+  const [editingMajor, setEditingMajor] = useState<Major | null>(null);
 
   const [formData, setFormData] = useState({ code: '', name: '', facultyId: '' });
   const [submitLoading, setSubmitLoading] = useState(false);
@@ -45,14 +46,53 @@ export default function MajorsTab() {
   const duplicateMajorCode = useMemo(() => {
     const code = normalizeCode(formData.code);
     if (!code) return null;
-    return majors.find((m) => normalizeCode(m.code || '') === code) || null;
-  }, [majors, formData.code]);
+    return (
+      majors.find((m) => m.id !== editingMajor?.id && normalizeCode(m.code || '') === code) ||
+      null
+    );
+  }, [majors, editingMajor?.id, formData.code]);
 
   const duplicateMajorName = useMemo(() => {
     const name = normalizeName(formData.name);
     if (!name) return null;
-    return majors.find((m) => normalizeName(m.name || '') === name) || null;
-  }, [majors, formData.name]);
+    return (
+      majors.find((m) => m.id !== editingMajor?.id && normalizeName(m.name || '') === name) ||
+      null
+    );
+  }, [majors, editingMajor?.id, formData.name]);
+
+  const openCreateModal = () => {
+    setEditingMajor(null);
+    setFormData({ code: '', name: '', facultyId: '' });
+    setModalError(null);
+    setShowModal(true);
+  };
+
+  const openEditModal = (m: Major) => {
+    setEditingMajor(m);
+    setFormData({
+      code: m.code,
+      name: m.name,
+      facultyId: m.facultyId || m.faculty?.id || '',
+    });
+    setModalError(null);
+    setShowModal(true);
+  };
+
+  const handleDeleteMajor = async (m: Major) => {
+    if (!window.confirm(`Xóa ngành học "${m.name} (${m.code})"?`)) return;
+    setMessage(null);
+    try {
+      await academicService.deleteMajor(m.id);
+      setMessage({ type: 'success', text: `Đã xóa ngành học ${m.name}.` });
+      fetchData();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, `Không thể xóa ngành học ${m.name}.`),
+      });
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,13 +115,19 @@ export default function MajorsTab() {
         code: formData.code.trim(),
         name: formData.name.trim().replace(/\s+/g, ' '),
       };
-      await academicService.createMajor(payload);
-      setMessage({ type: 'success', text: 'Tạo Ngành học mới thành công!' });
+      if (editingMajor) {
+        await academicService.updateMajor(editingMajor.id, payload);
+        setMessage({ type: 'success', text: `Đã cập nhật Ngành học ${payload.name}!` });
+      } else {
+        await academicService.createMajor(payload);
+        setMessage({ type: 'success', text: 'Tạo Ngành học mới thành công!' });
+      }
       setFormData({ code: '', name: '', facultyId: '' });
+      setEditingMajor(null);
       setShowModal(false);
       fetchData();
     } catch (err: any) {
-      setModalError(getApiErrorMessage(err, 'Không thể tạo Ngành học'));
+      setModalError(getApiErrorMessage(err, 'Không thể lưu Ngành học'));
     } finally {
       setSubmitLoading(false);
     }
@@ -119,6 +165,30 @@ export default function MajorsTab() {
       header: 'Trạng Thái',
       render: () => <StatusBadge status="Active" label="Đang tuyển sinh" />,
     },
+    {
+      key: 'actions',
+      header: 'Thao Tác',
+      render: (row) => (
+        <div className="inline-flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openEditModal(row)}
+            className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-blue-50 hover:text-blue-600 transition cursor-pointer"
+          >
+            <Edit2 className="h-3.5 w-3.5" />
+            <span>Sửa</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleDeleteMajor(row)}
+            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+            title="Xóa ngành học"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ),
+    },
   ];
 
   return (
@@ -131,10 +201,7 @@ export default function MajorsTab() {
           { label: 'Majors' },
         ]}
         actionLabel="Thêm Ngành Mới"
-        onActionClick={() => {
-          setModalError(null);
-          setShowModal(true);
-        }}
+        onActionClick={openCreateModal}
         onRefresh={fetchData}
       />
 
@@ -164,7 +231,9 @@ export default function MajorsTab() {
                   <GraduationCap className="h-5 w-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-gray-900">Thêm Ngành Học Mới</h3>
+                  <h3 className="text-base font-bold text-gray-900">
+                    {editingMajor ? 'Cập Nhật Ngành Học' : 'Thêm Ngành Học Mới'}
+                  </h3>
                   <p className="text-xs text-gray-500">Gán ngành học trực thuộc khoa tương ứng</p>
                 </div>
               </div>

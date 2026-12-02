@@ -86,11 +86,13 @@ export interface AvailableClassesResponse {
 export interface AutoEnrollBatchData {
   homeroomClassId: string;
   classIds: string[];
+  practiceGroupId?: string;
 }
 
 export interface ManualOverrideData {
   studentId: string;
   classId: string;
+  practiceGroupId?: string;
   reason?: string;
 }
 
@@ -101,6 +103,14 @@ export const registrationService = {
 
   createPeriod: (data: RegistrationPeriodData) => {
     return api.post('/v1/registration/periods', data);
+  },
+
+  updatePeriod: (id: string, data: Partial<RegistrationPeriodData>) => {
+    return api.put(`/v1/registration/periods/${id}`, data);
+  },
+
+  deletePeriod: (id: string) => {
+    return api.delete(`/v1/registration/periods/${id}`);
   },
 
   updatePeriodStatus: (id: string, status: 'OPEN' | 'CLOSED') => {
@@ -135,6 +145,18 @@ export const registrationService = {
 
   selfUnenroll: (classId: string) => {
     return api.delete(`/v1/registration/classes/${classId}/unenroll`);
+  },
+
+  withdrawClass: (classId: string) => {
+    return api.post(`/v1/registration/classes/${classId}/withdraw`);
+  },
+
+  joinWaitlist: (classId: string) => {
+    return api.post(`/v1/registration/classes/${classId}/waitlist`);
+  },
+
+  leaveWaitlist: (classId: string) => {
+    return api.delete(`/v1/registration/classes/${classId}/waitlist`);
   },
 
   manualOverride: (data: ManualOverrideData) => {

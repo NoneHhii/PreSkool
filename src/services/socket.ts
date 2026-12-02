@@ -54,6 +54,17 @@ export const getSocket = (): Socket | null => {
 };
 
 /**
+ * Cập nhật lại JWT token cho kết nối Socket hiện tại sau khi refresh token
+ */
+export const updateSocketAuthToken = (token: string) => {
+  if (!socket) return;
+  socket.auth = { token };
+  if (socket.connected) {
+    socket.disconnect().connect();
+  }
+};
+
+/**
  * Ngắt kết nối khi User Đăng xuất (Logout)
  */
 export const disconnectSocket = () => {
@@ -67,6 +78,7 @@ export const disconnectSocket = () => {
 export default {
   connectSocket,
   getSocket,
+  updateSocketAuthToken,
   disconnectSocket,
 };
 

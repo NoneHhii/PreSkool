@@ -13,6 +13,8 @@ import {
   Clock,
   BookOpen,
   ChevronRight,
+  AlertTriangle,
+  MessageSquare,
 } from 'lucide-react';
 import Avatar from '../../../components/ui/Avatar';
 import {
@@ -42,6 +44,7 @@ export const StudentOverview: React.FC<StudentOverviewProps> = ({ onNavigateTab,
   const [passedCourseIds, setPassedCourseIds] = useState<string[]>([]);
   const [apiStudent, setApiStudent] = useState<MyCurriculumResponse['student']>(null);
   const [pendingRequestsCount, setPendingRequestsCount] = useState<number>(0);
+  const [academicStandings, setAcademicStandings] = useState<any[]>([]);
   const [selectedSemesterKey, setSelectedSemesterKey] = useState<string>('ALL');
   const [loading, setLoading] = useState(true);
 
@@ -75,12 +78,13 @@ export const StudentOverview: React.FC<StudentOverviewProps> = ({ onNavigateTab,
     let active = true;
     const loadOverview = async () => {
       setLoading(true);
-      const [schedRes, examsRes, gradesRes, curRes, reqRes] = await Promise.allSettled([
+      const [schedRes, examsRes, gradesRes, curRes, reqRes, standingRes] = await Promise.allSettled([
         academicService.getStudentMySchedule(),
         examinationService.getExams(),
         examinationService.getMyGrades(),
         academicService.getMyCurriculum(),
         affairsService.getRequests(),
+        academicService.getAcademicStanding().catch(() => ({ data: [] })),
       ]);
 
       if (!active) return;
@@ -130,6 +134,10 @@ export const StudentOverview: React.FC<StudentOverviewProps> = ({ onNavigateTab,
         const raw = reqRes.value?.data?.data ?? reqRes.value?.data;
         const list = Array.isArray(raw) ? raw : [];
         setPendingRequestsCount(list.filter((r: any) => r.status === 'PENDING').length);
+      }
+      if (standingRes.status === 'fulfilled') {
+        const raw = (standingRes.value as any)?.data?.data ?? (standingRes.value as any)?.data;
+        setAcademicStandings(Array.isArray(raw) ? raw : []);
       }
 
       setLoading(false);
@@ -248,12 +256,38 @@ export const StudentOverview: React.FC<StudentOverviewProps> = ({ onNavigateTab,
     { id: 'curriculums', label: 'Chương trình khung', icon: FolderTree, color: 'text-purple-600 bg-purple-50' },
     { id: 'finance', label: 'Tra cứu công nợ', icon: CreditCard, color: 'text-amber-600 bg-amber-50' },
     { id: 'attendance', label: 'Chuyên cần & Cấm thi', icon: ClipboardCheck, color: 'text-teal-600 bg-teal-50' },
+    { id: 'lms', label: 'Học trực tuyến LMS', icon: BookOpen, color: 'text-indigo-600 bg-indigo-50' },
+    { id: 'teams', label: 'MS Teams & Nhóm lớp', icon: MessageSquare, color: 'text-sky-600 bg-sky-50' },
     { id: 'affairs', label: 'Dịch vụ Một Cửa', icon: FileText, color: 'text-pink-600 bg-pink-50' },
-    { id: 'profile-route', label: 'Hồ sơ cá nhân', icon: User, color: 'text-indigo-600 bg-indigo-50' },
+    { id: 'profile-route', label: 'Hồ sơ cá nhân', icon: User, color: 'text-slate-600 bg-slate-100' },
   ];
+
+  const advisorInfo = (user?.student?.homeroomClass as any)?.advisor || (student as any)?.homeroomClass?.advisor;
+  const latestStanding = academicStandings[0] || null;
+  const isStandingWarning =
+    latestStanding && ['WARNING_1', 'WARNING_2', 'EXPELLED'].includes(latestStanding.standing);
 
   return (
     <div className="space-y-6">
+      {isStandingWarning && (
+        <div
+          onClick={() => onNavigateTab('affairs')}
+          className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-rose-100/70 transition"
+        >
+          <div className="flex items-center gap-3 text-xs text-rose-900">
+            <AlertTriangle className="h-5 w-5 text-rose-600 shrink-0" />
+            <div>
+              <strong className="font-bold">
+                Cảnh Báo Học Vụ ({latestStanding.standing} — HK{latestStanding.semester} {latestStanding.academicYear}):
+              </strong>{' '}
+              <span>
+                {latestStanding.reason || `GPA học kỳ: ${latestStanding.semesterGpa ?? '—'}`}
+              </span>
+            </div>
+          </div>
+          <span className="text-xs font-bold text-rose-700 shrink-0">Xem chi tiết &rarr;</span>
+        </div>
+      )}
       {/* Row 1: Student Info Card (8 cols) + 3 KPI Tiles (4 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-8 rounded-2xl border border-gray-100 bg-white p-5 shadow-xs">
@@ -309,6 +343,15 @@ export const StudentOverview: React.FC<StudentOverviewProps> = ({ onNavigateTab,
                 <span className="text-gray-400">Email: </span>
                 <strong className="text-gray-800">{user?.email || '—'}</strong>
               </div>
+              {advisorInfo && (
+                <div className="sm:col-span-2 pt-2 border-t border-gray-100 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                  <span className="text-gray-400">Cố vấn học tập:</span>
+                  <strong className="text-indigo-700">
+                    {advisorInfo.profile?.fullName || advisorInfo.fullName || advisorInfo.username || 'CVHT'}
+                  </strong>
+                  {advisorInfo.email && <span className="text-gray-500">({advisorInfo.email})</span>}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -363,8 +406,8 @@ export const StudentOverview: React.FC<StudentOverviewProps> = ({ onNavigateTab,
         </div>
       </div>
 
-      {/* Row 2: Quick Shortcuts Bar (8 items) */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
+      {/* Row 2: Quick Shortcuts Bar (10 items) */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-3">
         {quickShortcuts.map((item) => {
           const Icon = item.icon;
           return (

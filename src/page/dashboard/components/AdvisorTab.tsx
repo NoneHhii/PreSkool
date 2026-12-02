@@ -1,5 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { advisorService } from '../../../services/advisor.service';
+import { affairsService } from '../../../services/affairs.service';
+import { useAcademicTerm } from '../../../contexts/AcademicTermContext';
 import { getApiErrorMessage } from '../../../utils/apiError';
 import {
   Users,
@@ -14,6 +16,11 @@ import {
 
 export default function AdvisorTab({ user }: { user: any }) {
   const isStudent = user?.role === 'STUDENT';
+  const { selectedAcademicYear, selectedSemester } = useAcademicTerm();
+
+  const [activeSubTab, setActiveSubTab] = useState<'students' | 'requests'>('students');
+  const [academicYear, setAcademicYear] = useState<string>(selectedAcademicYear || '2026-2027');
+  const [semester, setSemester] = useState<number>(selectedSemester || 1);
 
   const [advisedClasses, setAdvisedClasses] = useState<any[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string>('');
@@ -22,6 +29,12 @@ export default function AdvisorTab({ user }: { user: any }) {
   const [loadingClasses, setLoadingClasses] = useState(false);
   const [loadingStats, setLoadingStats] = useState(false);
 
+  // Đơn từ lớp cố vấn
+  const [requests, setRequests] = useState<any[]>([]);
+  const [loadingRequests, setLoadingRequests] = useState(false);
+  const [reviewingRequestId, setReviewingRequestId] = useState<string | null>(null);
+  const [requestFeedbackMap, setRequestFeedbackMap] = useState<Record<string, string>>({});
+
   // Modal duyệt điểm rèn luyện
   const [reviewStudent, setReviewStudent] = useState<any>(null);
   const [reviewScore, setReviewScore] = useState<number>(0);
@@ -29,6 +42,11 @@ export default function AdvisorTab({ user }: { user: any }) {
   const [submittingReview, setSubmittingReview] = useState(false);
 
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (selectedAcademicYear) setAcademicYear(selectedAcademicYear);
+    if (selectedSemester) setSemester(selectedSemester);
+  }, [selectedAcademicYear, selectedSemester]);
 
   const fetchClassStats = useCallback(async (homeroomClassId: string) => {
     if (!homeroomClassId) {
@@ -80,9 +98,56 @@ export default function AdvisorTab({ user }: { user: any }) {
     }
   }, [isStudent, fetchClassStats]);
 
+  const fetchAdvisorRequests = useCallback(async () => {
+    if (isStudent) return;
+    setLoadingRequests(true);
+    try {
+      const res = await affairsService.getRequests({ status: 'PENDING' });
+      const raw = res?.data?.data ?? res?.data;
+      setRequests(Array.isArray(raw) ? raw : []);
+    } catch {
+      setRequests([]);
+    } finally {
+      setLoadingRequests(false);
+    }
+  }, [isStudent]);
+
   useEffect(() => {
     fetchAdvisedClasses();
-  }, [fetchAdvisedClasses]);
+    fetchAdvisorRequests();
+  }, [fetchAdvisedClasses, fetchAdvisorRequests]);
+
+  const classRequests = useMemo(() => {
+    if (studentsReview.length === 0) return requests;
+    const ids = new Set(studentsReview.map((s) => s.id || s.studentId).filter(Boolean));
+    return requests.filter((r) => !r.studentId || ids.has(r.studentId) || ids.has(r.student?.id));
+  }, [requests, studentsReview]);
+
+  const handleReviewPetition = async (requestId: string, approved: boolean) => {
+    setReviewingRequestId(requestId);
+    setMessage(null);
+    try {
+      const res = await advisorService.reviewRequest({
+        requestId,
+        approved,
+        feedback: requestFeedbackMap[requestId]?.trim() || undefined,
+      });
+      setMessage({
+        type: 'success',
+        text:
+          res?.data?.message ||
+          (approved ? 'Cố vấn đã xác nhận chuyển tiếp đơn lên CTSV!' : 'Đã từ chối đơn.'),
+      });
+      await fetchAdvisorRequests();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể xử lý đơn của sinh viên.'),
+      });
+    } finally {
+      setReviewingRequestId(null);
+    }
+  };
 
   if (isStudent) {
     return (
@@ -115,6 +180,8 @@ export default function AdvisorTab({ user }: { user: any }) {
         score: Number(reviewScore),
         note: reviewNote.trim() || undefined,
         status: Number(reviewScore) === Number(reviewStudent.selfTrainingPoint) ? 'APPROVED' : 'ADJUSTED',
+        academicYear: academicYear.trim() || '2026-2027',
+        semester: Number(semester) || 1,
       });
       setMessage({
         type: 'success',
@@ -147,8 +214,26 @@ export default function AdvisorTab({ user }: { user: any }) {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <label className="text-xs font-semibold text-gray-600">Lớp sinh hoạt:</label>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={academicYear}
+            onChange={(e) => setAcademicYear(e.target.value)}
+            placeholder="2026-2027"
+            title="Năm học xét điểm rèn luyện"
+            className="w-28 border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs bg-white font-medium text-gray-700"
+          />
+          <select
+            value={semester}
+            onChange={(e) => setSemester(Number(e.target.value))}
+            title="Học kỳ"
+            className="border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs bg-white font-medium text-gray-700"
+          >
+            <option value={1}>HK 1</option>
+            <option value={2}>HK 2</option>
+            <option value={3}>HK Hè</option>
+          </select>
+          <label className="text-xs font-semibold text-gray-600 ml-1">Lớp sinh hoạt:</label>
           <select
             value={selectedClassId}
             disabled={loadingClasses || advisedClasses.length === 0}
@@ -169,6 +254,37 @@ export default function AdvisorTab({ user }: { user: any }) {
             )}
           </select>
         </div>
+      </div>
+
+      {/* Sub-tab Switcher */}
+      <div className="flex flex-wrap gap-2 border-b border-gray-200 pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('students')}
+          className={`px-4 py-2 rounded-xl text-sm font-semibold transition cursor-pointer ${
+            activeSubTab === 'students'
+              ? 'bg-blue-600 text-white shadow-sm'
+              : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'
+          }`}
+        >
+          Lớp Cố Vấn & Điểm Rèn Luyện ({studentsReview.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('requests')}
+          className={`px-4 py-2 rounded-xl text-sm font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+            activeSubTab === 'requests'
+              ? 'bg-blue-600 text-white shadow-sm'
+              : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'
+          }`}
+        >
+          <span>Duyệt Đơn Lớp Cố Vấn</span>
+          {classRequests.length > 0 && (
+            <span className="rounded-full bg-rose-500 text-white text-[10px] px-1.5 py-0.5 font-bold">
+              {classRequests.length}
+            </span>
+          )}
+        </button>
       </div>
 
       {message && (
@@ -244,7 +360,79 @@ export default function AdvisorTab({ user }: { user: any }) {
         </div>
       </div>
 
-      {/* Roster & Review Table */}
+      {/* Roster & Review Table vs Requests */}
+      {activeSubTab === 'requests' ? (
+        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+          <div className="p-4 border-b border-gray-100 flex items-center justify-between">
+            <h3 className="font-bold text-gray-900 text-sm">
+              Đơn Xin Nghỉ Phép / Bảo Lưu / Một Cửa Chờ Cố Vấn Xác Nhận
+            </h3>
+            <button
+              type="button"
+              onClick={fetchAdvisorRequests}
+              className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
+            >
+              Làm mới
+            </button>
+          </div>
+          {loadingRequests ? (
+            <div className="p-10 text-center text-sm text-gray-500">Đang tải đơn cần duyệt...</div>
+          ) : classRequests.length === 0 ? (
+            <div className="p-10 text-center text-sm text-gray-400">
+              Không có đơn từ nào của sinh viên lớp phụ trách đang chờ duyệt.
+            </div>
+          ) : (
+            <div className="divide-y divide-gray-100">
+              {classRequests.map((req: any) => {
+                const stName = req.student?.user?.profile?.fullName || req.studentName || 'Sinh viên';
+                const stCode = req.student?.studentCode || req.studentCode || '';
+                return (
+                  <div key={req.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-xs font-bold bg-blue-50 text-blue-700 px-2 py-0.5 rounded">
+                          {req.requestType}
+                        </span>
+                        <span className="font-bold text-sm text-gray-900">
+                          {stName} {stCode ? `(${stCode})` : ''}
+                        </span>
+                      </div>
+                      <p className="text-xs text-gray-600">{req.note}</p>
+                    </div>
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                      <input
+                        type="text"
+                        placeholder="Ý kiến nhận xét của CVHT..."
+                        value={requestFeedbackMap[req.id] ?? ''}
+                        onChange={(e) =>
+                          setRequestFeedbackMap((prev) => ({ ...prev, [req.id]: e.target.value }))
+                        }
+                        className="border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs w-full sm:w-56"
+                      />
+                      <button
+                        type="button"
+                        disabled={reviewingRequestId === req.id}
+                        onClick={() => handleReviewPetition(req.id, true)}
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        Đồng Ý
+                      </button>
+                      <button
+                        type="button"
+                        disabled={reviewingRequestId === req.id}
+                        onClick={() => handleReviewPetition(req.id, false)}
+                        className="border border-rose-200 text-rose-700 hover:bg-rose-50 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        Từ Chối
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : (
       <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-gray-100">
           <h3 className="font-bold text-gray-900 text-sm">Danh Sách Sinh Viên & Duyệt Điểm Rèn Luyện</h3>
@@ -324,6 +512,7 @@ export default function AdvisorTab({ user }: { user: any }) {
           </table>
         </div>
       </div>
+      )}
 
       {/* Modal: Duyệt / Điều chỉnh điểm rèn luyện */}
       {reviewStudent && (

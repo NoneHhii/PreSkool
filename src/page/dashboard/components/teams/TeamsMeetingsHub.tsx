@@ -386,14 +386,16 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Quick Meet Button */}
-          <button
-            onClick={() => setShowInstantModal(true)}
-            className="flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-md transition cursor-pointer"
-          >
-            <Video className="h-4 w-4" />
-            <span>Họp Ngay</span>
-          </button>
+          {/* Quick Meet Button (Teacher/Admin) */}
+          {isHost && (
+            <button
+              onClick={() => setShowInstantModal(true)}
+              className="flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-md transition cursor-pointer"
+            >
+              <Video className="h-4 w-4" />
+              <span>Họp Ngay</span>
+            </button>
+          )}
 
           {/* Schedule Button (Teacher/Admin) */}
           {isHost && (

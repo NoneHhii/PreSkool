@@ -1,5 +1,6 @@
 import api from './api';
 import { disconnectSocket } from './socket';
+import { clearScopedAppStorage } from '../utils/authStorage';
 
 export interface LoginResponse {
   message: string;
@@ -45,9 +46,7 @@ export const authService = {
 
     // Clear auth state & socket synchronously so route guards immediately treat user as logged out
     disconnectSocket();
-    localStorage.removeItem('token');
-    localStorage.removeItem('refreshToken');
-    localStorage.removeItem('user');
+    clearScopedAppStorage();
 
     // Revoke token on backend in background without blocking navigation
     api

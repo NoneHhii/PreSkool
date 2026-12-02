@@ -75,6 +75,7 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
 
   // Period Modal
   const [showPeriodModal, setShowPeriodModal] = useState(false);
+  const [editingPeriodId, setEditingPeriodId] = useState<string | null>(null);
   const [creatingPeriod, setCreatingPeriod] = useState(false);
   const [periodForm, setPeriodForm] = useState<RegistrationPeriodData>({
     name: '',
@@ -233,13 +234,18 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
       });
 
       const addInProgress = (cId?: string | null, cCode?: string | null, cName?: string | null) => {
+        const cleanCode = cCode ? String(cCode).trim().toUpperCase() : '';
+        const isKnownPassedOrFailed =
+          Boolean(cId && (passedIds.has(String(cId)) || failedIds.has(String(cId)))) ||
+          Boolean(cleanCode && passedCodes.has(cleanCode));
+
         if (cId && !passedIds.has(String(cId)) && !failedIds.has(String(cId))) {
           inProgressKeys.add(String(cId));
         }
-        if (cCode && !passedCodes.has(String(cCode).toUpperCase())) {
-          inProgressKeys.add(String(cCode).trim().toUpperCase());
+        if (cleanCode && !passedCodes.has(cleanCode)) {
+          inProgressKeys.add(cleanCode);
         }
-        if (cName) {
+        if (cName && !isKnownPassedOrFailed) {
           inProgressKeys.add(String(cName).trim().toLowerCase());
         }
       };
@@ -659,26 +665,103 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
     }
   };
 
+  const handleWithdraw = async (classItem: AvailableClassItem) => {
+    if (
+      !window.confirm(
+        `Rút học phần "${classItem.code} - ${classItem.course?.name || ''}"? Lớp đã rút sẽ ghi nhận điểm W trên bảng điểm.`
+      )
+    ) {
+      return;
+    }
+    setEnrollingClassId(classItem.id);
+    setMessage(null);
+    try {
+      const res = await registrationService.withdrawClass(classItem.id);
+      setMessage({
+        type: 'success',
+        text: res.data?.message || `Đã rút học phần ${classItem.code} (W) thành công!`,
+      });
+      await Promise.all([
+        fetchPeriods(),
+        fetchAvailableClasses(searchTerm, selectedPeriod?.academicYear, selectedPeriod?.semester),
+      ]);
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, `Không thể rút học phần ${classItem.code}.`),
+      });
+    } finally {
+      setEnrollingClassId(null);
+    }
+  };
+
+  const handleWaitlistToggle = async (classItem: AvailableClassItem) => {
+    const isWaitlisted = Boolean((classItem as any).isWaitlisted);
+    setEnrollingClassId(classItem.id);
+    setMessage(null);
+    try {
+      const res = isWaitlisted
+        ? await registrationService.leaveWaitlist(classItem.id)
+        : await registrationService.joinWaitlist(classItem.id);
+      setMessage({
+        type: 'success',
+        text:
+          res.data?.message ||
+          (isWaitlisted
+            ? `Đã rời danh sách chờ lớp ${classItem.code}.`
+            : `Đã vào danh sách chờ lớp ${classItem.code}! Hệ thống sẽ thông báo khi có chỗ trống.`),
+      });
+      await fetchAvailableClasses(searchTerm, selectedPeriod?.academicYear, selectedPeriod?.semester);
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể cập nhật danh sách chờ.'),
+      });
+    } finally {
+      setEnrollingClassId(null);
+    }
+  };
+
   const handlePeriodSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreatingPeriod(true);
     setMessage(null);
     try {
-      const res = await registrationService.createPeriod(periodForm);
+      const res = editingPeriodId
+        ? await registrationService.updatePeriod(editingPeriodId, periodForm)
+        : await registrationService.createPeriod(periodForm);
       setMessage({
         type: 'success',
-        text: res.data?.message || 'Đã tạo đợt đăng ký tín chỉ mới!',
+        text:
+          res.data?.message ||
+          (editingPeriodId ? 'Đã cập nhật đợt đăng ký tín chỉ!' : 'Đã tạo đợt đăng ký tín chỉ mới!'),
       });
       setShowPeriodModal(false);
+      setEditingPeriodId(null);
       await fetchPeriods();
       await fetchAvailableClasses(searchTerm);
     } catch (err: any) {
       setMessage({
         type: 'error',
-        text: getApiErrorMessage(err, 'Không thể tạo đợt đăng ký mới.'),
+        text: getApiErrorMessage(err, 'Không thể lưu đợt đăng ký.'),
       });
     } finally {
       setCreatingPeriod(false);
+    }
+  };
+
+  const handleDeletePeriod = async (period: RegistrationPeriod) => {
+    if (!window.confirm(`Xóa đợt đăng ký "${period.name}"?`)) return;
+    setMessage(null);
+    try {
+      await registrationService.deletePeriod(period.id);
+      setMessage({ type: 'success', text: `Đã xóa đợt đăng ký "${period.name}".` });
+      await fetchPeriods();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể xóa đợt đăng ký.'),
+      });
     }
   };
 
@@ -1394,6 +1477,22 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
                                   >
                                     {isBusy ? 'Đang xử lý...' : isFull ? 'Đã Hết Chỗ' : 'Đăng Ký'}
                                   </button>
+                                  {isFull && !item.isEnrolled && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleWaitlistToggle(item)}
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                                        (item as any).isWaitlisted
+                                          ? 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                                          : 'bg-sky-50 border-sky-200 text-sky-700 hover:bg-sky-100'
+                                      }`}
+                                    >
+                                      {(item as any).isWaitlisted
+                                        ? `Rời hàng chờ${(item as any).waitlistPosition ? ` (#${(item as any).waitlistPosition})` : ''}`
+                                        : 'Vào Hàng Chờ'}
+                                    </button>
+                                  )}
                                   {hasPracticeGroups && !selectedPg && (
                                     <span className="text-[11px] text-amber-700 text-right">
                                       Chọn nhóm TH1 hoặc TH2
@@ -1469,18 +1568,25 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
                         return (
                           <tr key={item.id} className="hover:bg-gray-50/50 transition">
                             <td className="py-3 px-3 text-center">
-                              <button
-                                disabled={isBusy || !isSelectedPeriodOpen}
-                                onClick={() => handleUnenroll(item)}
-                                title={
-                                  !isSelectedPeriodOpen
-                                    ? 'Đợt đăng ký hiện không mở'
-                                    : 'Hủy lớp học phần này (có thể đăng ký lại lớp khác còn chỗ)'
-                                }
-                                className="bg-rose-50 hover:bg-rose-100 text-rose-700 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition border border-rose-200 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                              >
-                                {isBusy ? 'Đang hủy...' : 'Hủy'}
-                              </button>
+                              {isSelectedPeriodOpen ? (
+                                <button
+                                  disabled={isBusy}
+                                  onClick={() => handleUnenroll(item)}
+                                  title="Hủy lớp học phần này (có thể đăng ký lại lớp khác còn chỗ)"
+                                  className="bg-rose-50 hover:bg-rose-100 text-rose-700 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition border border-rose-200 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {isBusy ? 'Đang hủy...' : 'Hủy'}
+                                </button>
+                              ) : (
+                                <button
+                                  disabled={isBusy}
+                                  onClick={() => handleWithdraw(item)}
+                                  title="Rút học phần (ghi nhận điểm W sau khi đóng đợt)"
+                                  className="bg-amber-50 hover:bg-amber-100 text-amber-800 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition border border-amber-200 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {isBusy ? 'Đang rút...' : 'Rút môn (W)'}
+                                </button>
+                              )}
                             </td>
                             <td className="py-3 px-3 text-center text-gray-500">{idx + 1}</td>
                             <td className="py-3 px-3 font-mono font-bold text-emerald-700">{item.code}</td>
@@ -1507,9 +1613,13 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
                                 >
                                   {practiceGroups.map((pg) => {
                                     const full = pg.id !== myGroup?.id && pg.enrolledCount >= pg.maxCapacity;
+                                    const conflict =
+                                      pg.id !== myGroup?.id &&
+                                      (pg.canEnroll === false || isPracticeGroupConflicting(pg));
                                     return (
-                                      <option key={pg.id} value={pg.id} disabled={full}>
+                                      <option key={pg.id} value={pg.id} disabled={full || conflict}>
                                         {pg.code} ({pg.enrolledCount}/{pg.maxCapacity})
+                                        {conflict ? ' - Trùng lịch' : full ? ' - Đầy' : ''}
                                       </option>
                                     );
                                   })}
@@ -1549,9 +1659,28 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
                               {regStatusLabel}
                             </td>
                             <td className="py-3 px-3 text-center">
-                              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                                Chấp nhận mở lớp
-                              </span>
+                              {(() => {
+                                const clsStatus = String((item as any).classStatus || 'OPEN').toUpperCase();
+                                return (
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                      clsStatus === 'CANCELLED'
+                                        ? 'bg-rose-50 text-rose-700'
+                                        : clsStatus === 'CONFIRMED' || clsStatus === 'COMPLETED'
+                                        ? 'bg-emerald-50 text-emerald-700'
+                                        : 'bg-blue-50 text-blue-700'
+                                    }`}
+                                  >
+                                    {clsStatus === 'CANCELLED'
+                                      ? 'Hủy do thiếu sĩ số'
+                                      : clsStatus === 'CONFIRMED'
+                                      ? 'Đã chốt mở lớp'
+                                      : clsStatus === 'COMPLETED'
+                                      ? 'Đã kết thúc'
+                                      : 'Đang mở lớp'}
+                                  </span>
+                                );
+                              })()}
                             </td>
                           </tr>
                         );
@@ -1599,24 +1728,54 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
                       {p.status}
                     </span>
                     {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={() => handleTogglePeriodStatus(p)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
-                        title={p.status === 'OPEN' ? 'Đóng đợt đăng ký' : 'Mở đợt đăng ký'}
-                      >
-                        {p.status === 'OPEN' ? (
-                          <>
-                            <Lock className="w-3.5 h-3.5 text-rose-600" />
-                            <span>Đóng đợt</span>
-                          </>
-                        ) : (
-                          <>
-                            <Unlock className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>Mở đợt</span>
-                          </>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleTogglePeriodStatus(p)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                          title={p.status === 'OPEN' ? 'Đóng đợt đăng ký' : 'Mở đợt đăng ký'}
+                        >
+                          {p.status === 'OPEN' ? (
+                            <>
+                              <Lock className="w-3.5 h-3.5 text-rose-600" />
+                              <span>Đóng</span>
+                            </>
+                          ) : (
+                            <>
+                              <Unlock className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>Mở</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPeriodId(p.id);
+                            setPeriodForm({
+                              name: p.name,
+                              academicYear: p.academicYear,
+                              semester: p.semester,
+                              startTime: p.startTime ? p.startTime.split('T')[0] : '',
+                              endTime: p.endTime ? p.endTime.split('T')[0] : '',
+                              minCredits: p.minCredits,
+                              maxCredits: p.maxCredits,
+                            });
+                            setShowPeriodModal(true);
+                          }}
+                          className="rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100 cursor-pointer"
+                        >
+                          Sửa
+                        </button>
+                        {p.status !== 'OPEN' && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePeriod(p)}
+                            className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                          >
+                            Xóa
+                          </button>
                         )}
-                      </button>
+                      </div>
                     )}
                   </div>
                 </div>

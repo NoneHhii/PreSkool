@@ -74,6 +74,20 @@ export default function ExaminationTab({ user }: { user: any }) {
   const [roomConfigs, setRoomConfigs] = useState<ExamRoomConfig[]>([
     { roomName: 'A101', capacity: 35 },
   ]);
+  const [showSeatingModal, setShowSeatingModal] = useState(false);
+  const [seatingData, setSeatingData] = useState<any>(null);
+  const [loadingSeating, setLoadingSeating] = useState(false);
+
+  // Weights, Batch Grades & Teacher Rescore
+  const [showWeightsModal, setShowWeightsModal] = useState(false);
+  const [weightsForm, setWeightsForm] = useState({ processWeight: 20, midtermWeight: 30, finalWeight: 50 });
+  const [showBatchGradeModal, setShowBatchGradeModal] = useState(false);
+  const [batchGradeRows, setBatchGradeRows] = useState<
+    Array<{ studentId: string; studentCode: string; fullName: string; isExamBanned: boolean; processScore: number; midtermScore: number; finalScore: number }>
+  >([]);
+  const [batchSaving, setBatchSaving] = useState(false);
+  const [showTeacherRescoreModal, setShowTeacherRescoreModal] = useState(false);
+  const [teacherRescoreForm, setTeacherRescoreForm] = useState({ teacherReviewScore: 0, teacherReviewNote: '' });
 
   // Rescore Requests
   const [rescoreList, setRescoreList] = useState<any[]>([]);
@@ -182,7 +196,9 @@ export default function ExaminationTab({ user }: { user: any }) {
   const fetchExams = useCallback(async () => {
     setLoadingExams(true);
     try {
-      const res = await examinationService.getExams();
+      const res = isStudent
+        ? await examinationService.getMyExams().catch(() => examinationService.getExams())
+        : await examinationService.getExams();
       const raw = res?.data?.data ?? res?.data;
       setExams(Array.isArray(raw) ? raw : []);
     } catch (err: any) {
@@ -194,7 +210,7 @@ export default function ExaminationTab({ user }: { user: any }) {
     } finally {
       setLoadingExams(false);
     }
-  }, []);
+  }, [isStudent]);
 
   const fetchRescoreRequests = useCallback(async () => {
     setLoadingRescore(true);
@@ -309,11 +325,16 @@ export default function ExaminationTab({ user }: { user: any }) {
     if (!selectedStudentGrade || !selectedClassId) return;
     setMessage(null);
 
+    const payload: GradeInputData = {
+      ...gradeForm,
+      finalScore: selectedStudentGrade.isExamBanned ? 0 : Number(gradeForm.finalScore),
+    };
+
     try {
       const res = await examinationService.submitGrades(
         selectedClassId,
         selectedStudentGrade.studentId || selectedStudentGrade.id,
-        gradeForm
+        payload
       );
       setMessage({
         type: 'success',
@@ -325,6 +346,136 @@ export default function ExaminationTab({ user }: { user: any }) {
       setMessage({
         type: 'error',
         text: getApiErrorMessage(err, 'Không thể lưu điểm cho sinh viên này.'),
+      });
+    }
+  };
+
+  const handleUnlockGrades = async () => {
+    if (!selectedClassId) return;
+    if (!window.confirm('Mở khóa bảng điểm về trạng thái Nháp (DRAFT) để giảng viên chỉnh sửa?')) return;
+    setMessage(null);
+    try {
+      const res = await examinationService.unlockClassGrades(selectedClassId);
+      setMessage({
+        type: 'success',
+        text: res?.data?.message || 'Đã mở khóa bảng điểm về trạng thái Nháp!',
+      });
+      await fetchClassGrades(selectedClassId);
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể mở khóa bảng điểm.'),
+      });
+    }
+  };
+
+  const handleSaveWeights = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedClassId) return;
+    const sum =
+      Number(weightsForm.processWeight) +
+      Number(weightsForm.midtermWeight) +
+      Number(weightsForm.finalWeight);
+    if (sum !== 100) {
+      setMessage({ type: 'error', text: `Tổng 3 trọng số phải bằng 100% (hiện tại: ${sum}%).` });
+      return;
+    }
+    setMessage(null);
+    try {
+      const res = await examinationService.updateClassWeights(selectedClassId, {
+        processWeight: Number(weightsForm.processWeight),
+        midtermWeight: Number(weightsForm.midtermWeight),
+        finalWeight: Number(weightsForm.finalWeight),
+      });
+      setMessage({
+        type: 'success',
+        text: res?.data?.message || 'Đã cập nhật trọng số điểm thành công!',
+      });
+      setShowWeightsModal(false);
+      await fetchClassGrades(selectedClassId);
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể cập nhật trọng số.'),
+      });
+    }
+  };
+
+  const openBatchGradeModal = () => {
+    setBatchGradeRows(
+      studentGrades.map((st) => ({
+        studentId: st.studentId || st.id,
+        studentCode: st.studentCode || '—',
+        fullName: st.fullName || 'Sinh viên',
+        isExamBanned: Boolean(st.isExamBanned),
+        processScore: Number(st.processScore ?? 0),
+        midtermScore: Number(st.midtermScore ?? 0),
+        finalScore: st.isExamBanned ? 0 : Number(st.finalScore ?? 0),
+      }))
+    );
+    setShowBatchGradeModal(true);
+  };
+
+  const handleBatchGradeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedClassId || batchGradeRows.length === 0) return;
+    setBatchSaving(true);
+    setMessage(null);
+    try {
+      const res = await examinationService.batchSubmitGrades(
+        selectedClassId,
+        batchGradeRows.map((r) => ({
+          studentId: r.studentId,
+          processScore: Number(r.processScore),
+          midtermScore: Number(r.midtermScore),
+          finalScore: r.isExamBanned ? 0 : Number(r.finalScore),
+        }))
+      );
+      setMessage({
+        type: 'success',
+        text: res?.data?.message || `Đã lưu điểm hàng loạt cho ${batchGradeRows.length} sinh viên!`,
+      });
+      setShowBatchGradeModal(false);
+      await fetchClassGrades(selectedClassId);
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể lưu điểm hàng loạt.'),
+      });
+    } finally {
+      setBatchSaving(false);
+    }
+  };
+
+  const handleOpenSeatingModal = async (examItem: any) => {
+    setShowSeatingModal(true);
+    setLoadingSeating(true);
+    setSeatingData(null);
+    try {
+      const res = await examinationService.getExamSeating(examItem.id);
+      setSeatingData(res?.data?.data ?? res?.data ?? null);
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể tải danh sách phòng thi & SBD.'),
+      });
+      setShowSeatingModal(false);
+    } finally {
+      setLoadingSeating(false);
+    }
+  };
+
+  const handleDeleteExam = async (examItem: any) => {
+    if (!window.confirm('Xóa lịch thi này?')) return;
+    setMessage(null);
+    try {
+      await examinationService.deleteExam(examItem.id);
+      setMessage({ type: 'success', text: 'Đã xóa ca thi thành công.' });
+      await fetchExams();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể xóa ca thi.'),
       });
     }
   };
@@ -495,6 +646,16 @@ export default function ExaminationTab({ user }: { user: any }) {
   const handleReviewRescoreSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedRescore) return;
+    if (
+      reviewForm.status === 'APPROVED' &&
+      (reviewForm.newScore === undefined || Number.isNaN(Number(reviewForm.newScore)))
+    ) {
+      setMessage({
+        type: 'error',
+        text: 'Khi chấp nhận phúc khảo (APPROVED), bắt buộc phải nhập điểm mới sau chấm lại.',
+      });
+      return;
+    }
     setMessage(null);
     try {
       const payload: ReviewRescoreData = {
@@ -516,6 +677,29 @@ export default function ExaminationTab({ user }: { user: any }) {
       setMessage({
         type: 'error',
         text: getApiErrorMessage(err, 'Không thể xử lý đơn phúc khảo.'),
+      });
+    }
+  };
+
+  const handleTeacherReviewRescoreSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedRescore) return;
+    setMessage(null);
+    try {
+      const res = await examinationService.teacherReviewRescore(selectedRescore.id, {
+        teacherReviewScore: Number(teacherRescoreForm.teacherReviewScore),
+        teacherReviewNote: teacherRescoreForm.teacherReviewNote.trim() || undefined,
+      });
+      setMessage({
+        type: 'success',
+        text: res?.data?.message || 'Đã gửi kết quả chấm lại bước 1 lên Phòng Khảo thí!',
+      });
+      setShowTeacherRescoreModal(false);
+      await fetchRescoreRequests();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể gửi kết quả chấm lại.'),
       });
     }
   };
@@ -851,7 +1035,12 @@ export default function ExaminationTab({ user }: { user: any }) {
                                 {g.classCode || g.class?.code}
                               </td>
                               <td className="py-3 px-3 font-medium text-gray-900">
-                                {g.courseName || g.class?.course?.name || 'Môn học'}
+                                <span>{g.courseName || g.class?.course?.name || 'Môn học'}</span>
+                                {g.isExamBanned && (
+                                  <span className="ml-2 inline-flex items-center rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                                    Cấm thi
+                                  </span>
+                                )}
                               </td>
                               <td className="py-3 px-3 text-center font-semibold">
                                 {g.credits ?? g.class?.course?.credits ?? '—'}
@@ -955,14 +1144,37 @@ export default function ExaminationTab({ user }: { user: any }) {
 
             <div className="flex flex-wrap items-center gap-2.5">
               {classWeights && (
-                <div className="text-xs text-gray-600 bg-gray-50 px-3 py-1.5 rounded-lg border border-gray-100 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!selectedClassId || (gradeStatus !== 'DRAFT' && !isAdmin)}
+                  onClick={() => {
+                    setWeightsForm({
+                      processWeight: Math.round(classWeights.processWeight * 100),
+                      midtermWeight: Math.round(classWeights.midtermWeight * 100),
+                      finalWeight: Math.round(classWeights.finalWeight * 100),
+                    });
+                    setShowWeightsModal(true);
+                  }}
+                  className="text-xs text-gray-600 bg-gray-50 hover:bg-blue-50 px-3 py-1.5 rounded-lg border border-gray-100 flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  title="Cấu hình trọng số điểm lớp học phần"
+                >
                   <Calculator className="w-4 h-4 text-blue-600" />
                   <span>
                     Trọng số: QT {Math.round(classWeights.processWeight * 100)}% • GK{' '}
                     {Math.round(classWeights.midtermWeight * 100)}% • CK{' '}
                     {Math.round(classWeights.finalWeight * 100)}%
                   </span>
-                </div>
+                </button>
+              )}
+
+              {selectedClassId && studentGrades.length > 0 && (gradeStatus === 'DRAFT' || isAdmin) && (
+                <button
+                  type="button"
+                  onClick={openBatchGradeModal}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                >
+                  Nhập Điểm Hàng Loạt
+                </button>
               )}
 
               <span
@@ -988,6 +1200,16 @@ export default function ExaminationTab({ user }: { user: any }) {
                   className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
                 >
                   <Lock className="w-3.5 h-3.5" /> Chốt & Khóa Điểm
+                </button>
+              )}
+
+              {isAdmin && gradeStatus === 'LOCKED' && selectedClassId && (
+                <button
+                  type="button"
+                  onClick={handleUnlockGrades}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                >
+                  Mở Khóa Điểm
                 </button>
               )}
 
@@ -1105,40 +1327,100 @@ export default function ExaminationTab({ user }: { user: any }) {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {exams.map((ex) => {
                 const roomsCount = ex.rooms?.length ?? ex.totalRooms ?? 0;
-                const isAssigned = Boolean(ex.roomsAssigned || roomsCount > 0);
+                const isAssigned = Boolean(ex.roomsAssigned || roomsCount > 0 || ex.roomName);
                 return (
                   <div key={ex.id} className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm space-y-3">
                     <div className="flex justify-between items-start gap-2">
                       <div>
                         <h3 className="text-base font-bold text-gray-900">
-                          {ex.class?.code || ex.className || 'Ca thi'}
-                          {ex.class?.course?.name ? ` - ${ex.class.course.name}` : ''}
+                          {ex.classCode || ex.class?.code || ex.className || 'Ca thi'}
+                          {(ex.courseName || ex.class?.course?.name) ? ` - ${ex.courseName || ex.class?.course?.name}` : ''}
                         </h3>
-                        <span className="text-xs text-gray-400">Hình thức: {ex.examType}</span>
+                        <span className="text-xs text-gray-400">
+                          Hình thức: {ex.examType}
+                          {ex.durationMinutes ? ` • ${ex.durationMinutes} phút` : ''}
+                        </span>
                       </div>
                       <span
                         className={`px-2.5 py-0.5 text-xs font-semibold rounded-full ${
                           isAssigned ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                         }`}
                       >
-                        {isAssigned ? `Đã xếp ${roomsCount} phòng` : 'Chưa xếp phòng'}
+                        {ex.roomName
+                          ? `Phòng ${ex.roomName}`
+                          : isAssigned
+                          ? `Đã xếp ${roomsCount} phòng`
+                          : 'Chưa xếp phòng'}
                       </span>
                     </div>
 
-                    <div className="text-xs text-gray-600 bg-gray-50 p-3 rounded-xl space-y-1">
+                    <div className="text-xs text-gray-600 bg-gray-50 p-3 rounded-xl space-y-1.5">
                       <div className="flex justify-between">
                         <span>Ngày & Giờ thi:</span>
                         <strong>{new Date(ex.examDate).toLocaleString('vi-VN')}</strong>
                       </div>
+                      {ex.shift && (
+                        <div className="flex justify-between">
+                          <span>Ca thi:</span>
+                          <strong>{ex.shift}</strong>
+                        </div>
+                      )}
+                      {isStudent && (
+                        <>
+                          <div className="flex justify-between">
+                            <span>Phòng thi:</span>
+                            <strong className="text-blue-700">{ex.roomName || 'Đang sắp xếp'}</strong>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Số báo danh (SBD) / Ghế:</span>
+                            <strong className="font-mono text-emerald-700">
+                              {ex.candidateNumber || '—'}
+                              {ex.seatNumber ? ` (Ghế ${ex.seatNumber})` : ''}
+                            </strong>
+                          </div>
+                          {ex.isExamBanned && (
+                            <div className="rounded bg-rose-100 text-rose-700 px-2 py-1 font-bold text-center">
+                              Cảnh báo: Bạn đang bị CẤM THI môn này do nghỉ quá số buổi quy định!
+                            </div>
+                          )}
+                          {ex.tuitionDebtBlocked && (
+                            <div className="rounded bg-amber-100 text-amber-800 px-2 py-1 font-semibold text-center">
+                              Lưu ý: Đang có công nợ học phí chưa hoàn tất.
+                            </div>
+                          )}
+                        </>
+                      )}
                     </div>
 
-                    {isAdmin && !isAssigned && (
-                      <button
-                        onClick={() => openAssignRoomsModal(ex)}
-                        className="w-full bg-blue-600 hover:bg-blue-700 text-white py-2 rounded-xl text-xs font-semibold transition shadow-xs cursor-pointer"
-                      >
-                        Xếp Phòng Thi & Sinh SBD Tự Động
-                      </button>
+                    {!isStudent && (
+                      <div className="flex items-center gap-2">
+                        {isAdmin && !isAssigned && (
+                          <button
+                            onClick={() => openAssignRoomsModal(ex)}
+                            className="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-2 rounded-xl text-xs font-semibold transition shadow-xs cursor-pointer"
+                          >
+                            Xếp Phòng Thi & Sinh SBD
+                          </button>
+                        )}
+                        {isAssigned && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenSeatingModal(ex)}
+                            className="flex-1 border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 py-2 rounded-xl text-xs font-semibold transition cursor-pointer"
+                          >
+                            Xem Phòng Thi & SBD
+                          </button>
+                        )}
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteExam(ex)}
+                            className="border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer"
+                          >
+                            Xóa
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 );
@@ -1195,18 +1477,40 @@ export default function ExaminationTab({ user }: { user: any }) {
                       >
                         {r.status}
                       </span>
+                      {isTeacher && r.status === 'PENDING' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedRescore(r);
+                            setTeacherRescoreForm({
+                              teacherReviewScore: Number(r.teacherReviewScore ?? r.currentScore ?? 0),
+                              teacherReviewNote: r.teacherReviewNote || '',
+                            });
+                            setShowTeacherRescoreModal(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1 text-xs font-semibold cursor-pointer"
+                        >
+                          Chấm Lại (B1)
+                        </button>
+                      )}
                       {isAdmin && r.status === 'PENDING' && (
                         <button
                           type="button"
                           onClick={() => openReviewRescoreModal(r)}
                           className="inline-flex items-center gap-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 text-xs font-semibold cursor-pointer"
                         >
-                          <FileCheck className="w-3.5 h-3.5" /> Xử lý
+                          <FileCheck className="w-3.5 h-3.5" /> Xử lý (B2)
                         </button>
                       )}
                     </div>
                   </div>
                   <p className="text-xs text-gray-600 italic">"{r.reason}"</p>
+                  {r.teacherReviewScore !== undefined && r.teacherReviewScore !== null && (
+                    <p className="text-xs text-amber-800 font-medium">
+                      GV chấm lại: <strong>{r.teacherReviewScore}</strong>
+                      {r.teacherReviewNote ? ` — ${r.teacherReviewNote}` : ''}
+                    </p>
+                  )}
                   {r.resolutionNote && (
                     <p className="text-xs text-blue-700 font-medium">Kết quả xử lý: {r.resolutionNote}</p>
                   )}
@@ -1810,6 +2114,279 @@ export default function ExaminationTab({ user }: { user: any }) {
                   className="px-4 py-2 bg-blue-600 text-white rounded-xl font-medium cursor-pointer"
                 >
                   Lưu Câu Hỏi
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Xem Danh Sách Phòng Thi & SBD */}
+      {showSeatingModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-xl border border-gray-100 max-h-[85vh] flex flex-col">
+            <div className="flex justify-between items-center pb-3 border-b border-gray-100">
+              <h3 className="text-base font-bold text-gray-900">Danh Sách Phòng Thi & Số Báo Danh</h3>
+              <button onClick={() => setShowSeatingModal(false)} className="text-gray-400 hover:text-gray-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto py-4 space-y-4">
+              {loadingSeating ? (
+                <div className="py-10 text-center text-xs text-gray-500">Đang tải danh sách phòng thi...</div>
+              ) : !seatingData ? (
+                <div className="py-10 text-center text-xs text-gray-400">Chưa có dữ liệu xếp phòng.</div>
+              ) : (
+                (Array.isArray(seatingData?.rooms) ? seatingData.rooms : [seatingData]).map((rm: any, idx: number) => (
+                  <div key={rm.id || idx} className="rounded-xl border border-gray-200 overflow-hidden">
+                    <div className="bg-gray-50 px-4 py-2 text-xs font-bold text-gray-800 flex justify-between">
+                      <span>Phòng {rm.roomName || 'Thi'}</span>
+                      <span>Sức chứa: {rm.capacity || rm.seatings?.length || 0}</span>
+                    </div>
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-white border-b border-gray-100 text-gray-500">
+                        <tr>
+                          <th className="py-2 px-3">SBD</th>
+                          <th className="py-2 px-3">Ghế</th>
+                          <th className="py-2 px-3">MSSV</th>
+                          <th className="py-2 px-3">Họ Tên</th>
+                          <th className="py-2 px-3 text-right">Tình Trạng</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-50">
+                        {(rm.seatings || rm.students || []).map((st: any, sIdx: number) => (
+                          <tr key={st.id || sIdx}>
+                            <td className="py-2 px-3 font-mono font-bold text-blue-700">{st.candidateNumber || '—'}</td>
+                            <td className="py-2 px-3">{st.seatNumber ?? sIdx + 1}</td>
+                            <td className="py-2 px-3 font-mono">{st.student?.studentCode || st.studentCode || '—'}</td>
+                            <td className="py-2 px-3 font-medium">
+                              {st.student?.user?.profile?.fullName || st.fullName || 'Sinh viên'}
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              {st.isEligible === false ? (
+                                <span className="text-rose-600 font-semibold">{st.ineligibleNote || 'Cấm thi'}</span>
+                              ) : (
+                                <span className="text-emerald-700 font-semibold">Đủ ĐK</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Cấu Hình Trọng Số Điểm */}
+      {showWeightsModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-xl border border-gray-100">
+            <div className="flex justify-between items-center pb-3 border-b border-gray-100">
+              <h3 className="text-base font-bold text-gray-900">Cấu Hình Trọng Số (%)</h3>
+              <button onClick={() => setShowWeightsModal(false)} className="text-gray-400 hover:text-gray-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveWeights} className="py-4 space-y-3 text-xs">
+              <div>
+                <label className="font-semibold text-gray-700">Quá trình (%)</label>
+                <input
+                  required
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={weightsForm.processWeight}
+                  onChange={(e) => setWeightsForm({ ...weightsForm, processWeight: Number(e.target.value) })}
+                  className="mt-1 w-full px-3 py-2 border border-gray-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-gray-700">Giữa kỳ (%)</label>
+                <input
+                  required
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={weightsForm.midtermWeight}
+                  onChange={(e) => setWeightsForm({ ...weightsForm, midtermWeight: Number(e.target.value) })}
+                  className="mt-1 w-full px-3 py-2 border border-gray-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-gray-700">Cuối kỳ (%)</label>
+                <input
+                  required
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={weightsForm.finalWeight}
+                  onChange={(e) => setWeightsForm({ ...weightsForm, finalWeight: Number(e.target.value) })}
+                  className="mt-1 w-full px-3 py-2 border border-gray-200 rounded-xl"
+                />
+              </div>
+              <div className="pt-2 flex justify-end gap-2">
+                <button type="button" onClick={() => setShowWeightsModal(false)} className="px-3 py-2 bg-gray-100 rounded-xl">
+                  Hủy
+                </button>
+                <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-xl font-semibold cursor-pointer">
+                  Lưu Trọng Số
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Nhập Điểm Hàng Loạt */}
+      {showBatchGradeModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-4xl w-full p-6 shadow-xl border border-gray-100 max-h-[88vh] flex flex-col">
+            <div className="flex justify-between items-center pb-3 border-b border-gray-100">
+              <h3 className="text-base font-bold text-gray-900">Nhập Điểm Hàng Loạt</h3>
+              <button onClick={() => setShowBatchGradeModal(false)} className="text-gray-400 hover:text-gray-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleBatchGradeSubmit} className="flex-1 flex flex-col overflow-hidden">
+              <div className="flex-1 overflow-y-auto py-3">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="bg-gray-50 text-gray-600">
+                    <tr>
+                      <th className="py-2 px-3">MSSV</th>
+                      <th className="py-2 px-3">Họ Tên</th>
+                      <th className="py-2 px-3 text-center">Quá Trình</th>
+                      <th className="py-2 px-3 text-center">Giữa Kỳ</th>
+                      <th className="py-2 px-3 text-center">Cuối Kỳ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {batchGradeRows.map((row, idx) => (
+                      <tr key={row.studentId}>
+                        <td className="py-2 px-3 font-mono font-semibold text-blue-700">{row.studentCode}</td>
+                        <td className="py-2 px-3 font-medium">
+                          {row.fullName}
+                          {row.isExamBanned && (
+                            <span className="ml-1.5 text-[10px] font-bold text-rose-600">(Cấm thi)</span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-center">
+                          <input
+                            type="number"
+                            step="0.1"
+                            min={0}
+                            max={10}
+                            value={row.processScore}
+                            onChange={(e) =>
+                              setBatchGradeRows((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, processScore: Number(e.target.value) } : r))
+                              )
+                            }
+                            className="w-20 px-2 py-1 border border-gray-200 rounded-lg text-center"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-center">
+                          <input
+                            type="number"
+                            step="0.1"
+                            min={0}
+                            max={10}
+                            value={row.midtermScore}
+                            onChange={(e) =>
+                              setBatchGradeRows((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, midtermScore: Number(e.target.value) } : r))
+                              )
+                            }
+                            className="w-20 px-2 py-1 border border-gray-200 rounded-lg text-center"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-center">
+                          <input
+                            type="number"
+                            step="0.1"
+                            min={0}
+                            max={row.isExamBanned ? 0 : 10}
+                            disabled={row.isExamBanned}
+                            value={row.isExamBanned ? 0 : row.finalScore}
+                            onChange={(e) =>
+                              setBatchGradeRows((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, finalScore: Number(e.target.value) } : r))
+                              )
+                            }
+                            className="w-20 px-2 py-1 border border-gray-200 rounded-lg text-center disabled:bg-gray-100"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
+                <button type="button" onClick={() => setShowBatchGradeModal(false)} className="px-4 py-2 bg-gray-100 rounded-xl text-xs">
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={batchSaving}
+                  className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {batchSaving ? 'Đang lưu...' : 'Lưu Bảng Điểm'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Giảng Viên Chấm Lại Phúc Khảo (Bước 1) */}
+      {showTeacherRescoreModal && selectedRescore && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-gray-100">
+            <div className="flex justify-between items-center pb-3 border-b border-gray-100">
+              <h3 className="text-base font-bold text-gray-900">Giảng Viên Chấm Lại (Bước 1)</h3>
+              <button onClick={() => setShowTeacherRescoreModal(false)} className="text-gray-400 hover:text-gray-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleTeacherReviewRescoreSubmit} className="py-4 space-y-3 text-xs">
+              <div>
+                <label className="font-semibold text-gray-700">Điểm chấm lại đề xuất *</label>
+                <input
+                  required
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  max={10}
+                  value={teacherRescoreForm.teacherReviewScore}
+                  onChange={(e) =>
+                    setTeacherRescoreForm({
+                      ...teacherRescoreForm,
+                      teacherReviewScore: Number(e.target.value),
+                    })
+                  }
+                  className="mt-1 w-full px-3 py-2 border border-gray-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-gray-700">Nhận xét chấm lại</label>
+                <textarea
+                  rows={3}
+                  value={teacherRescoreForm.teacherReviewNote}
+                  onChange={(e) =>
+                    setTeacherRescoreForm({ ...teacherRescoreForm, teacherReviewNote: e.target.value })
+                  }
+                  className="mt-1 w-full px-3 py-2 border border-gray-200 rounded-xl"
+                />
+              </div>
+              <div className="pt-2 flex justify-end gap-2">
+                <button type="button" onClick={() => setShowTeacherRescoreModal(false)} className="px-4 py-2 bg-gray-100 rounded-xl">
+                  Hủy
+                </button>
+                <button type="submit" className="px-4 py-2 bg-amber-600 text-white rounded-xl font-semibold cursor-pointer">
+                  Gửi Lên Khảo Thí
                 </button>
               </div>
             </form>

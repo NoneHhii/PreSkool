@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { LmsSubmitButton, LmsToast, useEscapeKey, useLmsToast } from './LmsFeedback';
+import { getApiErrorMessage } from '../../../../utils/apiError';
 
 interface LmsDiscussionsProps {
   classId: string;
@@ -34,105 +35,14 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
 
   const [activeTab, setActiveTab] = useState<'forum' | 'virtual'>('forum');
 
-  // Demo Forum Threads
-  const [threads, setThreads] = useState<ForumThread[]>([
-    {
-      id: 'th-1',
-      classId,
-      title: 'Hỏi về cách cấu hình Connection Pooling trong Prisma với PostgreSQL',
-      content:
-        'Chào thầy và các bạn, khi em chạy test tải khoảng 500 requests đồng thời thì xuất hiện lỗi "Can not reach database server". Em cần cấu hình max_connections như thế nào ạ?',
-      authorName: 'Nguyễn Văn An',
-      authorRole: 'STUDENT',
-      isPinned: true,
-      isResolved: true,
-      votes: 12,
-      hasVoted: false,
-      commentCount: 2,
-      createdAt: '2026-10-24T14:30:00Z',
-    },
-    {
-      id: 'th-2',
-      classId,
-      title: 'Thảo luận: Nên dùng JWT Stateless hay Session-based Authentication cho dự án đồ án?',
-      content:
-        'Em đang phân vân giữa việc lưu JWT trong HttpOnly Cookie hay kết hợp với Redis để có thể revoke token khi người dùng đăng xuất khẩn cấp.',
-      authorName: 'Trần Thị Mai',
-      authorRole: 'STUDENT',
-      isPinned: false,
-      isResolved: false,
-      votes: 8,
-      hasVoted: true,
-      commentCount: 1,
-      createdAt: '2026-10-25T09:15:00Z',
-    },
-  ]);
-
-  // Demo Comments for threads
+  // Forum Threads & Comments (loaded from API)
+  const [threads, setThreads] = useState<ForumThread[]>([]);
   const [selectedThread, setSelectedThread] = useState<ForumThread | null>(null);
-  const [comments, setComments] = useState<ForumComment[]>([
-    {
-      id: 'com-1',
-      threadId: 'th-1',
-      authorName: 'TS. Nguyễn Văn Hùng',
-      authorRole: 'TEACHER',
-      content:
-        'Chào An, em cần cấu hình tham số `connection_limit=20` trong chuỗi DATABASE_URL và cài đặt thêm PgBouncer để quản lý connection pooling hiệu quả.',
-      isResolvedAnswer: true,
-      createdAt: '2026-10-24T16:00:00Z',
-    },
-    {
-      id: 'com-2',
-      threadId: 'th-1',
-      authorName: 'Lê Hoàng Nam',
-      authorRole: 'STUDENT',
-      content: 'Cảm ơn thầy, em cũng gặp lỗi tương tự và áp dụng đã chạy mượt mà!',
-      isResolvedAnswer: false,
-      createdAt: '2026-10-24T17:20:00Z',
-    },
-    {
-      id: 'com-3',
-      threadId: 'th-2',
-      authorName: 'TS. Nguyễn Văn Hùng',
-      authorRole: 'TEACHER',
-      content:
-        'Đối với đồ án môn học có yêu cầu bảo mật cao, em nên dùng cặp Access Token (ngắn hạn) + Refresh Token lưu trong Redis để dễ dàng thu hồi phiên đăng nhập khi cần.',
-      isResolvedAnswer: false,
-      createdAt: '2026-10-25T10:15:00Z',
-    },
-  ]);
+  const [comments, setComments] = useState<ForumComment[]>([]);
   const [newCommentText, setNewCommentText] = useState('');
 
-  // Virtual Classrooms
-  const [rooms, setRooms] = useState<VirtualClassroomData[]>([
-    {
-      id: 'room-1',
-      classId,
-      title: 'Buổi học trực tuyến: Giải đáp thắc mắc Kiến trúc Clean Architecture',
-      platform: 'JITSI',
-      meetingUrl: 'https://meet.jit.si/preskool-se101-session1',
-      startTime: '2026-10-28T19:00:00Z',
-      endTime: '2026-10-28T21:00:00Z',
-      recordings: [
-        {
-          id: 'rec-1',
-          title: 'Video Ghi hình Buổi 1: Tổng quan Microservices',
-          url: 'https://storage.preskool.edu.vn/recordings/session1.mp4',
-          duration: '1h 45m',
-        },
-      ],
-    },
-    {
-      id: 'room-2',
-      classId,
-      title: 'Seminar: Tối ưu hiệu năng Database & NoSQL',
-      platform: 'ZOOM',
-      meetingUrl: 'https://zoom.us/j/123456789',
-      startTime: '2026-11-02T19:30:00Z',
-      endTime: '2026-11-02T21:30:00Z',
-      recordings: [],
-    },
-  ]);
+  // Virtual Classrooms (loaded from API)
+  const [rooms, setRooms] = useState<VirtualClassroomData[]>([]);
 
   useEffect(() => {
     const fetchDiscussions = async () => {
@@ -142,19 +52,32 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
           lmsService.getVirtualClassrooms(classId).catch(() => null),
         ]);
         const thData = thRes?.data?.data || thRes?.data;
-        if (Array.isArray(thData) && thData.length > 0) {
-          setThreads(thData);
-        }
+        setThreads(Array.isArray(thData) ? thData : []);
         const roomData = roomRes?.data?.data || roomRes?.data;
-        if (Array.isArray(roomData) && roomData.length > 0) {
-          setRooms(roomData);
-        }
-      } catch {
-        // fallback demo data
+        setRooms(Array.isArray(roomData) ? roomData : []);
+      } catch (err: any) {
+        setThreads([]);
+        setRooms([]);
+        showToast(getApiErrorMessage(err, 'Không thể tải diễn đàn & lớp học ảo.'), 'error');
       }
     };
     fetchDiscussions();
-  }, [classId]);
+  }, [classId, showToast]);
+
+  const handleSelectThread = async (th: ForumThread) => {
+    setSelectedThread(th);
+    setComments([]);
+    try {
+      const res = await lmsService.getForumThreadDetail(th.id);
+      const detail = res?.data?.data || res?.data;
+      if (detail) {
+        setSelectedThread({ ...th, ...detail });
+        setComments(Array.isArray(detail.comments) ? detail.comments : []);
+      }
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể tải chi tiết chủ đề thảo luận.'), 'error');
+    }
+  };
 
   // Modals
   const [showNewThreadModal, setShowNewThreadModal] = useState(false);
@@ -200,61 +123,59 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
   const handlePinThread = async (threadId: string) => {
     try {
       await lmsService.pinForumThread(threadId);
-    } catch {
-      // fallback
+      const target = threads.find((t) => t.id === threadId);
+      setThreads((prev) =>
+        prev.map((t) => (t.id === threadId ? { ...t, isPinned: !t.isPinned } : t))
+      );
+      showToast(target?.isPinned ? 'Đã bỏ ghim bài thảo luận.' : 'Đã ghim bài thảo luận lên đầu.');
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể ghim bài thảo luận.'), 'error');
     }
-    const target = threads.find((t) => t.id === threadId);
-    setThreads((prev) =>
-      prev.map((t) => (t.id === threadId ? { ...t, isPinned: !t.isPinned } : t))
-    );
-    showToast(target?.isPinned ? 'Đã bỏ ghim bài thảo luận.' : 'Đã ghim bài thảo luận lên đầu.');
   };
 
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newCommentText.trim() || !selectedThread) return;
 
-    const newCom: ForumComment = {
-      id: `com-${Date.now()}`,
-      threadId: selectedThread.id,
-      authorName: user?.fullName || 'Người dùng hiện tại',
-      authorRole: user?.role || 'STUDENT',
-      content: newCommentText,
-      createdAt: new Date().toISOString(),
-      isResolvedAnswer: false,
-    };
-
     try {
-      await lmsService.createForumComment(selectedThread.id, { content: newCommentText });
-    } catch {
-      // fallback
-    }
+      const res = await lmsService.createForumComment(selectedThread.id, { content: newCommentText });
+      const newCom: ForumComment = res?.data?.data || res?.data || {
+        id: `com-${Date.now()}`,
+        threadId: selectedThread.id,
+        authorName: user?.profile?.fullName || user?.fullName || 'Người dùng hiện tại',
+        authorRole: user?.role || 'STUDENT',
+        content: newCommentText,
+        createdAt: new Date().toISOString(),
+        isResolvedAnswer: false,
+      };
 
-    setComments((prev) => [...prev, newCom]);
-    setThreads((prev) =>
-      prev.map((t) => (t.id === selectedThread.id ? { ...t, commentCount: t.commentCount + 1 } : t))
-    );
-    setNewCommentText('');
-    showToast('Đã gửi bình luận thành công.');
+      setComments((prev) => [...prev, newCom]);
+      setThreads((prev) =>
+        prev.map((t) => (t.id === selectedThread.id ? { ...t, commentCount: t.commentCount + 1 } : t))
+      );
+      setNewCommentText('');
+      showToast('Đã gửi bình luận thành công.');
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể gửi bình luận.'), 'error');
+    }
   };
 
   const handleMarkResolved = async (commentId: string) => {
     try {
       await lmsService.markCommentResolved(commentId);
-    } catch {
-      // fallback
-    }
-
-    setComments((prev) =>
-      prev.map((c) => ({ ...c, isResolvedAnswer: c.id === commentId ? true : c.isResolvedAnswer }))
-    );
-    if (selectedThread) {
-      setSelectedThread({ ...selectedThread, isResolved: true });
-      setThreads((prev) =>
-        prev.map((t) => (t.id === selectedThread.id ? { ...t, isResolved: true } : t))
+      setComments((prev) =>
+        prev.map((c) => ({ ...c, isResolvedAnswer: c.id === commentId ? true : c.isResolvedAnswer }))
       );
+      if (selectedThread) {
+        setSelectedThread({ ...selectedThread, isResolved: true });
+        setThreads((prev) =>
+          prev.map((t) => (t.id === selectedThread.id ? { ...t, isResolved: true } : t))
+        );
+      }
+      showToast('Đã đánh dấu câu trả lời hữu ích.');
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể đánh dấu câu trả lời hữu ích.'), 'error');
     }
-    showToast('Đã đánh dấu câu trả lời hữu ích.');
   };
 
   const handleCreateThread = async (e: React.FormEvent) => {
@@ -262,31 +183,30 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
     if (submitting) return;
     setSubmitting(true);
     try {
-      const newTh: ForumThread = {
+      const res = await lmsService.createForumThread(classId, {
+        title: threadTitle,
+        content: threadContent,
+      });
+      const created: ForumThread = res?.data?.data || res?.data || {
         id: `th-${Date.now()}`,
         classId,
         title: threadTitle,
         content: threadContent,
-        authorName: user?.fullName || 'Sinh viên hiện tại',
+        authorName: user?.profile?.fullName || user?.fullName || 'Sinh viên hiện tại',
         authorRole: user?.role || 'STUDENT',
         isPinned: false,
         isResolved: false,
-        votes: 1,
+        votes: 0,
         commentCount: 0,
         createdAt: new Date().toISOString(),
       };
-
-      try {
-        await lmsService.createForumThread(classId, { title: threadTitle, content: threadContent });
-      } catch {
-        // fallback
-      }
-
-      setThreads((prev) => [newTh, ...prev]);
+      setThreads((prev) => [created, ...prev]);
       setThreadTitle('');
       setThreadContent('');
       setShowNewThreadModal(false);
       showToast('Đã đăng câu hỏi thảo luận mới.');
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể đăng bài thảo luận.'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -418,7 +338,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
           {threads.map((th) => (
             <div
               key={th.id}
-              onClick={() => setSelectedThread(th)}
+              onClick={() => handleSelectThread(th)}
               className="rounded-2xl border border-gray-100 bg-white p-5 shadow-xs hover:border-gray-200 cursor-pointer transition space-y-3"
             >
               <div className="flex items-start justify-between gap-3">
@@ -468,7 +388,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                 </div>
 
                 <div className="flex items-center gap-3">
-                  {(isAdmin || isTeacher) && (
+                  {(isAdmin || isTeacher) && !isAdminAuditor && (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();

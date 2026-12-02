@@ -71,6 +71,7 @@ export default function DepartmentAssignmentTab({ user }: DepartmentAssignmentTa
   const [autoAssignLoading, setAutoAssignLoading] = useState(false);
   const [autoAssignReport, setAutoAssignReport] = useState<any | null>(null);
   const [submitPlanLoading, setSubmitPlanLoading] = useState(false);
+  const [savingClassId, setSavingClassId] = useState<string | null>(null);
 
   useEffect(() => {
     fetchData();
@@ -308,6 +309,26 @@ export default function DepartmentAssignmentTab({ user }: DepartmentAssignmentTa
       });
     } finally {
       setSubmitPlanLoading(false);
+    }
+  };
+
+  const handleWithdrawSubmission = async (classId: string) => {
+    setSavingClassId(classId);
+    setMessage(null);
+    try {
+      const res = await academicService.withdrawDepartmentSubmission([classId]);
+      setMessage({
+        type: 'success',
+        text: res?.message || 'Đã rút lớp học phần về trạng thái Nháp (DRAFT).',
+      });
+      fetchData();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: err.response?.data?.message || 'Không thể rút trình duyệt lớp học phần.',
+      });
+    } finally {
+      setSavingClassId(null);
     }
   };
 
@@ -589,6 +610,18 @@ export default function DepartmentAssignmentTab({ user }: DepartmentAssignmentTa
                             <span className={`h-1.5 w-1.5 rounded-full ${statusMeta.dotClass}`} />
                             <span>{statusMeta.label}</span>
                           </span>
+                          {effectiveStatus === 'PENDING_DEAN' && (
+                            <div className="mt-1.5">
+                              <button
+                                type="button"
+                                disabled={savingClassId === cls.id}
+                                onClick={() => handleWithdrawSubmission(cls.id)}
+                                className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                              >
+                                Rút trình duyệt
+                              </button>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );

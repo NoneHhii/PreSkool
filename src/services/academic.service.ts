@@ -226,6 +226,20 @@ export const academicService = {
     const response = await api.post<{ message: string; data: Faculty }>('/v1/academic/faculties', data);
     return response.data;
   },
+  updateFaculty: async (
+    facultyId: string,
+    data: Partial<{ code: string; name: string; description?: string }>
+  ) => {
+    const response = await api.put<{ message: string; data: Faculty }>(
+      `/v1/academic/faculties/${facultyId}`,
+      data
+    );
+    return response.data;
+  },
+  deleteFaculty: async (facultyId: string) => {
+    const response = await api.delete<{ message: string }>(`/v1/academic/faculties/${facultyId}`);
+    return response.data;
+  },
   assignFacultyLeadership: async (
     facultyId: string,
     data: { deanId?: string | null; viceDeanId?: string | null }
@@ -283,6 +297,17 @@ export const academicService = {
     const response = await api.post<{ message: string; data: Major }>('/v1/academic/majors', data);
     return response.data;
   },
+  updateMajor: async (majorId: string, data: Partial<{ code: string; name: string; facultyId: string }>) => {
+    const response = await api.put<{ message: string; data: Major }>(
+      `/v1/academic/majors/${majorId}`,
+      data
+    );
+    return response.data;
+  },
+  deleteMajor: async (majorId: string) => {
+    const response = await api.delete<{ message: string }>(`/v1/academic/majors/${majorId}`);
+    return response.data;
+  },
 
   // Courses
   getCourses: async (params?: { facultyId?: string; departmentId?: string }) => {
@@ -293,6 +318,8 @@ export const academicService = {
     code: string;
     name: string;
     credits: number;
+    theoryCredits?: number;
+    practiceCredits?: number;
     description?: string;
     departmentId?: string | null;
     prerequisites?: string[];
@@ -306,6 +333,8 @@ export const academicService = {
       code: string;
       name: string;
       credits: number;
+      theoryCredits?: number;
+      practiceCredits?: number;
       description?: string;
       departmentId?: string | null;
       prerequisites?: string[];
@@ -315,6 +344,10 @@ export const academicService = {
       `/v1/academic/courses/${courseId}`,
       data
     );
+    return response.data;
+  },
+  deleteCourse: async (courseId: string) => {
+    const response = await api.delete<{ message: string }>(`/v1/academic/courses/${courseId}`);
     return response.data;
   },
 
@@ -379,8 +412,45 @@ export const academicService = {
     departmentId?: string;
     academicYear: string;
     semester: number;
+    maxCapacity?: number;
+    minCapacity?: number;
   }) => {
     const response = await api.post<{ message: string; data: Class }>('/v1/academic/classes', data);
+    return response.data;
+  },
+  updateClass: async (
+    classId: string,
+    data: Partial<{
+      code: string;
+      courseId: string;
+      teacherId?: string;
+      departmentId?: string;
+      academicYear: string;
+      semester: number;
+      maxCapacity?: number;
+      minCapacity?: number;
+      classStatus?: 'OPEN' | 'CONFIRMED' | 'CANCELLED' | 'COMPLETED';
+    }>
+  ) => {
+    const response = await api.put<{ message: string; data: Class }>(
+      `/v1/academic/classes/${classId}`,
+      data
+    );
+    return response.data;
+  },
+  deleteClass: async (classId: string) => {
+    const response = await api.delete<{ message: string }>(`/v1/academic/classes/${classId}`);
+    return response.data;
+  },
+  cancelLowEnrollmentClasses: async (data: {
+    academicYear: string;
+    semester: number;
+    dryRun?: boolean;
+  }) => {
+    const response = await api.post<{ message: string; data: any }>(
+      '/v1/academic/classes/cancel-low-enrollment',
+      data
+    );
     return response.data;
   },
   assignStudentsToClass: async (classId: string, studentIds: string[]) => {
@@ -402,9 +472,10 @@ export const academicService = {
     const response = await api.post<{ message: string; data: any }>('/v1/academic/classes/auto-assign', data);
     return response.data;
   },
-  updateClassTeacher: async (classId: string, teacherId: string) => {
+  updateClassTeacher: async (classId: string, teacherId: string, forceOverride?: boolean) => {
     const response = await api.put<{ message: string; data: Class }>(`/v1/academic/classes/${classId}/teacher`, {
       teacherId,
+      forceOverride,
     });
     return response.data;
   },
@@ -441,6 +512,17 @@ export const academicService = {
     const response = await api.post<{ message: string; data: ClassPracticeGroup[] }>(
       `/v1/academic/classes/${classId}/practice-groups`,
       data || {}
+    );
+    return response.data;
+  },
+  updatePracticeGroup: async (
+    classId: string,
+    groupId: string,
+    data: Partial<{ code: string; name: string; maxCapacity: number; teacherId: string | null }>
+  ) => {
+    const response = await api.put<{ message: string; data: ClassPracticeGroup }>(
+      `/v1/academic/classes/${classId}/practice-groups/${groupId}`,
+      data
     );
     return response.data;
   },
@@ -488,6 +570,13 @@ export const academicService = {
     }>('/v1/academic/department/classes/submit-approval', data || {});
     return response.data;
   },
+  withdrawDepartmentSubmission: async (classIds: string[]) => {
+    const response = await api.post<{ message: string; data?: any }>(
+      '/v1/academic/department/classes/withdraw-submission',
+      { classIds }
+    );
+    return response.data;
+  },
 
   // Tier 2b: Dean / Vice Dean (DEAN / VICE_DEAN)
   getFacultyTeachingPlans: async (params?: {
@@ -525,6 +614,13 @@ export const academicService = {
     }>('/v1/academic/faculty/teaching-plans/reject', data);
     return response.data;
   },
+  revokeFacultyTeachingPlans: async (data: { classIds: string[]; reason: string }) => {
+    const response = await api.post<{
+      message: string;
+      data?: any;
+    }>('/v1/academic/faculty/teaching-plans/revoke', data);
+    return response.data;
+  },
 
   // Homerooms
   getHomerooms: async () => {
@@ -533,6 +629,20 @@ export const academicService = {
   },
   createHomeroom: async (data: { code: string; name: string; majorId: string; cohort: string; advisorId?: string }) => {
     const response = await api.post<{ message: string; data: HomeroomClass }>('/v1/academic/homerooms', data);
+    return response.data;
+  },
+  updateHomeroom: async (
+    homeroomId: string,
+    data: Partial<{ code: string; name: string; majorId: string; cohort: string; advisorId: string | null }>
+  ) => {
+    const response = await api.put<{ message: string; data: HomeroomClass }>(
+      `/v1/academic/homerooms/${homeroomId}`,
+      data
+    );
+    return response.data;
+  },
+  deleteHomeroom: async (homeroomId: string) => {
+    const response = await api.delete<{ message: string }>(`/v1/academic/homerooms/${homeroomId}`);
     return response.data;
   },
   updateHomeroomAdvisor: async (homeroomId: string, advisorId: string) => {
@@ -628,6 +738,32 @@ export const academicService = {
     const response = await api.put<{ message: string; data: Schedule }>(`/v1/academic/schedule/${scheduleId}/status`, data);
     return response.data;
   },
+  lockScheduleAttendance: async (scheduleId: string) => {
+    const response = await api.post<{ message: string }>(
+      `/v1/academic/attendance/schedule/${scheduleId}/lock`
+    );
+    return response.data;
+  },
+  unlockScheduleAttendance: async (scheduleId: string) => {
+    const response = await api.post<{ message: string }>(
+      `/v1/academic/attendance/schedule/${scheduleId}/unlock`
+    );
+    return response.data;
+  },
+  getRescheduleRequests: async (params?: { status?: string }) => {
+    const response = await api.get<{ data: any[] }>('/v1/academic/reschedule-requests', { params });
+    return response.data;
+  },
+  reviewRescheduleRequest: async (
+    requestId: string,
+    data: { status: 'APPROVED' | 'REJECTED'; newRoom?: string; reviewNote?: string }
+  ) => {
+    const response = await api.put<{ message: string; data?: any }>(
+      `/v1/academic/reschedule-requests/${requestId}/review`,
+      data
+    );
+    return response.data;
+  },
 
   // Attendance
   getAttendanceSessions: async (params?: {
@@ -708,6 +844,91 @@ export const academicService = {
       '/v1/academic/curriculums',
       data
     );
+    return response.data;
+  },
+  cloneCurriculum: async (
+    curriculumId: string,
+    data: { targetMajorId?: string; targetCohort: string; name: string }
+  ) => {
+    const response = await api.post<{ message: string; data: Curriculum }>(
+      `/v1/academic/curriculums/${curriculumId}/clone`,
+      data
+    );
+    return response.data;
+  },
+  deleteCurriculum: async (curriculumId: string) => {
+    const response = await api.delete<{ message: string }>(`/v1/academic/curriculums/${curriculumId}`);
+    return response.data;
+  },
+
+  // Global Terms & Rooms (P1)
+  getTerms: async () => {
+    const response = await api.get<{ data: any[] }>('/v1/academic/terms');
+    return response.data;
+  },
+  getCurrentTerm: async () => {
+    const response = await api.get<{ data: any }>('/v1/academic/terms/current');
+    return response.data;
+  },
+  createTerm: async (data: {
+    academicYear: string;
+    semester: number;
+    name: string;
+    startDate: string;
+    endDate: string;
+    phase?: string;
+  }) => {
+    const response = await api.post<{ message: string; data: any }>('/v1/academic/terms', data);
+    return response.data;
+  },
+  activateTerm: async (termId: string, phase?: string) => {
+    const response = await api.patch<{ message: string; data: any }>(
+      `/v1/academic/terms/${termId}/activate`,
+      phase ? { phase } : {}
+    );
+    return response.data;
+  },
+  getRooms: async (params?: { roomType?: string; minCapacity?: number; isActive?: boolean }) => {
+    const response = await api.get<{ data: any[] }>('/v1/academic/rooms', { params });
+    return response.data;
+  },
+  createRoom: async (data: {
+    code: string;
+    name: string;
+    building?: string;
+    capacity: number;
+    roomType?: 'LECTURE' | 'LAB' | 'COMPUTER' | 'AUDITORIUM' | 'ONLINE';
+  }) => {
+    const response = await api.post<{ message: string; data: any }>('/v1/academic/rooms', data);
+    return response.data;
+  },
+  updateRoom: async (roomId: string, data: Partial<{ code: string; name: string; building?: string; capacity: number; roomType: string; isActive: boolean }>) => {
+    const response = await api.put<{ message: string; data: any }>(`/v1/academic/rooms/${roomId}`, data);
+    return response.data;
+  },
+  deleteRoom: async (roomId: string) => {
+    const response = await api.delete<{ message: string }>(`/v1/academic/rooms/${roomId}`);
+    return response.data;
+  },
+
+  // Academic Standing & Graduation Audit (P2)
+  evaluateAcademicStanding: async (data: { academicYear: string; semester: number }) => {
+    const response = await api.post<{ message: string; data: any }>(
+      '/v1/academic/standing/evaluate',
+      data
+    );
+    return response.data;
+  },
+  getAcademicStanding: async (params?: {
+    studentId?: string;
+    academicYear?: string;
+    semester?: number;
+  }) => {
+    const response = await api.get<{ data: any[] }>('/v1/academic/standing', { params });
+    return response.data;
+  },
+  getMyGraduationAudit: async () => {
+    const response = await api.get<{ data: any }>('/v1/academic/graduation-audit/my');
     return response.data;
   },
 };

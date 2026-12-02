@@ -31,7 +31,18 @@ export interface UserProfile {
     majorId?: string;
     major?: { id: string; code: string; name: string } | null;
     homeroomClassId?: string;
-    homeroomClass?: { id: string; code: string; name: string } | null;
+    homeroomClass?: {
+      id: string;
+      code: string;
+      name: string;
+      advisor?: {
+        id?: string;
+        teacherCode?: string;
+        fullName?: string;
+        email?: string;
+        phone?: string;
+      } | null;
+    } | null;
     enrollmentDate?: string | null;
   } | null;
   teacher?: {

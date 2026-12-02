@@ -92,10 +92,12 @@ export const TeacherOverview: React.FC<TeacherOverviewProps> = ({ onNavigateTab,
 
   const assignedHours = stats?.assignedHours ?? 0;
   const maxHours = stats?.maxTeachingHours ?? teacher?.maxTeachingHours ?? 0;
-  const hourPercent = maxHours > 0 ? Math.min(100, Math.round((assignedHours / maxHours) * 100)) : 0;
+  const rawHourPercent = maxHours > 0 ? Math.round((assignedHours / maxHours) * 100) : 0;
+  const ringPercent = Math.min(100, rawHourPercent);
+  const isOverloaded = maxHours > 0 && assignedHours > maxHours;
   const radius = 52;
   const circumference = 2 * Math.PI * radius;
-  const strokeDashoffset = circumference - (hourPercent / 100) * circumference;
+  const strokeDashoffset = circumference - (ringPercent / 100) * circumference;
 
   const todaySchedules = stats?.todaySchedules || [];
   const isHead = positionCode === 'HEAD_OF_DEPARTMENT';
@@ -297,7 +299,7 @@ export const TeacherOverview: React.FC<TeacherOverviewProps> = ({ onNavigateTab,
                 cy="64"
                 r={radius}
                 fill="none"
-                stroke="#3d5ee1"
+                stroke={isOverloaded ? '#ef4444' : '#3d5ee1'}
                 strokeWidth="12"
                 strokeLinecap="round"
                 strokeDasharray={circumference}
@@ -305,16 +307,27 @@ export const TeacherOverview: React.FC<TeacherOverviewProps> = ({ onNavigateTab,
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className="text-xl font-extrabold text-gray-900">{hourPercent}%</span>
+              <span
+                className={`text-xl font-extrabold ${
+                  isOverloaded ? 'text-rose-600' : 'text-gray-900'
+                }`}
+              >
+                {rawHourPercent}%
+              </span>
               <span className="text-[11px] text-gray-500">Định mức</span>
             </div>
           </div>
 
-          <div className="text-center">
+          <div className="text-center space-y-1">
             <div className="text-base font-extrabold text-gray-900">
               {assignedHours} / {maxHours} giờ
             </div>
-            <p className="text-[11px] text-gray-500">Đã phân công / Định mức năm</p>
+            <p className="text-[11px] text-gray-500">Đã phân công / Định mức kỳ</p>
+            {isOverloaded && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 border border-rose-200">
+                Vượt định mức!
+              </span>
+            )}
           </div>
         </div>
 

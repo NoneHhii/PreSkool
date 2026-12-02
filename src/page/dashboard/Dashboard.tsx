@@ -77,6 +77,47 @@ export default function Dashboard() {
     return 'overview';
   };
 
+  const isTabAuthorizedForUser = (tab: string, u: any): boolean => {
+    const role = u?.role;
+    const pos = u?.teacher?.position || '';
+    if (!role) return false;
+    switch (tab) {
+      case 'overview':
+      case 'import':
+      case 'faculties':
+      case 'teachers':
+      case 'majors':
+      case 'homerooms':
+      case 'courses':
+        return role === 'ADMIN';
+      case 'teacher-overview':
+        return role === 'TEACHER';
+      case 'student-overview':
+        return role === 'STUDENT';
+      case 'department-assignment':
+        return role === 'TEACHER' && pos === 'HEAD_OF_DEPARTMENT';
+      case 'faculty-approval':
+        return role === 'TEACHER' && (pos === 'DEAN' || pos === 'VICE_DEAN');
+      case 'students':
+      case 'classes':
+      case 'advisor':
+        return role === 'ADMIN' || role === 'TEACHER';
+      case 'registration':
+      case 'finance':
+        return role === 'ADMIN' || role === 'STUDENT';
+      case 'curriculums':
+      case 'schedule':
+      case 'attendance':
+      case 'examination':
+      case 'affairs':
+      case 'lms':
+      case 'teams':
+        return true;
+      default:
+        return false;
+    }
+  };
+
   useEffect(() => {
     const userStr = localStorage.getItem('user');
     const token = localStorage.getItem('token');
@@ -90,14 +131,11 @@ export default function Dashboard() {
       const parsedUser = JSON.parse(userStr);
       setUser(parsedUser);
       const fallbackTab = getDefaultTabForRole(parsedUser.role);
-      const isUnauthorizedOverview =
-        (queryTab === 'overview' && parsedUser.role !== 'ADMIN') ||
-        (queryTab === 'teacher-overview' && parsedUser.role !== 'TEACHER') ||
-        (queryTab === 'student-overview' && parsedUser.role !== 'STUDENT');
+      const isUnauthorized = Boolean(queryTab && !isTabAuthorizedForUser(queryTab, parsedUser));
 
-      if (!queryTab || isUnauthorizedOverview) {
+      if (!queryTab || isUnauthorized) {
         setActiveTab(fallbackTab);
-        if (isUnauthorizedOverview) {
+        if (isUnauthorized) {
           navigate(`/dashboard?tab=${fallbackTab}`, { replace: true });
         }
       }
@@ -110,6 +148,7 @@ export default function Dashboard() {
             const merged = { ...parsedUser, ...res.data };
             setUser(merged);
             localStorage.setItem('user', JSON.stringify(merged));
+            window.dispatchEvent(new Event('preskool:user-updated'));
           }
         })
         .catch(() => {});
@@ -122,11 +161,7 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (queryTab) {
-      if (
-        (queryTab === 'overview' && user && user.role !== 'ADMIN') ||
-        (queryTab === 'teacher-overview' && user && user.role !== 'TEACHER') ||
-        (queryTab === 'student-overview' && user && user.role !== 'STUDENT')
-      ) {
+      if (user && !isTabAuthorizedForUser(queryTab, user)) {
         const fallbackTab = getDefaultTabForRole(user.role);
         setActiveTab(fallbackTab);
         navigate(`/dashboard?tab=${fallbackTab}`, { replace: true });
@@ -136,9 +171,12 @@ export default function Dashboard() {
     }
   }, [queryTab, user, navigate]);
 
-  const handleSelectTab = (tabId: string) => {
-    setActiveTab(tabId);
-    setSearchParams({ tab: tabId }, { replace: true });
+  const handleSelectTab = (rawTab: string) => {
+    const [tabPath, queryPart] = rawTab.split('?');
+    const nextParams = new URLSearchParams(queryPart || '');
+    nextParams.set('tab', tabPath);
+    setActiveTab(tabPath);
+    setSearchParams(nextParams, { replace: true });
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -520,7 +558,7 @@ export default function Dashboard() {
       {activeTab === 'faculties' && isAdmin && <FacultiesTab />}
       {activeTab === 'teachers' && isAdmin && <TeachersTab />}
       {activeTab === 'majors' && isAdmin && <MajorsTab />}
-      {activeTab === 'homerooms' && (isAdmin || isTeacher) && <HomeroomsTab user={user} onNavigateTab={handleSelectTab} />}
+      {activeTab === 'homerooms' && isAdmin && <HomeroomsTab user={user} onNavigateTab={handleSelectTab} />}
       {activeTab === 'curriculums' && <CurriculumsTab user={user} />}
       {activeTab === 'courses' && isAdmin && <CoursesTab />}
       {activeTab === 'classes' && (isAdmin || isTeacher) && <ClassesTab user={user} onNavigateTab={handleSelectTab} />}

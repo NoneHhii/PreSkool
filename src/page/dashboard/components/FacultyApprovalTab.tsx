@@ -54,6 +54,8 @@ export default function FacultyApprovalTab({ user }: FacultyApprovalTabProps = {
   const [courses, setCourses] = useState<Course[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDeptId, setSelectedDeptId] = useState<string>('');
+  const [yearFilter, setYearFilter] = useState<string>('ALL');
+  const [semesterFilter, setSemesterFilter] = useState<string>('ALL');
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Reject Modal
@@ -63,7 +65,7 @@ export default function FacultyApprovalTab({ user }: FacultyApprovalTabProps = {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [yearFilter, semesterFilter]);
 
   const fetchData = async () => {
     try {
@@ -72,11 +74,22 @@ export default function FacultyApprovalTab({ user }: FacultyApprovalTabProps = {
       const [facRes, deptRes, planRes, tchRes, crsRes] = await Promise.all([
         academicService.getFaculties().catch(() => ({ data: [] })),
         academicService.getDepartments({ facultyId: facId || undefined }).catch(() => ({ data: [] })),
-        academicService.getFacultyTeachingPlans().catch(() => ({
-          message: '',
-          data: { totalClasses: 0, summaryByStatus: {} as any, classes: [] },
-        })),
-        academicService.getTeachers({ facultyId: facId || undefined }).catch(() => ({ data: [] })),
+        academicService
+          .getFacultyTeachingPlans({
+            academicYear: yearFilter !== 'ALL' ? yearFilter : undefined,
+            semester: semesterFilter !== 'ALL' ? Number(semesterFilter) : undefined,
+          })
+          .catch(() => ({
+            message: '',
+            data: { totalClasses: 0, summaryByStatus: {} as any, classes: [] },
+          })),
+        academicService
+          .getTeachers({
+            facultyId: facId || undefined,
+            academicYear: yearFilter !== 'ALL' ? yearFilter : undefined,
+            semester: semesterFilter !== 'ALL' ? Number(semesterFilter) : undefined,
+          })
+          .catch(() => ({ data: [] })),
         academicService.getCourses().catch(() => ({ data: [] })),
       ]);
 
@@ -272,6 +285,33 @@ export default function FacultyApprovalTab({ user }: FacultyApprovalTabProps = {
         </div>
       )}
 
+      {/* Term Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-100 bg-white px-4 py-3 shadow-xs">
+        <div className="text-xs font-semibold text-gray-700">Lọc kế hoạch giảng dạy theo Học kỳ:</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={yearFilter}
+            onChange={(e) => setYearFilter(e.target.value)}
+            className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+          >
+            <option value="ALL">Tất cả năm học</option>
+            <option value="2025-2026">2025-2026</option>
+            <option value="2026-2027">2026-2027</option>
+            <option value="2027-2028">2027-2028</option>
+          </select>
+          <select
+            value={semesterFilter}
+            onChange={(e) => setSemesterFilter(e.target.value)}
+            className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+          >
+            <option value="ALL">Tất cả học kỳ</option>
+            <option value="1">Học kỳ 1</option>
+            <option value="2">Học kỳ 2</option>
+            <option value="3">Học kỳ Hè</option>
+          </select>
+        </div>
+      </div>
+
       {/* 4 Overview Stats Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-xl border border-gray-100 bg-white p-4 shadow-xs flex items-center gap-3.5">
@@ -454,7 +494,7 @@ export default function FacultyApprovalTab({ user }: FacultyApprovalTabProps = {
                         </td>
                         <td className="px-4 py-3">
                           {teacherObj ? (
-                            <div>
+                            <div className="space-y-1">
                               <div className="font-semibold text-gray-900">
                                 {getTeacherDisplayName(teacherObj)}{' '}
                                 {teacherObj.academicDegree && (
@@ -468,6 +508,23 @@ export default function FacultyApprovalTab({ user }: FacultyApprovalTabProps = {
                                   Quỹ giờ: {used}/{max}h
                                 </div>
                               )}
+                              <div className="flex flex-wrap gap-1">
+                                {(cls as any).hasScheduleConflict && (
+                                  <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                    Trùng lịch
+                                  </span>
+                                )}
+                                {(cls as any).isQualified === false && (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                    Trái chuyên môn
+                                  </span>
+                                )}
+                                {((cls as any).isTeacherOverloaded || (max > 0 && used > max)) && (
+                                  <span className="rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-bold text-purple-800">
+                                    Vượt định mức
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           ) : (
                             <span className="text-[11px] text-amber-600 italic">Chưa phân công GV</span>
@@ -506,6 +563,38 @@ export default function FacultyApprovalTab({ user }: FacultyApprovalTabProps = {
                                 Từ chối
                               </button>
                             </div>
+                          )}
+                          {cls.assignmentStatus === 'APPROVED' && (
+                            <button
+                              type="button"
+                              disabled={actionLoading}
+                              onClick={async () => {
+                                const reason = window.prompt('Nhập lý do thu hồi phê duyệt lớp học phần này:');
+                                if (!reason || !reason.trim()) return;
+                                setActionLoading(true);
+                                try {
+                                  await academicService.revokeFacultyTeachingPlans({
+                                    classIds: [cls.id],
+                                    reason: reason.trim(),
+                                  });
+                                  setMessage({
+                                    type: 'success',
+                                    text: `Đã thu hồi phê duyệt lớp ${cls.code}.`,
+                                  });
+                                  await fetchData();
+                                } catch (err: any) {
+                                  setMessage({
+                                    type: 'error',
+                                    text: err?.response?.data?.message || 'Không thể thu hồi phê duyệt.',
+                                  });
+                                } finally {
+                                  setActionLoading(false);
+                                }
+                              }}
+                              className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+                            >
+                              Thu hồi duyệt
+                            </button>
                           )}
                         </td>
                       </tr>

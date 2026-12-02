@@ -16,6 +16,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { LmsSubmitButton, LmsToast, useEscapeKey, useLmsToast } from './LmsFeedback';
+import { getApiErrorMessage } from '../../../../utils/apiError';
 
 interface LmsGradebookProps {
   classId: string;
@@ -74,6 +75,22 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
 
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [sendingReminderId, setSendingReminderId] = useState<string | null>(null);
+
+  const handleSendAtRiskReminders = async (studentIds: string[], label: string) => {
+    if (!studentIds.length) return;
+    setSendingReminderId(studentIds.length === 1 ? studentIds[0] : 'ALL');
+    try {
+      const res = await lmsService.sendAtRiskReminders(classId, { studentIds });
+      showToast(
+        res?.data?.message || `Đã gửi cảnh báo học tập đến ${label} qua hệ thống thông báo!`
+      );
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể gửi cảnh báo học tập.'), 'error');
+    } finally {
+      setSendingReminderId(null);
+    }
+  };
 
   // Raw student list grades (mapped from API or real classStudents)
   const [rawRoster, setRawRoster] = useState<any[]>(() =>
@@ -214,15 +231,21 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
     setSyncing(true);
     setSyncMessage(null);
     try {
-      await lmsService.syncToErp(classId);
-      setSyncMessage('Đã đồng bộ toàn bộ điểm quá trình sang phân hệ ERP Khảo Thí thành công!');
+      const res = await lmsService.syncToErp(classId);
+      const msg =
+        res?.data?.message ||
+        'Đã đồng bộ toàn bộ điểm quá trình sang phân hệ ERP Khảo Thí thành công!';
+      setSyncMessage(msg);
+      showToast(msg, 'success');
+    } catch (err: any) {
+      const errMsg = getApiErrorMessage(
+        err,
+        'Không thể đồng bộ điểm sang hệ thống ERP Khảo Thí.'
+      );
+      setSyncMessage(null);
+      showToast(errMsg, 'error');
+    } finally {
       setSyncing(false);
-    } catch {
-      // demo fallback
-      setTimeout(() => {
-        setSyncMessage(`Đã đồng bộ ${rosterGrades.length}/${rosterGrades.length} điểm sinh viên sang hệ thống ERP Khảo Thí thành công!`);
-        setSyncing(false);
-      }, 600);
     }
   };
 
@@ -256,13 +279,14 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
   // Student specific record matching logged-in student
   const myRecord = useMemo(() => {
     if (!isStudent || rosterGrades.length === 0) return undefined;
-    const myCode = user?.studentCode || user?.code || user?.username;
-    return (
-      rosterGrades.find(
-        (r) =>
-          (myCode && r.studentCode === myCode) ||
-          (user?.id && (r.userId === user.id || r.studentId === user.id))
-      ) || rosterGrades[0]
+    const myCode =
+      user?.student?.studentCode || user?.studentCode || user?.code || user?.username;
+    const myStudentId = user?.student?.id;
+    return rosterGrades.find(
+      (r) =>
+        (myCode && r.studentCode === myCode) ||
+        (myStudentId && r.studentId === myStudentId) ||
+        (user?.id && (r.userId === user.id || r.studentId === user.id))
     );
   }, [isStudent, rosterGrades, user]);
 
@@ -541,11 +565,17 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
 
                         {!isAdminAuditor && (
                           <button
-                            onClick={() => showToast(`Đã gửi thông báo nhắc nhở đến sinh viên ${st.fullName} qua email và App!`)}
-                            className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 transition cursor-pointer self-end sm:self-center shadow-2xs"
+                            type="button"
+                            disabled={sendingReminderId === st.studentId || sendingReminderId === 'ALL'}
+                            onClick={() => handleSendAtRiskReminders([st.studentId], st.fullName)}
+                            className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50 transition cursor-pointer self-end sm:self-center shadow-2xs"
                           >
                             <Send className="h-3 w-3" />
-                            <span>Gửi Cảnh Báo Nhắc Nhở</span>
+                            <span>
+                              {sendingReminderId === st.studentId
+                                ? 'Đang gửi...'
+                                : 'Gửi Cảnh Báo Nhắc Nhở'}
+                            </span>
                           </button>
                         )}
                       </div>

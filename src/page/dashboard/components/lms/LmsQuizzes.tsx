@@ -19,6 +19,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { LmsConfirmModal, LmsToast, useEscapeKey, useLmsToast } from './LmsFeedback';
+import { getApiErrorMessage } from '../../../../utils/apiError';
 
 interface LmsQuizzesProps {
   classId: string;
@@ -221,10 +222,32 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
 
     try {
       if (examAttemptId) {
-        await lmsService.submitQuiz(examAttemptId);
+        const res = await lmsService.submitQuiz(examAttemptId);
+        const serverResult = res?.data?.data ?? res?.data;
+        if (serverResult && serverResult.score !== undefined) {
+          const totalQ = Number(serverResult.totalQuestions ?? questions.length);
+          const correctCount = Number(serverResult.correctCount ?? 0);
+          const score = Number(serverResult.score ?? 0);
+          setExamResult({
+            score,
+            totalQuestions: totalQ,
+            correctCount,
+            passed:
+              serverResult.passed !== undefined
+                ? Boolean(serverResult.passed)
+                : score >= (activeQuiz?.passingScore || 5.0),
+            tabSwitches: tabSwitchAlert.count,
+          });
+          showToast(`Đã nộp bài thi thành công! Điểm số: ${score}/10.`);
+          return;
+        }
       }
-    } catch {
-      // fallback
+    } catch (err: any) {
+      showToast(
+        getApiErrorMessage(err, 'Không thể nộp bài thi lên máy chủ. Vui lòng thử lại.'),
+        'error'
+      );
+      return;
     }
 
     let correctCount = 0;
@@ -332,7 +355,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
 
   const handleStartExamPrompt = (quiz: QuizData) => {
     setActiveQuiz(quiz);
-    if (quiz.password && isStudent) {
+    if (((quiz as any).hasPassword || quiz.password) && isStudent) {
       setQuizPasswordInput('');
       setShowPasswordModal(true);
     } else {
@@ -341,28 +364,41 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
   };
 
   const handleConfirmPassword = () => {
-    if (activeQuiz?.password && quizPasswordInput !== activeQuiz.password) {
-      showToast('Mật khẩu ca thi không chính xác! Vui lòng kiểm tra lại với giám thị.', 'error');
-      return;
-    }
     setShowPasswordModal(false);
-    startExamDirectly(activeQuiz!);
+    void startExamDirectly(activeQuiz!, quizPasswordInput);
   };
 
-  const startExamDirectly = async (quiz: QuizData) => {
-    const attemptId = `att-${Date.now()}`;
-    setExamAttemptId(attemptId);
-    setTimeLeftSeconds(quiz.durationMinutes * 60);
-    setStudentAnswers({});
-    setCurrentQuestionIdx(0);
-    setTabSwitchAlert({ show: false, count: 0 });
-    setExamResult(null);
-    setIsExamRunning(true);
-
+  const startExamDirectly = async (quiz: QuizData, passwordToUse?: string) => {
     try {
-      await lmsService.startQuiz(quiz.id!, quizPasswordInput);
-    } catch {
-      // fallback
+      const res = await lmsService.startQuiz(quiz.id!, passwordToUse ?? quizPasswordInput);
+      const payload = res?.data?.data ?? res?.data;
+      const attemptId = payload?.attemptId || payload?.id;
+      const startedQuestions = Array.isArray(payload?.questions) ? payload.questions : null;
+      const remainingSecs =
+        payload?.expiresAt && !Number.isNaN(new Date(payload.expiresAt).getTime())
+          ? Math.max(10, Math.floor((new Date(payload.expiresAt).getTime() - Date.now()) / 1000))
+          : quiz.durationMinutes * 60;
+
+      if (!attemptId) {
+        showToast('Máy chủ không cấp được mã phiên làm bài thi.', 'error');
+        return;
+      }
+
+      if (startedQuestions) {
+        setQuestions(startedQuestions);
+      }
+      setExamAttemptId(attemptId);
+      setTimeLeftSeconds(remainingSecs);
+      setStudentAnswers({});
+      setCurrentQuestionIdx(0);
+      setTabSwitchAlert({ show: false, count: 0 });
+      setExamResult(null);
+      setIsExamRunning(true);
+    } catch (err: any) {
+      showToast(
+        getApiErrorMessage(err, 'Không thể bắt đầu bài thi. Kiểm tra mật khẩu ca thi hoặc thời gian mở.'),
+        'error'
+      );
     }
   };
 

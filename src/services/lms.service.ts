@@ -403,6 +403,14 @@ export const lmsService = {
     return api.post(`/v1/lms/classes/${classId}/gradebook/sync-to-erp`);
   },
 
+  sendAtRiskReminders: (classId: string, data: { studentIds: string[]; message?: string }) => {
+    return api.post(`/v1/lms/classes/${classId}/at-risk-reminders`, data);
+  },
+
+  getAdminSupervisionSummary: () => {
+    return api.get('/v1/lms/admin/supervision-summary');
+  },
+
   getAnalytics: (classId: string) => {
     return api.get(`/v1/lms/classes/${classId}/analytics`);
   },

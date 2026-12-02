@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   academicService,
   type AttendanceSession,
@@ -54,6 +55,9 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
         return null;
       }
     })();
+
+  const [searchParams] = useSearchParams();
+  const urlScheduleId = searchParams.get('scheduleId') || '';
 
   const isAdmin = user?.role === 'ADMIN';
   const isStudent = user?.role === 'STUDENT';
@@ -232,7 +236,9 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
 
       if (sessionsList.length > 0) {
         const nextId =
-          selectedScheduleId && sessionsList.some((s) => s.id === selectedScheduleId)
+          urlScheduleId && sessionsList.some((s) => s.id === urlScheduleId)
+            ? urlScheduleId
+            : selectedScheduleId && sessionsList.some((s) => s.id === selectedScheduleId)
             ? selectedScheduleId
             : sessionsList[0].id;
         setSelectedScheduleId(nextId);
@@ -251,7 +257,14 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
     } finally {
       setLoading(false);
     }
-  }, [isStudent, selectedScheduleId, loadRosterForSession]);
+  }, [isStudent, selectedScheduleId, urlScheduleId, loadRosterForSession]);
+
+  useEffect(() => {
+    if (urlScheduleId && sessions.some((s) => s.id === urlScheduleId) && selectedScheduleId !== urlScheduleId) {
+      setSelectedScheduleId(urlScheduleId);
+      void loadRosterForSession(urlScheduleId);
+    }
+  }, [urlScheduleId, sessions, selectedScheduleId, loadRosterForSession]);
 
   useEffect(() => {
     fetchData();
@@ -333,7 +346,10 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
           res?.message ||
           `Đã lưu thành công kết quả điểm danh cho ${savedCount} sinh viên lớp ${selectedSchedule.classInfo?.code || ''}!`,
       });
-      await fetchData();
+      setSessions((prev) =>
+        prev.map((s) => (s.id === selectedSchedule.id ? { ...s, attendanceMarked: true } : s))
+      );
+      await loadRosterForSession(selectedSchedule.id);
     } catch (err: any) {
       setMessage({
         type: 'error',
@@ -341,6 +357,26 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
       });
     } finally {
       setSubmitLoading(false);
+    }
+  };
+
+  const handleToggleLockSession = async () => {
+    if (!selectedSchedule) return;
+    setMessage(null);
+    try {
+      if (isSessionLocked) {
+        await academicService.unlockScheduleAttendance(selectedSchedule.id);
+        setMessage({ type: 'success', text: 'Đã mở khóa buổi điểm danh.' });
+      } else {
+        await academicService.lockScheduleAttendance(selectedSchedule.id);
+        setMessage({ type: 'success', text: 'Đã khóa buổi điểm danh.' });
+      }
+      await loadRosterForSession(selectedSchedule.id);
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể thay đổi trạng thái khóa buổi điểm danh.'),
+      });
     }
   };
 
@@ -452,8 +488,17 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
       ? byClass.reduce((sum, c) => sum + Number(c.totalSessions || 0), 0)
       : overall?.totalSessions ?? 0;
     const visibleAbsent = useFilteredKpi
-      ? byClass.reduce((sum, c) => sum + Number(c.absentCount || 0), 0)
+      ? byClass.reduce((sum, c) => sum + Number((c as any).unexcusedAbsentCount ?? c.absentCount ?? 0), 0)
       : overall?.absent ?? 0;
+    const visiblePresent = useFilteredKpi
+      ? byClass.reduce((sum, c) => {
+          const p = (c as any).presentCount;
+          return p !== undefined ? sum + Number(p) : sum + Math.max(0, Number(c.totalSessions || 0) - Number(c.absentCount || 0));
+        }, 0)
+      : overall?.present ?? 0;
+    const visibleLate = useFilteredKpi
+      ? byClass.reduce((sum, c) => sum + Number((c as any).lateCount || 0), 0)
+      : overall?.late ?? 0;
     const visibleAttendanceRate = useFilteredKpi
       ? visibleSessions > 0
         ? Math.max(0, Math.round(((visibleSessions - visibleAbsent) / visibleSessions) * 100))
@@ -496,12 +541,12 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
                 <div className="text-2xl font-bold text-gray-900 mt-1">{visibleSessions}</div>
               </div>
               <div className="rounded-xl border border-emerald-100 bg-emerald-50/70 p-4 text-center">
-                <span className="text-xs text-emerald-700 font-semibold">Có mặt (Toàn khóa)</span>
-                <div className="text-2xl font-bold text-emerald-800 mt-1">{overall?.present ?? 0}</div>
+                <span className="text-xs text-emerald-700 font-semibold">Có mặt</span>
+                <div className="text-2xl font-bold text-emerald-800 mt-1">{visiblePresent}</div>
               </div>
               <div className="rounded-xl border border-amber-100 bg-amber-50/70 p-4 text-center">
-                <span className="text-xs text-amber-700 font-semibold">Đi muộn (Toàn khóa)</span>
-                <div className="text-2xl font-bold text-amber-800 mt-1">{overall?.late ?? 0}</div>
+                <span className="text-xs text-amber-700 font-semibold">Đi muộn</span>
+                <div className="text-2xl font-bold text-amber-800 mt-1">{visibleLate}</div>
               </div>
               <div className="rounded-xl border border-rose-100 bg-rose-50/70 p-4 text-center">
                 <span className="text-xs text-rose-700 font-semibold">Vắng không phép</span>
@@ -577,7 +622,8 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
                         <th className="py-3 px-4">Mã Lớp HP</th>
                         <th className="py-3 px-4">Môn Học</th>
                         <th className="py-3 px-4 text-center">Số Buổi Đã Học</th>
-                        <th className="py-3 px-4 text-center">Số Buổi Vắng</th>
+                        <th className="py-3 px-4 text-center">Có Mặt / Muộn</th>
+                        <th className="py-3 px-4 text-center">Vắng Có Phép / KP</th>
                         <th className="py-3 px-4 text-center">Tỷ Lệ Vắng</th>
                         <th className="py-3 px-4 text-right">Điều Kiện Dự Thi</th>
                       </tr>
@@ -586,6 +632,10 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
                       {byClass.map((cls) => {
                         const isFinished = completedClassIds.has(cls.classId);
                         const term = classTermMap[cls.classId];
+                        const pCnt = (cls as any).presentCount ?? Math.max(0, Number(cls.totalSessions || 0) - Number(cls.absentCount || 0));
+                        const lCnt = (cls as any).lateCount ?? 0;
+                        const eCnt = (cls as any).excusedCount ?? 0;
+                        const uCnt = (cls as any).unexcusedAbsentCount ?? cls.absentCount;
                         return (
                           <tr key={cls.classId} className="hover:bg-gray-50/60">
                             <td className="py-3 px-4 font-mono font-bold text-blue-600">{cls.classCode}</td>
@@ -601,7 +651,13 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
                               </div>
                             </td>
                             <td className="py-3 px-4 text-center font-medium">{cls.totalSessions}</td>
-                            <td className="py-3 px-4 text-center font-bold text-rose-600">{cls.absentCount}</td>
+                            <td className="py-3 px-4 text-center text-emerald-700 font-semibold">
+                              {pCnt} / <span className="text-amber-600">{lCnt}</span>
+                            </td>
+                            <td className="py-3 px-4 text-center font-bold">
+                              <span className="text-blue-600">{eCnt}</span> /{' '}
+                              <span className="text-rose-600">{uCnt}</span>
+                            </td>
                             <td className="py-3 px-4 text-center font-semibold">
                               {cls.absenceRate}%
                               {cls.maxAllowedAbsenceRate !== undefined && (
@@ -787,7 +843,17 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
                   />
                 </div>
 
-                <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+                  {selectedSchedule && (!isSessionLocked || isAdmin) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      leftIcon={<Lock className="h-3.5 w-3.5 text-amber-600" />}
+                      onClick={handleToggleLockSession}
+                    >
+                      {isSessionLocked ? 'Mở Khóa Buổi' : 'Khóa Buổi'}
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
                     size="sm"

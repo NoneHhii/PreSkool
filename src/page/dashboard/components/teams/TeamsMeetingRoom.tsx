@@ -141,7 +141,10 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   directoryUsers = [],
   onLeave,
 }) => {
-  const isHost = user?.role === 'TEACHER' || user?.role === 'ADMIN';
+  const isHost =
+    user?.role === 'ADMIN' ||
+    (user?.role === 'TEACHER' &&
+      (!meeting.hostId || meeting.hostId === user?.id || meeting.hostId === user?.teacher?.id));
   const meetingKey = meeting.roomCode || meeting.id;
   const realMeetingUuid = UUID_REGEX.test(meeting.id)
     ? meeting.id
@@ -303,6 +306,31 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   const [savingRollCall, setSavingRollCall] = useState(false);
   const [rollCallMessage, setRollCallMessage] = useState<string | null>(null);
   const [rollCallError, setRollCallError] = useState<string | null>(null);
+  const [serverAttendanceReport, setServerAttendanceReport] = useState<any[]>([]);
+  const [loadingAttendanceReport, setLoadingAttendanceReport] = useState(false);
+  const [presentThresholdMinutes, setPresentThresholdMinutes] = useState<number>(5);
+
+  useEffect(() => {
+    if (!showEndMeetingModal || !realMeetingUuid) return;
+    let active = true;
+    setLoadingAttendanceReport(true);
+    teamsService
+      .getAttendanceReport(realMeetingUuid)
+      .then((res) => {
+        if (!active) return;
+        const raw = res?.data?.data?.participants ?? res?.data?.data ?? res?.data;
+        setServerAttendanceReport(Array.isArray(raw) ? raw : []);
+      })
+      .catch(() => {
+        if (active) setServerAttendanceReport([]);
+      })
+      .finally(() => {
+        if (active) setLoadingAttendanceReport(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [showEndMeetingModal, realMeetingUuid]);
 
   // Lookup helper
   const findUser = (uid: string): DirectoryUser | undefined => {
@@ -1267,6 +1295,26 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     setRollCallMessage(null);
     setRollCallError(null);
 
+    if (realMeetingUuid) {
+      try {
+        const res = await teamsService.syncMeetingAttendance(realMeetingUuid, {
+          scheduleId: selectedScheduleId,
+          presentThresholdSeconds: Math.max(60, Number(presentThresholdMinutes || 5) * 60),
+        });
+        setRollCallMessage(
+          res?.data?.message ||
+            'Đã đồng bộ điểm danh từ log máy chủ vào hệ thống ERP thành công!'
+        );
+        setSavingRollCall(false);
+        return;
+      } catch (err: any) {
+        const msg = err.response?.data?.message || err.message || 'Lỗi khi đồng bộ điểm danh từ máy chủ';
+        setRollCallError(msg);
+        setSavingRollCall(false);
+        return;
+      }
+    }
+
     const validStudentRecords = Array.from(realAttendance.values()).filter(
       (att) => Boolean(att.studentProfileId)
     );
@@ -2152,11 +2200,18 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
               <button onClick={() => setShowEndMeetingModal(false)} className="text-gray-400 hover:text-white">✕</button>
             </div>
 
-            {/* Real Attendance Table */}
+            {/* Real Attendance Table (Server Report + Live WebRTC Fallback) */}
             <div>
-              <h4 className="text-xs font-bold text-gray-300 uppercase mb-2">
-                Người Tham Gia Thực Tế Trong Phiên ({realAttendance.size}):
-              </h4>
+              <div className="flex items-center justify-between mb-2">
+                <h4 className="text-xs font-bold text-gray-300 uppercase">
+                  {serverAttendanceReport.length > 0
+                    ? `Báo Cáo Tham Gia Từ Máy Chủ (${serverAttendanceReport.length})`
+                    : `Người Tham Gia Thực Tế Trong Phiên (${realAttendance.size})`}
+                </h4>
+                {loadingAttendanceReport && (
+                  <span className="text-[11px] text-indigo-300">Đang đồng bộ log máy chủ...</span>
+                )}
+              </div>
               <div className="rounded-2xl border border-gray-800 overflow-hidden bg-gray-900/50">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-gray-800/70 text-gray-400 text-[11px]">
@@ -2169,27 +2224,61 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-800">
-                    {Array.from(realAttendance.values()).map((att) => (
-                      <tr key={att.userId}>
-                        <td className="p-3 font-semibold text-white">{att.fullName}</td>
-                        <td className="p-3 font-mono text-gray-400">{att.studentCode || 'N/A'}</td>
-                        <td className="p-3 font-mono text-gray-400">{att.joinedAt}</td>
-                        <td className="p-3 font-mono text-emerald-400">{att.totalDurationMinutes}m</td>
-                        <td className="p-3">
-                          <span
-                            className={`rounded px-2 py-0.5 text-[10px] font-bold ${
-                              att.status === 'PRESENT'
-                                ? 'bg-emerald-500/20 text-emerald-400'
-                                : att.status === 'LATE'
-                                ? 'bg-amber-500/20 text-amber-400'
-                                : 'bg-rose-500/20 text-rose-400'
-                            }`}
-                          >
-                            {att.status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    {serverAttendanceReport.length > 0
+                      ? serverAttendanceReport.map((rec: any, idx: number) => {
+                          const durMin = Math.round(Number(rec.durationSeconds || 0) / 60);
+                          const stName =
+                            rec.user?.profile?.fullName || rec.fullName || rec.user?.username || 'Thành viên';
+                          const stCode = rec.user?.student?.studentCode || rec.studentCode || 'N/A';
+                          const joinedStr = rec.joinedAt
+                            ? new Date(rec.joinedAt).toLocaleTimeString('vi-VN')
+                            : '—';
+                          const stStatus = rec.status || (durMin >= presentThresholdMinutes ? 'PRESENT' : 'ABSENT');
+                          return (
+                            <tr key={rec.userId || idx}>
+                              <td className="p-3 font-semibold text-white">{stName}</td>
+                              <td className="p-3 font-mono text-gray-400">{stCode}</td>
+                              <td className="p-3 font-mono text-gray-400">{joinedStr}</td>
+                              <td className="p-3 font-mono text-emerald-400">
+                                {durMin}m ({rec.durationSeconds || 0}s)
+                              </td>
+                              <td className="p-3">
+                                <span
+                                  className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                                    stStatus === 'PRESENT'
+                                      ? 'bg-emerald-500/20 text-emerald-400'
+                                      : stStatus === 'LATE'
+                                      ? 'bg-amber-500/20 text-amber-400'
+                                      : 'bg-rose-500/20 text-rose-400'
+                                  }`}
+                                >
+                                  {stStatus}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      : Array.from(realAttendance.values()).map((att) => (
+                          <tr key={att.userId}>
+                            <td className="p-3 font-semibold text-white">{att.fullName}</td>
+                            <td className="p-3 font-mono text-gray-400">{att.studentCode || 'N/A'}</td>
+                            <td className="p-3 font-mono text-gray-400">{att.joinedAt}</td>
+                            <td className="p-3 font-mono text-emerald-400">{att.totalDurationMinutes}m</td>
+                            <td className="p-3">
+                              <span
+                                className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                                  att.status === 'PRESENT'
+                                    ? 'bg-emerald-500/20 text-emerald-400'
+                                    : att.status === 'LATE'
+                                    ? 'bg-amber-500/20 text-amber-400'
+                                    : 'bg-rose-500/20 text-rose-400'
+                                }`}
+                              >
+                                {att.status}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
                   </tbody>
                 </table>
               </div>
@@ -2233,6 +2322,18 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
                       </option>
                     ))}
                   </select>
+
+                  <div className="flex items-center gap-1.5 rounded-xl border border-gray-700 bg-gray-800 px-2.5 py-1.5 text-xs text-gray-300">
+                    <span>Ngưỡng (phút):</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={180}
+                      value={presentThresholdMinutes}
+                      onChange={(e) => setPresentThresholdMinutes(Number(e.target.value))}
+                      className="w-12 bg-transparent text-white font-bold text-center outline-none"
+                    />
+                  </div>
 
                   <button
                     onClick={handleSaveRollCall}

@@ -32,6 +32,39 @@ export default function HomeroomsTab(_props: HomeroomsTabProps = {}) {
   // Student Roster Modal
   const [selectedHomeroomForRoster, setSelectedHomeroomForRoster] = useState<HomeroomClass | null>(null);
   const [rosterSearch, setRosterSearch] = useState('');
+  const [rosterStudents, setRosterStudents] = useState<any[]>([]);
+  const [rosterLoading, setRosterLoading] = useState(false);
+
+  useEffect(() => {
+    if (!selectedHomeroomForRoster) {
+      setRosterStudents([]);
+      setRosterSearch('');
+      return;
+    }
+    if (Array.isArray(selectedHomeroomForRoster.students) && selectedHomeroomForRoster.students.length > 0) {
+      setRosterStudents(selectedHomeroomForRoster.students);
+      return;
+    }
+    let cancelled = false;
+    setRosterLoading(true);
+    academicService
+      .getStudents({ homeroomClassId: selectedHomeroomForRoster.id })
+      .then((res) => {
+        if (!cancelled) {
+          const list = Array.isArray(res?.data) ? res.data : [];
+          setRosterStudents(list);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRosterStudents([]);
+      })
+      .finally(() => {
+        if (!cancelled) setRosterLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedHomeroomForRoster]);
 
   // Auto Assign Homerooms Modal
   const [showAutoAssign, setShowAutoAssign] = useState(false);
@@ -328,7 +361,7 @@ export default function HomeroomsTab(_props: HomeroomsTabProps = {}) {
           title="Bấm để xem danh sách sinh viên lớp sinh hoạt"
         >
           <Users className="h-3 w-3 text-emerald-600" />
-          <span>{row._count?.students ?? row.students?.length ?? 25} SV</span>
+          <span>{row._count?.students ?? row.students?.length ?? 0} SV</span>
         </button>
       ),
     },
@@ -793,29 +826,54 @@ export default function HomeroomsTab(_props: HomeroomsTabProps = {}) {
               </div>
 
               <div className="text-xs text-gray-500">
-                Sĩ số: <strong className="text-gray-900">{selectedHomeroomForRoster._count?.students ?? 25}</strong> sinh viên
+                Sĩ số: <strong className="text-gray-900">{selectedHomeroomForRoster._count?.students ?? rosterStudents.length}</strong> sinh viên
               </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-4">
-              {(() => {
-                const sampleStudents = [
-                  { id: 'h-1', code: '20261001', name: 'Nguyễn Văn An', email: 'an.nv@preskool.edu.vn', status: 'Đang học', gender: 'Nam' },
-                  { id: 'h-2', code: '20261002', name: 'Trần Thị Mai', email: 'mai.tt@preskool.edu.vn', status: 'Đang học', gender: 'Nữ' },
-                  { id: 'h-3', code: '20261003', name: 'Lê Hoàng Nam', email: 'nam.lh@preskool.edu.vn', status: 'Đang học', gender: 'Nam' },
-                  { id: 'h-4', code: '20261004', name: 'Phạm Minh Tuấn', email: 'tuan.pm@preskool.edu.vn', status: 'Đang học', gender: 'Nam' },
-                  { id: 'h-5', code: '20261005', name: 'Hoàng Thùy Linh', email: 'linh.ht@preskool.edu.vn', status: 'Đang học', gender: 'Nữ' },
-                  { id: 'h-6', code: '20261006', name: 'Đỗ Đức Anh', email: 'anh.dd@preskool.edu.vn', status: 'Đang học', gender: 'Nam' },
-                  { id: 'h-7', code: '20261007', name: 'Vũ Thị Ngọc', email: 'ngoc.vt@preskool.edu.vn', status: 'Đang học', gender: 'Nữ' },
-                  { id: 'h-8', code: '20261008', name: 'Bùi Quốc Bảo', email: 'bao.bq@preskool.edu.vn', status: 'Đang học', gender: 'Nam' },
-                ];
+              {rosterLoading ? (
+                <div className="py-12 text-center text-xs text-gray-400">
+                  Đang tải danh sách sinh viên lớp sinh hoạt...
+                </div>
+              ) : (() => {
+                const normalized = rosterStudents.map((raw: any, idx: number) => {
+                  const s = raw?.student || raw;
+                  const genderRaw = String(s?.user?.profile?.gender || s?.gender || '').toUpperCase();
+                  const statusRaw = String(s?.status || s?.user?.status || 'ACTIVE').toUpperCase();
+                  return {
+                    id: s?.id || `st-${idx}`,
+                    code: s?.studentCode || s?.code || '—',
+                    name: s?.user?.profile?.fullName || s?.fullName || s?.user?.username || 'Sinh viên',
+                    email: s?.user?.email || s?.email || '—',
+                    statusLabel:
+                      statusRaw === 'SUSPENDED'
+                        ? 'Bảo lưu / Tạm nghỉ'
+                        : statusRaw === 'DROPPED'
+                        ? 'Thôi học'
+                        : statusRaw === 'GRADUATED'
+                        ? 'Đã tốt nghiệp'
+                        : 'Đang theo học',
+                    isWarning: statusRaw === 'SUSPENDED' || statusRaw === 'DROPPED',
+                    gender: genderRaw === 'FEMALE' ? 'Nữ' : genderRaw === 'MALE' ? 'Nam' : '—',
+                  };
+                });
 
-                const filtered = sampleStudents.filter(
+                const filtered = normalized.filter(
                   (s) =>
                     s.name.toLowerCase().includes(rosterSearch.toLowerCase()) ||
-                    s.code.includes(rosterSearch) ||
+                    s.code.toLowerCase().includes(rosterSearch.toLowerCase()) ||
                     s.email.toLowerCase().includes(rosterSearch.toLowerCase())
                 );
+
+                if (filtered.length === 0) {
+                  return (
+                    <div className="rounded-xl border border-dashed border-gray-200 p-10 text-center text-xs text-gray-400">
+                      {rosterStudents.length === 0
+                        ? 'Lớp sinh hoạt này chưa có sinh viên nào được phân bổ.'
+                        : 'Không tìm thấy sinh viên phù hợp với từ khóa.'}
+                    </div>
+                  );
+                }
 
                 return (
                   <div className="rounded-xl border border-gray-100 overflow-hidden">
@@ -839,8 +897,14 @@ export default function HomeroomsTab(_props: HomeroomsTabProps = {}) {
                             <td className="py-2.5 px-3 text-gray-600">{st.gender}</td>
                             <td className="py-2.5 px-3 text-gray-500 font-mono text-[11px]">{st.email}</td>
                             <td className="py-2.5 px-3 text-center">
-                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                                <Check className="h-3 w-3" /> {st.status}
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                  st.isWarning
+                                    ? 'bg-amber-50 text-amber-700'
+                                    : 'bg-emerald-50 text-emerald-700'
+                                }`}
+                              >
+                                <Check className="h-3 w-3" /> {st.statusLabel}
                               </span>
                             </td>
                           </tr>

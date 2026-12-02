@@ -66,16 +66,47 @@ export const examinationService = {
     return api.get('/v1/examination/exams');
   },
 
+  getMyExams: () => {
+    return api.get('/v1/examination/my-exams');
+  },
+
+  getExamSeating: (examId: string) => {
+    return api.get(`/v1/examination/exams/${examId}/seating`);
+  },
+
   createExam: (data: ExamData) => {
     return api.post('/v1/examination/exams', data);
+  },
+
+  updateExam: (examId: string, data: Partial<ExamData & { durationMinutes?: number; shift?: string; proctorIds?: string[] }>) => {
+    return api.put(`/v1/examination/exams/${examId}`, data);
+  },
+
+  deleteExam: (examId: string) => {
+    return api.delete(`/v1/examination/exams/${examId}`);
   },
 
   assignRooms: (examId: string, rooms: ExamRoomConfig[]) => {
     return api.post(`/v1/examination/exams/${examId}/rooms`, { rooms });
   },
 
+  updateClassWeights: (classId: string, weights: { processWeight: number; midtermWeight: number; finalWeight: number }) => {
+    return api.put(`/v1/examination/classes/${classId}/weights`, weights);
+  },
+
   submitGrades: (classId: string, studentId: string, data: GradeInputData) => {
     return api.put(`/v1/examination/classes/${classId}/students/${studentId}/grades`, data);
+  },
+
+  batchSubmitGrades: (
+    classId: string,
+    records: Array<{ studentId: string; processScore?: number; midtermScore?: number; finalScore?: number }>
+  ) => {
+    return api.post(`/v1/examination/classes/${classId}/grades/batch`, { records });
+  },
+
+  unlockClassGrades: (classId: string) => {
+    return api.post(`/v1/examination/classes/${classId}/grades/unlock`);
   },
 
   auditEditGrades: (classId: string, studentId: string, data: AdminGradeEditData) => {
@@ -96,6 +127,13 @@ export const examinationService = {
 
   getRescoreRequests: () => {
     return api.get('/v1/examination/rescore-requests');
+  },
+
+  teacherReviewRescore: (
+    requestId: string,
+    data: { teacherReviewScore: number; teacherReviewNote?: string }
+  ) => {
+    return api.put(`/v1/examination/rescore-requests/${requestId}/teacher-review`, data);
   },
 
   reviewRescoreRequest: (requestId: string, data: ReviewRescoreData) => {

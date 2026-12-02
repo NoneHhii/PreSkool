@@ -30,69 +30,11 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
   const [activeTab, setActiveTab] = useState<'calendar' | 'announcements'>('calendar');
   const [calendarFilter, setCalendarFilter] = useState<'ALL' | 'PENDING' | 'COMPLETED'>('ALL');
 
-  // Demo Calendar To-do items
-  const [calendarItems, setCalendarItems] = useState<any[]>([
-    {
-      id: 'cal-1',
-      type: 'ASSIGNMENT',
-      title: 'Hạn chót: Nộp Đồ án Backend NestJS (Giai đoạn 1)',
-      courseName: 'Lập trình RESTful API',
-      dueDate: '2026-11-05T23:59:59Z',
-      isCompleted: false,
-      priority: 'HIGH',
-    },
-    {
-      id: 'cal-2',
-      type: 'QUIZ',
-      title: 'Mở bài kiểm tra 15 phút: Kiến trúc RESTful & Middleware',
-      courseName: 'Lập trình RESTful API',
-      dueDate: '2026-11-03T08:00:00Z',
-      isCompleted: true,
-      priority: 'MEDIUM',
-    },
-    {
-      id: 'cal-3',
-      type: 'VIRTUAL_CLASS',
-      title: 'Lớp học trực tuyến: Giải đáp thắc mắc đồ án môn học',
-      courseName: 'Lập trình RESTful API',
-      dueDate: '2026-11-02T19:00:00Z',
-      isCompleted: false,
-      priority: 'MEDIUM',
-    },
-    {
-      id: 'cal-4',
-      type: 'EXAM',
-      title: 'Lịch thi giữa kỳ tập trung tại phòng máy A203',
-      courseName: 'Cơ sở dữ liệu nâng cao',
-      dueDate: '2026-11-12T13:30:00Z',
-      isCompleted: false,
-      priority: 'HIGH',
-    },
-  ]);
+  // Calendar To-do items (loaded from API)
+  const [calendarItems, setCalendarItems] = useState<any[]>([]);
 
-  // Demo Announcements
-  const [announcements, setAnnouncements] = useState<any[]>([
-    {
-      id: 'ann-1',
-      title: 'Thông báo: Dời hạn nộp bài tập lớn thêm 3 ngày do sự cố phòng lab',
-      content:
-        'Chào các bạn sinh viên, theo đề xuất của ban cán sự lớp, hạn nộp bài tập lớn NestJS sẽ được gia hạn đến 23:59 ngày 18/11/2026. Các nhóm tranh thủ hoàn thiện Unit Test.',
-      authorName: 'TS. Nguyễn Văn Hùng',
-      authorRole: 'Giảng viên',
-      createdAt: '2026-10-25T15:30:00Z',
-      isPinned: true,
-    },
-    {
-      id: 'ann-2',
-      title: 'Tài liệu ôn tập và đề cương thi giữa kỳ đã được cập nhật',
-      content:
-        'Các bạn vào tab "Học liệu & Đề cương" để tải file tổng hợp 50 câu hỏi ôn tập giữa kỳ nhé. Chúc các bạn ôn thi tốt!',
-      authorName: 'TS. Nguyễn Văn Hùng',
-      authorRole: 'Giảng viên',
-      createdAt: '2026-10-23T09:00:00Z',
-      isPinned: false,
-    },
-  ]);
+  // Announcements (loaded from API)
+  const [announcements, setAnnouncements] = useState<any[]>([]);
 
   const formatSafeDate = (raw?: string | null) => {
     if (!raw) return 'Chưa rõ thời gian';
@@ -104,11 +46,11 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
     const fetchCalendarAndAnnouncements = async () => {
       try {
         const [calRes, annRes] = await Promise.all([
-          user?.role === 'STUDENT' ? lmsService.getMyCalendar().catch(() => null) : Promise.resolve(null),
+          lmsService.getMyCalendar().catch(() => null),
           lmsService.getAnnouncements(classId).catch(() => null),
         ]);
         const calData = calRes?.data?.data || calRes?.data;
-        if (Array.isArray(calData) && calData.length > 0) {
+        if (Array.isArray(calData)) {
           setCalendarItems(
             calData.map((item: any, idx: number) => ({
               ...item,
@@ -124,18 +66,23 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
               type: item.type || 'CLASS',
             }))
           );
+        } else {
+          setCalendarItems([]);
         }
         const annData = annRes?.data?.data || annRes?.data;
-        if (Array.isArray(annData) && annData.length > 0) {
+        if (Array.isArray(annData)) {
           setAnnouncements(
             annData.map((ann: any, idx: number) => ({
               ...ann,
               id: ann.id || `ann-api-${idx}`,
             }))
           );
+        } else {
+          setAnnouncements([]);
         }
       } catch {
-        // fallback demo data
+        setCalendarItems([]);
+        setAnnouncements([]);
       }
     };
     fetchCalendarAndAnnouncements();

@@ -8,6 +8,7 @@ import {
   teacherService,
   type RescheduleRequestData,
 } from '../../../services/teacher.service';
+import { getApiErrorMessage } from '../../../utils/apiError';
 import {
   Calendar,
   AlertCircle,
@@ -81,6 +82,12 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
 
   const [rawSchedules, setRawSchedules] = useState<Schedule[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
+  const [rooms, setRooms] = useState<Array<{ id: string; code: string; name: string; capacity?: number; roomType?: string }>>([]);
+  const [rescheduleRequests, setRescheduleRequests] = useState<any[]>([]);
+  const [showRescheduleListModal, setShowRescheduleListModal] = useState(false);
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
+  const [reviewNoteMap, setReviewNoteMap] = useState<Record<string, string>>({});
+  const [reviewRoomMap, setReviewRoomMap] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
 
   // Modals
@@ -204,13 +211,25 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
         return;
       }
 
-      const [scheduleRes, classesRes] = await Promise.all([
+      const [scheduleRes, classesRes, roomsRes, reschedRes] = await Promise.all([
         academicService.getSchedule({ includeTentative }),
         academicService.getClasses().catch(() => ({ data: [] })),
+        academicService.getRooms({ isActive: true }).catch(() => ({ data: [] })),
+        isAdmin
+          ? academicService.getRescheduleRequests().catch(() => ({ data: [] }))
+          : isTeacher
+          ? teacherService.getMyRescheduleRequests().catch(() => ({ data: [] }))
+          : Promise.resolve({ data: [] }),
       ]);
 
       const fetchedClasses = classesRes.data || [];
       setClasses(fetchedClasses);
+
+      const rawRooms = (roomsRes as any)?.data?.data ?? (roomsRes as any)?.data ?? [];
+      setRooms(Array.isArray(rawRooms) ? rawRooms : []);
+
+      const rawReqs = (reschedRes as any)?.data?.data ?? (reschedRes as any)?.data ?? [];
+      setRescheduleRequests(Array.isArray(rawReqs) ? rawReqs : []);
 
       let fetchedSchedules: Schedule[] = scheduleRes.data || [];
 
@@ -241,7 +260,8 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
       shift: string,
       classId?: string,
       room?: string,
-      excludeScheduleId?: string
+      excludeScheduleId?: string,
+      practiceGroupId?: string
     ) => {
       const activeSchedules = rawSchedules.filter(
         (s) =>
@@ -267,12 +287,13 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
         }
       }
 
-      // 2. Class conflict
+      // 2. Class conflict (cho phép các nhóm thực hành TH1/TH2 khác nhau của cùng lớp học song song)
       if (classId) {
         const classClash = activeSchedules.find(
           (s) =>
             s.classId === classId &&
-            (s.shift.includes(shift) || shift.includes(s.shift))
+            (s.shift.includes(shift) || shift.includes(s.shift)) &&
+            (!practiceGroupId || !s.practiceGroupId || s.practiceGroupId === practiceGroupId)
         );
         if (classClash) {
           return {
@@ -289,7 +310,10 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
         if (teacherId) {
           const teacherClash = activeSchedules.find((s) => {
             const sTeacherId = s.classInfo?.teacherId || s.classInfo?.teacher?.id;
-            return sTeacherId === teacherId && (s.shift.includes(shift) || shift.includes(s.shift));
+            return (
+              sTeacherId === teacherId &&
+              (s.shift.includes(shift) || shift.includes(s.shift))
+            );
           });
           if (teacherClash) {
             return {
@@ -329,7 +353,11 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
           dStr,
           bulkData.shift,
           bulkData.classId,
-          bulkData.room
+          bulkData.room,
+          undefined,
+          bulkData.sessionType === 'PRACTICE' && bulkData.practiceGroupId
+            ? bulkData.practiceGroupId
+            : undefined
         );
 
         if (conflictCheck.hasConflict) {
@@ -348,12 +376,17 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
 
   // Options for Single Schedule form
   const classSelectOptions: SearchableOption[] = useMemo(() => {
-    return classes.map((c) => ({
-      value: c.id,
-      label: c.code,
-      subLabel: `${c.course?.name || 'Môn học'} - ${c.course?.code || ''}`,
-      badge: c.teacher?.fullName ? `GV: ${c.teacher.fullName}` : 'Chưa phân GV',
-    }));
+    return classes.map((c) => {
+      const isUnapproved = Boolean(c.assignmentStatus && c.assignmentStatus !== 'APPROVED');
+      return {
+        value: c.id,
+        label: c.code,
+        subLabel: `${c.course?.name || 'Môn học'} - ${c.course?.code || ''}`,
+        badge: c.teacher?.fullName ? `GV: ${c.teacher.fullName}` : 'Chưa phân GV',
+        disabled: isUnapproved,
+        disabledReason: isUnapproved ? 'Lớp chưa được Khoa duyệt' : undefined,
+      };
+    });
   }, [classes]);
 
   // Filter schedules based on User Role & Selected Filters (Strictly Real Data)
@@ -399,7 +432,11 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
       formData.date,
       formData.shift,
       formData.classId,
-      formData.room
+      formData.room,
+      undefined,
+      formData.sessionType === 'PRACTICE' && formData.practiceGroupId
+        ? formData.practiceGroupId
+        : undefined
     );
     if (conflict.hasConflict) {
       alert(`Không thể xếp lịch do trùng lịch: ${conflict.message}`);
@@ -568,17 +605,59 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
     e.preventDefault();
     if (!rescheduleData.scheduleId) return;
     setRescheduleLoading(true);
+    setMessage(null);
     try {
-      await teacherService.requestReschedule(rescheduleData);
-      setMessage({ type: 'success', text: 'Gửi yêu cầu dời lịch / báo dạy bù thành công! Chờ Admin phê duyệt.' });
+      const res = await teacherService.requestReschedule(rescheduleData);
+      setMessage({
+        type: 'success',
+        text:
+          res?.data?.message ||
+          'Gửi yêu cầu dời lịch / báo dạy bù thành công! Chờ Admin phê duyệt.',
+      });
       setShowRescheduleModal(false);
-    } catch {
-      setMessage({ type: 'success', text: 'Gửi yêu cầu dời lịch / báo dạy bù thành công (Đã ghi nhận yêu cầu)!' });
-      setShowRescheduleModal(false);
+      await fetchData();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể gửi yêu cầu dời lịch / báo dạy bù.'),
+      });
     } finally {
       setRescheduleLoading(false);
     }
   };
+
+  const handleReviewReschedule = async (requestId: string, status: 'APPROVED' | 'REJECTED') => {
+    setReviewingId(requestId);
+    setMessage(null);
+    try {
+      const res = await academicService.reviewRescheduleRequest(requestId, {
+        status,
+        newRoom: reviewRoomMap[requestId]?.trim() || undefined,
+        reviewNote: reviewNoteMap[requestId]?.trim() || undefined,
+      });
+      setMessage({
+        type: 'success',
+        text:
+          res?.message ||
+          (status === 'APPROVED'
+            ? 'Đã phê duyệt yêu cầu dời lịch / dạy bù!'
+            : 'Đã từ chối yêu cầu dời lịch.'),
+      });
+      await fetchData();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể xử lý yêu cầu dời lịch.'),
+      });
+    } finally {
+      setReviewingId(null);
+    }
+  };
+
+  const roomChips = useMemo(() => {
+    if (rooms.length > 0) return rooms;
+    return QUICK_ROOMS.map((c) => ({ id: c, code: c, name: c }));
+  }, [rooms]);
 
   // Toggle Schedule Suspension (Admin action)
   const handleToggleSuspendClick = (sched: Schedule) => {
@@ -659,6 +738,21 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
         onRefresh={fetchData}
         extraActions={
           <div className="flex items-center gap-2">
+            {(isAdmin || isTeacher) && (
+              <Button
+                variant="secondary"
+                leftIcon={<CalendarClock className="h-4 w-4 text-indigo-600" />}
+                onClick={() => setShowRescheduleListModal(true)}
+                className="border border-indigo-200 text-indigo-700 bg-indigo-50 hover:bg-indigo-100"
+              >
+                <span>Đơn Dời/Bù Lịch</span>
+                {rescheduleRequests.filter((r) => r.status === 'PENDING').length > 0 && (
+                  <span className="ml-1.5 rounded-full bg-rose-600 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                    {rescheduleRequests.filter((r) => r.status === 'PENDING').length}
+                  </span>
+                )}
+              </Button>
+            )}
             {isAdmin && (
               <Button
                 variant="secondary"
@@ -1015,13 +1109,15 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
                         {/* Quick room chips */}
                         <div className="flex items-center gap-1.5 flex-wrap pt-1">
                           <span className="text-[10px] text-gray-400 font-medium">Gợi ý nhanh:</span>
-                          {QUICK_ROOMS.map((r) => {
+                          {roomChips.map((roomObj: any) => {
+                            const r = roomObj.code;
                             const isRoomSelected = formData.room === r;
                             const rClash = checkSingleConflict(formData.date, formData.shift, undefined, r);
                             return (
                               <button
-                                key={r}
+                                key={roomObj.id || r}
                                 type="button"
+                                title={roomObj.capacity ? `${roomObj.name} (${roomObj.capacity} chỗ)` : roomObj.name}
                                 onClick={() => setFormData({ ...formData, room: r })}
                                 className={`rounded-md px-2 py-0.5 text-[10px] font-medium border transition cursor-pointer ${
                                   isRoomSelected
@@ -1237,12 +1333,14 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
                   />
                   <div className="flex items-center gap-1.5 flex-wrap pt-1">
                     <span className="text-[10px] text-gray-400 font-medium">Gợi ý nhanh:</span>
-                    {QUICK_ROOMS.map((r) => {
+                    {roomChips.map((roomObj: any) => {
+                      const r = roomObj.code;
                       const isRoomSelected = bulkData.room === r;
                       return (
                         <button
-                          key={r}
+                          key={roomObj.id || r}
                           type="button"
+                          title={roomObj.capacity ? `${roomObj.name} (${roomObj.capacity} chỗ)` : roomObj.name}
                           onClick={() => setBulkData({ ...bulkData, room: r })}
                           className={`rounded-md px-2 py-0.5 text-[10px] font-medium border transition cursor-pointer ${
                             isRoomSelected
@@ -1446,6 +1544,23 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
                       onChange={(e) => setRescheduleData({ ...rescheduleData, newRoom: e.target.value })}
                       className="w-full rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
                     />
+                    <div className="flex items-center gap-1 flex-wrap pt-1">
+                      {roomChips.slice(0, 8).map((roomObj: any) => (
+                        <button
+                          key={roomObj.id || roomObj.code}
+                          type="button"
+                          title={roomObj.capacity ? `${roomObj.name} (${roomObj.capacity} chỗ)` : roomObj.name}
+                          onClick={() => setRescheduleData({ ...rescheduleData, newRoom: roomObj.code })}
+                          className={`rounded px-1.5 py-0.5 text-[10px] border cursor-pointer ${
+                            rescheduleData.newRoom === roomObj.code
+                              ? 'bg-indigo-600 text-white border-indigo-600 font-bold'
+                              : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
+                          }`}
+                        >
+                          {roomObj.code}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
@@ -1773,7 +1888,7 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
                                         <>
                                           <button
                                             type="button"
-                                            onClick={() => onNavigateTab?.('attendance')}
+                                            onClick={() => onNavigateTab?.(`attendance?scheduleId=${item.id}`)}
                                             className="flex-1 rounded border border-teal-200 bg-white py-1 px-1 text-[10px] font-bold text-teal-700 hover:bg-teal-600 hover:text-white transition cursor-pointer flex items-center justify-center gap-1"
                                             title="Điểm danh buổi học này"
                                           >
@@ -1793,7 +1908,9 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
                                         <>
                                           <button
                                             type="button"
-                                            onClick={() => onNavigateTab?.('lms')}
+                                            onClick={() =>
+                                              onNavigateTab?.(item.classId ? `lms?classId=${item.classId}` : 'lms')
+                                            }
                                             className="flex-1 rounded border border-purple-200 bg-white py-1 px-1 text-[10px] font-bold text-purple-700 hover:bg-purple-600 hover:text-white transition cursor-pointer flex items-center justify-center gap-1"
                                           >
                                             <BookOpen className="h-3 w-3" />
@@ -1997,7 +2114,7 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
                         size="sm"
                         variant="outline"
                         leftIcon={<ClipboardCheck className="h-4 w-4 text-teal-600" />}
-                        onClick={() => onNavigateTab?.('attendance')}
+                        onClick={() => onNavigateTab?.(`attendance?scheduleId=${schedule.id}`)}
                         className="w-full"
                       >
                         Điểm Danh Ca Này
@@ -2008,7 +2125,9 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
                         size="sm"
                         variant="outline"
                         leftIcon={<BookOpen className="h-4 w-4 text-purple-600" />}
-                        onClick={() => onNavigateTab?.('lms')}
+                        onClick={() =>
+                          onNavigateTab?.(schedule.classId ? `lms?classId=${schedule.classId}` : 'lms')
+                        }
                         className="w-full"
                       >
                         Vào LMS Lớp
@@ -2050,6 +2169,152 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Modal: Danh sách Yêu cầu Dời Lịch / Dạy Bù (Teacher & Admin) */}
+      {showRescheduleListModal && (isAdmin || isTeacher) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="w-full max-w-3xl rounded-2xl bg-white shadow-2xl border border-gray-100 flex flex-col max-h-[88vh] overflow-hidden">
+            <div className="flex items-center justify-between border-b border-gray-100 p-4 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+                  <CalendarClock className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-gray-900">
+                    {isAdmin
+                      ? 'Duyệt Yêu Cầu Dời Lịch / Báo Dạy Bù'
+                      : 'Lịch Sử Đơn Dời Lịch / Dạy Bù Của Tôi'}
+                  </h3>
+                  <p className="text-[11px] text-gray-500">
+                    Tổng cộng {rescheduleRequests.length} yêu cầu (
+                    {rescheduleRequests.filter((r) => r.status === 'PENDING').length} đang chờ duyệt)
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowRescheduleListModal(false)}
+                className="text-gray-400 hover:text-gray-600 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-3 flex-1 bg-gray-50/40">
+              {rescheduleRequests.length === 0 ? (
+                <div className="py-12 text-center text-xs text-gray-400">
+                  Chưa có yêu cầu dời lịch / dạy bù nào.
+                </div>
+              ) : (
+                rescheduleRequests.map((req: any) => {
+                  const isPending = req.status === 'PENDING';
+                  const isApproved = req.status === 'APPROVED';
+                  const clsCode = req.schedule?.class?.code || req.schedule?.classInfo?.code || 'Lớp HP';
+                  const origDate = req.schedule?.date ? req.schedule.date.split('T')[0] : '—';
+                  const reqDate = req.newDate ? String(req.newDate).split('T')[0] : '—';
+                  const teacherName =
+                    req.teacher?.user?.profile?.fullName ||
+                    req.schedule?.class?.teacher?.user?.profile?.fullName ||
+                    'Giảng viên';
+
+                  return (
+                    <div
+                      key={req.id}
+                      className="rounded-xl border border-gray-200 bg-white p-4 space-y-2.5 shadow-2xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded">
+                            {clsCode}
+                          </span>
+                          <span className="text-xs font-semibold text-gray-800">{teacherName}</span>
+                        </div>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                            isApproved
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : isPending
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}
+                        >
+                          {isApproved ? 'Đã duyệt' : isPending ? 'Chờ duyệt' : 'Từ chối'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-gray-600 bg-gray-50 rounded-lg p-2.5">
+                        <div>
+                          <span className="text-gray-400">Buổi gốc: </span>
+                          <strong>
+                            {origDate} • {req.schedule?.shift || '—'} • Phòng {req.schedule?.room || '—'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-gray-400">Đề xuất mới: </span>
+                          <strong className="text-indigo-700">
+                            {reqDate} • {req.newShift} • Phòng {req.newRoom || req.schedule?.room || '—'}
+                          </strong>
+                        </div>
+                      </div>
+
+                      <div className="text-xs text-gray-700">
+                        <span className="font-semibold">Lý do:</span> {req.reason}
+                      </div>
+
+                      {req.reviewNote && (
+                        <div className="text-xs text-gray-500 italic">
+                          Ghi chú duyệt: {req.reviewNote}
+                        </div>
+                      )}
+
+                      {isAdmin && isPending && (
+                        <div className="pt-2 border-t border-gray-100 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                          <input
+                            type="text"
+                            placeholder="Đổi phòng (tùy chọn)"
+                            value={reviewRoomMap[req.id] ?? ''}
+                            onChange={(e) =>
+                              setReviewRoomMap((prev) => ({ ...prev, [req.id]: e.target.value }))
+                            }
+                            className="w-full sm:w-36 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Ghi chú phê duyệt / lý do từ chối..."
+                            value={reviewNoteMap[req.id] ?? ''}
+                            onChange={(e) =>
+                              setReviewNoteMap((prev) => ({ ...prev, [req.id]: e.target.value }))
+                            }
+                            className="flex-1 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs"
+                          />
+                          <div className="flex items-center gap-2 shrink-0">
+                            <Button
+                              size="sm"
+                              isLoading={reviewingId === req.id}
+                              onClick={() => handleReviewReschedule(req.id, 'APPROVED')}
+                              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                            >
+                              Phê Duyệt
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              isLoading={reviewingId === req.id}
+                              onClick={() => handleReviewReschedule(req.id, 'REJECTED')}
+                              className="border-rose-200 text-rose-700 hover:bg-rose-50"
+                            >
+                              Từ Chối
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

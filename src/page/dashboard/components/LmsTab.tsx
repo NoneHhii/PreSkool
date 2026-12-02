@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { academicService, type Class } from '../../../services/academic.service';
 import {
   lmsService,
@@ -33,14 +34,17 @@ import LmsGradebook from './lms/LmsGradebook';
 import LmsCalendarAnnouncements from './lms/LmsCalendarAnnouncements';
 
 export default function LmsTab({ user }: { user: any }) {
+  const [searchParams] = useSearchParams();
+  const queryClassId = searchParams.get('classId') || '';
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER';
   const isStudent = user?.role === 'STUDENT';
 
   // Admin View State: 'supervision' (Dashboard giám sát) or 'class_audit' (Thanh tra lớp chi tiết)
   const [adminViewMode, setAdminViewMode] = useState<'supervision' | 'class_audit'>(
-    isAdmin ? 'supervision' : 'class_audit'
+    isAdmin && !queryClassId ? 'supervision' : 'class_audit'
   );
+  const [supervisionSummary, setSupervisionSummary] = useState<any>(null);
 
   // Search state for Admin Supervision Matrix
   const [searchTerm, setSearchTerm] = useState('');
@@ -96,16 +100,31 @@ export default function LmsTab({ user }: { user: any }) {
       if (isAdmin) {
         roleFilteredList = rawList;
       } else if (isTeacher) {
-        roleFilteredList = rawList.filter((c: Class) => c.teacher?.user?.id === user?.id);
+        const myTeacherId = user?.teacher?.id;
+        roleFilteredList = rawList.filter(
+          (c: Class) =>
+            c.teacher?.user?.id === user?.id ||
+            (myTeacherId && (c.teacher?.id === myTeacherId || c.teacherId === myTeacherId)) ||
+            c.teacherId === user?.id
+        );
       } else if (isStudent) {
+        const myStudentId = user?.student?.id;
         roleFilteredList = rawList.filter((c: Class) =>
-          c.students?.some((st: any) => st.student?.user?.id === user?.id || st.student?.userId === user?.id)
+          c.students?.some(
+            (st: any) =>
+              st.student?.user?.id === user?.id ||
+              st.student?.userId === user?.id ||
+              (myStudentId && (st.studentId === myStudentId || st.id === myStudentId))
+          )
         );
       }
 
       setClasses(roleFilteredList);
 
-      const defaultClass = roleFilteredList[0];
+      const defaultClass =
+        (queryClassId && roleFilteredList.find((c) => c.id === queryClassId)) ||
+        (selectedClassId && roleFilteredList.find((c) => c.id === selectedClassId)) ||
+        roleFilteredList[0];
       if (defaultClass) {
         setSelectedClassId(defaultClass.id);
         setSelectedClassName(`${defaultClass.code} - ${defaultClass.course?.name || 'Lớp Học Phần'}`);
@@ -124,6 +143,12 @@ export default function LmsTab({ user }: { user: any }) {
 
   useEffect(() => {
     fetchClasses();
+    if (isAdmin) {
+      lmsService
+        .getAdminSupervisionSummary()
+        .then((res) => setSupervisionSummary(res?.data?.data ?? res?.data ?? null))
+        .catch(() => setSupervisionSummary(null));
+    }
     lmsService
       .getNotifications()
       .then((res) => {
@@ -242,15 +267,26 @@ export default function LmsTab({ user }: { user: any }) {
     });
   }, [classes, searchTerm]);
 
-  // Overall Statistics for Admin Dashboard (computed from real classes data)
+  useEffect(() => {
+    if (!queryClassId || classes.length === 0) return;
+    const found = classes.find((c) => c.id === queryClassId);
+    if (found) {
+      setSelectedClassId(found.id);
+      setSelectedClassName(`${found.code} - ${found.course?.name || 'Lớp Học Phần'}`);
+      loadDataForClass(found.id, found);
+      if (isAdmin) setAdminViewMode('class_audit');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queryClassId, classes.length]);
+
+  // Overall Statistics for Admin Dashboard (computed from server supervision summary + classes)
   const adminStats = useMemo(() => {
-    const totalClasses = classes.length;
+    const totalClasses = supervisionSummary?.totalClasses ?? classes.length;
     const withTeacher = classes.filter((c) => Boolean(c.teacher?.user?.id)).length;
     const teacherCoverageRate = totalClasses > 0 ? Math.round((withTeacher / totalClasses) * 100) : 0;
-    const totalStudentsEnrolled = classes.reduce(
-      (sum, c) => sum + (Array.isArray(c.students) ? c.students.length : 0),
-      0
-    );
+    const totalStudentsEnrolled =
+      supervisionSummary?.totalEnrolledStudents ??
+      classes.reduce((sum, c) => sum + (Array.isArray(c.students) ? c.students.length : 0), 0);
     const classesWithStudents = classes.filter(
       (c) => Array.isArray(c.students) && c.students.length > 0
     ).length;
@@ -260,8 +296,11 @@ export default function LmsTab({ user }: { user: any }) {
       teacherCoverageRate,
       totalStudentsEnrolled,
       classesWithStudents,
+      totalModules: supervisionSummary?.totalModules ?? null,
+      totalAssignments: supervisionSummary?.totalAssignments ?? null,
+      totalSubmissions: supervisionSummary?.totalSubmissions ?? null,
     };
-  }, [classes]);
+  }, [classes, supervisionSummary]);
 
   // =========================================================================
   // VIEW 1: ADMIN SUPERVISION & QUALITY AUDIT DASHBOARD

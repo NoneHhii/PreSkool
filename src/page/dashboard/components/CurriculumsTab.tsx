@@ -106,6 +106,8 @@ export default function CurriculumsTab({ user: propUser }: CurriculumsTabProps =
     majorId: '',
     cohort: '',
   });
+  const [showCloneModal, setShowCloneModal] = useState(false);
+  const [cloneForm, setCloneForm] = useState({ targetCohort: '', name: '' });
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -528,6 +530,20 @@ export default function CurriculumsTab({ user: propUser }: CurriculumsTabProps =
       return;
     }
 
+    const duplicateCur = curriculums.find(
+      (c) =>
+        c.majorId === newCurriculumForm.majorId &&
+        String(c.cohort || '').trim().toUpperCase() === trimmedCohort.toUpperCase()
+    );
+    if (
+      duplicateCur &&
+      !window.confirm(
+        `Khung đào tạo "${duplicateCur.name}" đã tồn tại cho Ngành & Khóa ${trimmedCohort} (${duplicateCur.courses?.length || 0} môn). Bạn có chắc chắn muốn tạo lại khung rỗng đè lên không?`
+      )
+    ) {
+      return;
+    }
+
     setSubmitLoading(true);
     setMessage(null);
     try {
@@ -549,6 +565,63 @@ export default function CurriculumsTab({ user: propUser }: CurriculumsTabProps =
       setMessage({
         type: 'error',
         text: getApiErrorMessage(err, 'Không thể tạo khung đào tạo mới.'),
+      });
+    } finally {
+      setSubmitLoading(false);
+    }
+  };
+
+  const handleCloneCurriculum = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !currentCurriculum) return;
+    const targetCohort = cloneForm.targetCohort.trim();
+    const name = cloneForm.name.trim();
+    if (!targetCohort || !name) return;
+
+    setSubmitLoading(true);
+    setMessage(null);
+    try {
+      const res = await academicService.cloneCurriculum(currentCurriculum.id, {
+        targetMajorId: currentCurriculum.majorId,
+        targetCohort,
+        name,
+      });
+      setShowCloneModal(false);
+      setSelectedCohort(res?.data?.cohort || targetCohort);
+      setMessage({
+        type: 'success',
+        text: res?.message || `Đã nhân bản khung chương trình sang khóa ${targetCohort}!`,
+      });
+      await fetchData();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể nhân bản khung đào tạo.'),
+      });
+    } finally {
+      setSubmitLoading(false);
+    }
+  };
+
+  const handleDeleteCurriculum = async () => {
+    if (!isAdmin || !currentCurriculum) return;
+    if (
+      !window.confirm(
+        `Xóa toàn bộ khung đào tạo "${currentCurriculum.name}" (Khóa ${currentCurriculum.cohort})?`
+      )
+    ) {
+      return;
+    }
+    setSubmitLoading(true);
+    setMessage(null);
+    try {
+      await academicService.deleteCurriculum(currentCurriculum.id);
+      setMessage({ type: 'success', text: 'Đã xóa khung chương trình đào tạo.' });
+      await fetchData();
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể xóa khung chương trình đào tạo.'),
       });
     } finally {
       setSubmitLoading(false);
@@ -929,6 +1002,31 @@ export default function CurriculumsTab({ user: propUser }: CurriculumsTabProps =
                       )}
                     </select>
                   </div>
+
+                  {isAdmin && currentCurriculum && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCloneForm({
+                            targetCohort: '',
+                            name: `${currentCurriculum.name} (Bản sao)`,
+                          });
+                          setShowCloneModal(true);
+                        }}
+                        className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 transition cursor-pointer"
+                      >
+                        Nhân bản
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDeleteCurriculum}
+                        className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+                      >
+                        Xóa khung
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1350,6 +1448,58 @@ export default function CurriculumsTab({ user: propUser }: CurriculumsTabProps =
                 </Button>
                 <Button size="sm" type="submit" isLoading={submitLoading}>
                   Lưu Khung Chương Trình
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Clone Curriculum */}
+      {isAdmin && showCloneModal && currentCurriculum && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-gray-100">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <h3 className="text-base font-bold text-gray-900">
+                Nhân Bản Khung Đào Tạo ({currentCurriculum.cohort})
+              </h3>
+              <button
+                onClick={() => setShowCloneModal(false)}
+                className="text-gray-400 hover:text-gray-600 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCloneCurriculum} className="mt-4 space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-gray-700">Khóa Đào Tạo Mới (Cohort) *</label>
+                <input
+                  type="text"
+                  required
+                  value={cloneForm.targetCohort}
+                  onChange={(e) => setCloneForm({ ...cloneForm, targetCohort: e.target.value })}
+                  placeholder="Ví dụ: K2027"
+                  className="w-full rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-gray-700">Tên Khung Đào Tạo Mới *</label>
+                <input
+                  type="text"
+                  required
+                  value={cloneForm.name}
+                  onChange={(e) => setCloneForm({ ...cloneForm, name: e.target.value })}
+                  placeholder="Khung Đào Tạo K2027 - ..."
+                  className="w-full rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-500 focus:bg-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-4 border-t border-gray-100">
+                <Button variant="outline" size="sm" type="button" onClick={() => setShowCloneModal(false)}>
+                  Hủy
+                </Button>
+                <Button size="sm" type="submit" isLoading={submitLoading}>
+                  Nhân Bản Khung
                 </Button>
               </div>
             </form>
