@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   lmsService,
   type QuizData,
@@ -22,11 +22,17 @@ import { LmsConfirmModal, LmsToast, useEscapeKey, useLmsToast } from './LmsFeedb
 
 interface LmsQuizzesProps {
   classId: string;
+  courseId?: string;
   user: any;
   isAdminAuditor?: boolean;
 }
 
-export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAuditor = false }) => {
+export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
+  classId,
+  courseId,
+  user,
+  isAdminAuditor = false,
+}) => {
   const isAdmin = user?.role === 'ADMIN' || isAdminAuditor;
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const isStudent = user?.role === 'STUDENT' && !isAdminAuditor;
@@ -43,115 +49,12 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
 
   const [subTab, setSubTab] = useState<'quizzes' | 'question_bank' | 'monitoring'>('quizzes');
 
-  // Demo Quizzes
-  const [quizzes, setQuizzes] = useState<QuizData[]>([
-    {
-      id: 'quiz-01',
-      classId,
-      title: 'Kiểm tra 15 phút: Kiến trúc RESTful & HTTP Methods',
-      description: 'Làm bài nghiêm túc. Hệ thống tự động ghi nhận nếu chuyển tab hoặc mở cửa sổ khác.',
-      openTime: '2026-11-01T08:00:00Z',
-      closeTime: '2026-11-05T22:00:00Z',
-      durationMinutes: 15,
-      password: 'quizpassword2026',
-      maxAttempts: 1,
-      shuffleQuestions: true,
-      shuffleOptions: true,
-      passingScore: 5.0,
-      questionMatrix: {
-        difficulty: { EASY: 4, MEDIUM: 4, HARD: 2 },
-      },
-    },
-    {
-      id: 'quiz-02',
-      classId,
-      title: 'Trắc nghiệm Giữa Kỳ: CSDL Quan Hệ & Tối Ưu Truy Vấn',
-      description: 'Gồm 20 câu trắc nghiệm tổng hợp lý thuyết và câu hỏi mã SQL.',
-      openTime: '2026-11-10T08:00:00Z',
-      closeTime: '2026-11-15T22:00:00Z',
-      durationMinutes: 30,
-      maxAttempts: 2,
-      shuffleQuestions: true,
-      shuffleOptions: true,
-      passingScore: 5.0,
-    },
-  ]);
-
-  // Demo Question Bank
-  const [questions, setQuestions] = useState<QuestionBankData[]>([
-    {
-      id: 'qb-1',
-      courseId: 'course-it-01',
-      title: 'Đặc trưng RESTful API',
-      difficulty: 'MEDIUM',
-      chapter: 'Chương 1',
-      content: 'Phương thức HTTP nào được khuyến nghị cho việc cập nhật một phần của tài nguyên (partial update)?',
-      options: ['POST', 'PUT', 'PATCH', 'GET'],
-      answer: 'PATCH',
-    },
-    {
-      id: 'qb-2',
-      courseId: 'course-it-01',
-      title: 'Mã phản hồi HTTP',
-      difficulty: 'EASY',
-      chapter: 'Chương 1',
-      content: 'Mã HTTP Status Code nào biểu thị tài nguyên được yêu cầu không tìm thấy trên server?',
-      options: ['200 OK', '401 Unauthorized', '403 Forbidden', '404 Not Found'],
-      answer: '404 Not Found',
-    },
-    {
-      id: 'qb-3',
-      courseId: 'course-it-01',
-      title: 'CSDL Indexing',
-      difficulty: 'HARD',
-      chapter: 'Chương 2',
-      content: 'Cấu trúc dữ liệu nào phổ biến nhất được sử dụng để xây dựng Index trong hệ quản trị CSDL quan hệ như PostgreSQL/MySQL?',
-      options: ['Binary Search Tree', 'B-Tree / B+Tree', 'Hash Table', 'Trie'],
-      answer: 'B-Tree / B+Tree',
-    },
-    {
-      id: 'qb-4',
-      courseId: 'course-it-01',
-      title: 'Idempotency trong REST',
-      difficulty: 'MEDIUM',
-      chapter: 'Chương 1',
-      content: 'Phương thức HTTP nào sau đây KHÔNG có tính chất Idempotent?',
-      options: ['GET', 'PUT', 'DELETE', 'POST'],
-      answer: 'POST',
-    },
-  ]);
-
-  // Real-time Monitoring List (Teacher)
-  const [monitoringList, setMonitoringList] = useState<any[]>([
-    {
-      studentId: 'st-01',
-      studentCode: '26107002',
-      fullName: 'Nguyễn Văn An',
-      startTime: '10:05:12',
-      progress: '8/10 câu',
-      tabSwitchCount: 0,
-      status: 'DOING',
-    },
-    {
-      studentId: 'st-02',
-      studentCode: '26107003',
-      fullName: 'Trần Thị Mai',
-      startTime: '10:02:40',
-      progress: '10/10 câu',
-      tabSwitchCount: 1,
-      status: 'SUBMITTED',
-      score: 9.0,
-    },
-    {
-      studentId: 'st-03',
-      studentCode: '26107004',
-      fullName: 'Lê Hoàng Nam',
-      startTime: '10:08:15',
-      progress: '4/10 câu',
-      tabSwitchCount: 4,
-      status: 'DOING',
-    },
-  ]);
+  // Quizzes, Question Bank & Real-time Monitoring (always fetched from API)
+  const [quizzes, setQuizzes] = useState<QuizData[]>([]);
+  const [questions, setQuestions] = useState<QuestionBankData[]>([]);
+  const [monitoringList, setMonitoringList] = useState<any[]>([]);
+  const [monitorQuizId, setMonitorQuizId] = useState<string>('');
+  const lastCheatAtRef = useRef<number>(0);
 
   const updateQuizzesState = (updater: (prev: QuizData[]) => QuizData[]) => {
     setQuizzes((prev) => {
@@ -174,34 +77,81 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
   };
 
   useEffect(() => {
-    if (!classId) return;
-    try {
-      const storedQuizzes = localStorage.getItem(`lms_quizzes_${classId}`);
-      if (storedQuizzes) {
-        const parsed = JSON.parse(storedQuizzes);
-        if (Array.isArray(parsed)) setQuizzes(parsed);
-      }
-      const storedQuestions = localStorage.getItem(`lms_questions_${classId}`);
-      if (storedQuestions) {
-        const parsed = JSON.parse(storedQuestions);
-        if (Array.isArray(parsed)) setQuestions(parsed);
-      }
-    } catch {
-      // Ignore parse errors
+    if (!classId) {
+      setQuizzes([]);
+      setQuestions([]);
+      setMonitoringList([]);
+      return;
     }
 
+    let cancelled = false;
     lmsService
       .getQuizzes(classId)
       .then((res) => {
-        if (Array.isArray(res?.data) && res.data.length > 0) {
-          setQuizzes(res.data);
-          localStorage.setItem(`lms_quizzes_${classId}`, JSON.stringify(res.data));
+        if (cancelled) return;
+        const list = Array.isArray(res?.data)
+          ? res.data
+          : Array.isArray(res?.data?.data)
+          ? res.data.data
+          : [];
+        setQuizzes(list);
+        if (list.length > 0 && !monitorQuizId) {
+          setMonitorQuizId(list[0].id || '');
+        } else if (list.length === 0) {
+          setMonitorQuizId('');
         }
       })
       .catch(() => {
-        // Fallback to demo / localStorage quizzes
+        if (!cancelled) setQuizzes([]);
       });
-  }, [classId]);
+
+    if (courseId && (isAdmin || isTeacher)) {
+      lmsService
+        .getQuestionBank(courseId)
+        .then((res) => {
+          if (cancelled) return;
+          const qList = Array.isArray(res?.data)
+            ? res.data
+            : Array.isArray(res?.data?.data)
+            ? res.data.data
+            : [];
+          setQuestions(qList);
+        })
+        .catch(() => {
+          if (!cancelled) setQuestions([]);
+        });
+    } else {
+      setQuestions([]);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [classId, courseId, isAdmin, isTeacher]);
+
+  useEffect(() => {
+    if (subTab !== 'monitoring' || !monitorQuizId || (!isAdmin && !isTeacher)) {
+      return;
+    }
+    let cancelled = false;
+    lmsService
+      .getQuizMonitoring(monitorQuizId)
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res?.data)
+          ? res.data
+          : Array.isArray(res?.data?.data)
+          ? res.data.data
+          : [];
+        setMonitoringList(list);
+      })
+      .catch(() => {
+        if (!cancelled) setMonitoringList([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [subTab, monitorQuizId, isAdmin, isTeacher]);
 
   // ACTIVE EXAM STATE (STUDENT)
   const [activeQuiz, setActiveQuiz] = useState<QuizData | null>(null);
@@ -238,7 +188,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
   });
 
   const defaultQuestionForm = (): QuestionBankData => ({
-    courseId: 'course-it-01',
+    courseId: courseId || '',
     title: '',
     chapter: 'Chương 1',
     difficulty: 'MEDIUM',
@@ -334,6 +284,10 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
 
   const handleTriggerCheatingLog = useCallback(
     async (details: string) => {
+      const now = Date.now();
+      if (now - lastCheatAtRef.current < 1000) return;
+      lastCheatAtRef.current = now;
+
       setTabSwitchAlert((prev) => ({
         show: true,
         count: prev.count + 1,
@@ -991,7 +945,18 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
       {/* 1. QUIZZES LIST */}
       {subTab === 'quizzes' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {quizzes.map((quiz) => (
+          {quizzes.length === 0 ? (
+            <div className="col-span-full rounded-2xl border border-dashed border-gray-200 bg-white p-10 text-center">
+              <FileQuestion className="mx-auto h-8 w-8 text-gray-300 mb-2" />
+              <p className="text-sm font-semibold text-gray-700">Lớp học phần chưa có bài thi trắc nghiệm nào</p>
+              <p className="text-xs text-gray-400 mt-1">
+                {isTeacher
+                  ? 'Bấm "Tạo Bài Thi / Kiểm Tra" để thiết lập đề thi cho lớp.'
+                  : 'Giảng viên chưa phát hành bài kiểm tra cho lớp này.'}
+              </p>
+            </div>
+          ) : (
+            quizzes.map((quiz) => (
             <div
               key={quiz.id}
               className="rounded-2xl border border-gray-100 bg-white p-6 shadow-xs space-y-4 hover:border-gray-200 transition"
@@ -1046,17 +1011,20 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
                       </button>
                     </>
                   )}
-                  <button
-                    onClick={() => handleStartExamPrompt(quiz)}
-                    className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 transition cursor-pointer shadow-xs"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    <span>{isStudent ? 'Bắt Đầu Làm Bài' : 'Thi Thử / Xem Trước'}</span>
-                  </button>
+                  {!isAdminAuditor && (
+                    <button
+                      onClick={() => handleStartExamPrompt(quiz)}
+                      className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 transition cursor-pointer shadow-xs"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      <span>{isStudent ? 'Bắt Đầu Làm Bài' : 'Thi Thử / Xem Trước'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
-          ))}
+          ))
+          )}
         </div>
       )}
 
@@ -1153,44 +1121,56 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({ classId, user, isAdminAu
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {monitoringList.map((m) => (
-                <tr key={m.studentId} className="hover:bg-gray-50/50">
-                  <td className="py-3 px-4 font-mono font-bold text-blue-600">{m.studentCode}</td>
-                  <td className="py-3 px-4 font-semibold text-gray-900">{m.fullName}</td>
-                  <td className="py-3 px-4 text-gray-500 font-mono">{m.startTime}</td>
-                  <td className="py-3 px-4 font-semibold text-gray-700">{m.progress}</td>
-                  <td className="py-3 px-4">
-                    {m.tabSwitchCount > 0 ? (
-                      <span className="inline-flex items-center gap-1 rounded bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
-                        <AlertTriangle className="h-3 w-3" /> {m.tabSwitchCount} lần vi phạm
-                      </span>
-                    ) : (
-                      <span className="text-emerald-600 font-semibold">An toàn (0)</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-4">
-                    <span
-                      className={`rounded px-2 py-0.5 text-[10px] font-bold ${
-                        m.status === 'DOING'
-                          ? 'bg-blue-50 text-blue-700'
-                          : m.status === 'REOPENED'
-                          ? 'bg-amber-50 text-amber-700'
-                          : 'bg-emerald-50 text-emerald-700'
-                      }`}
-                    >
-                      {m.status}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 text-right">
-                    <button
-                      onClick={() => handleReopenAttempt(m.studentId)}
-                      className="rounded-lg border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100 transition cursor-pointer"
-                    >
-                      Mở Lại Lượt Thi
-                    </button>
+              {monitoringList.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-gray-400 italic">
+                    Chưa có thí sinh nào tham gia ca thi này.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                monitoringList.map((m) => (
+                  <tr key={m.studentId} className="hover:bg-gray-50/50">
+                    <td className="py-3 px-4 font-mono font-bold text-blue-600">{m.studentCode}</td>
+                    <td className="py-3 px-4 font-semibold text-gray-900">{m.fullName}</td>
+                    <td className="py-3 px-4 text-gray-500 font-mono">{m.startTime}</td>
+                    <td className="py-3 px-4 font-semibold text-gray-700">{m.progress}</td>
+                    <td className="py-3 px-4">
+                      {m.tabSwitchCount > 0 ? (
+                        <span className="inline-flex items-center gap-1 rounded bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                          <AlertTriangle className="h-3 w-3" /> {m.tabSwitchCount} lần vi phạm
+                        </span>
+                      ) : (
+                        <span className="text-emerald-600 font-semibold">An toàn (0)</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                          m.status === 'DOING'
+                            ? 'bg-blue-50 text-blue-700'
+                            : m.status === 'REOPENED'
+                            ? 'bg-amber-50 text-amber-700'
+                            : 'bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        {m.status}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      {!isAdminAuditor ? (
+                        <button
+                          onClick={() => handleReopenAttempt(m.studentId)}
+                          className="rounded-lg border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100 transition cursor-pointer"
+                        >
+                          Mở Lại Lượt Thi
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-gray-400 italic">Chỉ xem</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

@@ -708,23 +708,30 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
 
                       {/* Material Actions */}
                       <div className="flex items-center gap-2 self-end sm:self-center">
-                        <a
-                          href={mat.url || '#'}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-600 hover:bg-blue-50 transition"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          Mở xem
-                        </a>
+                        {mat.isLocked && isStudent ? (
+                          <span className="flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">
+                            <Lock className="h-3 w-3" />
+                            Đang khóa
+                          </span>
+                        ) : (
+                          <a
+                            href={mat.url || '#'}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-600 hover:bg-blue-50 transition"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            Mở xem
+                          </a>
+                        )}
 
-                        {!mat.isCompleted && (
+                        {isStudent && !isAdminAuditor && !mat.isCompleted && !mat.isLocked && (
                           <button
                             onClick={() => handleCompleteMaterial(mod.id!, mat.id!)}
                             className="flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 transition cursor-pointer shadow-xs"
                           >
                             <CheckCircle className="h-3 w-3" />
-                            {isStudent ? 'Đánh dấu xong' : 'Hoàn thành'}
+                            Đánh dấu xong
                           </button>
                         )}
 

@@ -70,6 +70,12 @@ export default function Dashboard() {
   const [importResult, setImportResult] = useState<ImportResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const getDefaultTabForRole = (role?: string) => {
+    if (role === 'TEACHER') return 'teacher-overview';
+    if (role === 'STUDENT') return 'schedule';
+    return 'overview';
+  };
+
   useEffect(() => {
     const userStr = localStorage.getItem('user');
     const token = localStorage.getItem('token');
@@ -82,13 +88,15 @@ export default function Dashboard() {
     try {
       const parsedUser = JSON.parse(userStr);
       setUser(parsedUser);
-      if (!queryTab) {
-        if (parsedUser.role === 'TEACHER') {
-          setActiveTab('teacher-overview');
-        } else if (parsedUser.role === 'STUDENT') {
-          setActiveTab('schedule');
-        } else {
-          setActiveTab('overview');
+      const fallbackTab = getDefaultTabForRole(parsedUser.role);
+      const isUnauthorizedOverview =
+        (queryTab === 'overview' && parsedUser.role !== 'ADMIN') ||
+        (queryTab === 'teacher-overview' && parsedUser.role !== 'TEACHER');
+
+      if (!queryTab || isUnauthorizedOverview) {
+        setActiveTab(fallbackTab);
+        if (isUnauthorizedOverview) {
+          navigate(`/dashboard?tab=${fallbackTab}`, { replace: true });
         }
       }
 
@@ -112,9 +120,18 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (queryTab) {
+      if (
+        (queryTab === 'overview' && user && user.role !== 'ADMIN') ||
+        (queryTab === 'teacher-overview' && user && user.role !== 'TEACHER')
+      ) {
+        const fallbackTab = getDefaultTabForRole(user.role);
+        setActiveTab(fallbackTab);
+        navigate(`/dashboard?tab=${fallbackTab}`, { replace: true });
+        return;
+      }
       setActiveTab(queryTab);
     }
-  }, [queryTab]);
+  }, [queryTab, user, navigate]);
 
   const handleSelectTab = (tabId: string) => {
     setActiveTab(tabId);
@@ -187,12 +204,12 @@ export default function Dashboard() {
   return (
     <DashboardLayout activeTab={activeTab} onSelectTab={handleSelectTab}>
       {/* 1. Admin Overview Dashboard */}
-      {activeTab === 'overview' && (
+      {activeTab === 'overview' && isAdmin && (
         <AdminOverview onNavigateTab={handleSelectTab} user={user} />
       )}
 
       {/* 2. Teacher Overview Dashboard */}
-      {activeTab === 'teacher-overview' && (
+      {activeTab === 'teacher-overview' && isTeacher && (
         <TeacherOverview onNavigateTab={handleSelectTab} user={user} />
       )}
 

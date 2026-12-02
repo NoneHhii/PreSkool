@@ -539,13 +539,15 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
                           <p className="text-rose-700 font-medium">Lý do: {st.riskReason}</p>
                         </div>
 
-                        <button
-                          onClick={() => showToast(`Đã gửi thông báo nhắc nhở đến sinh viên ${st.fullName} qua email và App!`)}
-                          className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 transition cursor-pointer self-end sm:self-center shadow-2xs"
-                        >
-                          <Send className="h-3 w-3" />
-                          <span>Gửi Cảnh Báo Nhắc Nhở</span>
-                        </button>
+                        {!isAdminAuditor && (
+                          <button
+                            onClick={() => showToast(`Đã gửi thông báo nhắc nhở đến sinh viên ${st.fullName} qua email và App!`)}
+                            className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 transition cursor-pointer self-end sm:self-center shadow-2xs"
+                          >
+                            <Send className="h-3 w-3" />
+                            <span>Gửi Cảnh Báo Nhắc Nhở</span>
+                          </button>
+                        )}
                       </div>
                     ))}
                 </div>
