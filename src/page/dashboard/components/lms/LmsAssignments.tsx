@@ -113,11 +113,9 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   }, [initialAssignments, classId]);
 
   const updateAssignmentsState = (updater: (prev: AssignmentData[]) => AssignmentData[]) => {
-    setAssignments((prev) => {
-      const next = updater(prev);
-      onUpdateAssignments?.(next);
-      return next;
-    });
+    const next = updater(assignments);
+    setAssignments(next);
+    onUpdateAssignments?.(next);
   };
 
   // Groups state (loaded from API or localStorage per classId, no hardcoded demo)
@@ -894,7 +892,9 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
             <p>
               {classStudents.length === 0
                 ? 'Lớp học phần hiện chưa có sinh viên đăng ký.'
-                : `Hiện có ${classStudents.length} sinh viên trong lớp — giảng viên có thể bấm "Tự Động Chia Nhóm (Auto-split)".`}
+                : isTeacher
+                ? `Hiện có ${classStudents.length} sinh viên trong lớp — giảng viên có thể bấm "Tự Động Chia Nhóm (Auto-split)".`
+                : 'Giảng viên chưa chia nhóm đồ án cho lớp học phần này.'}
             </p>
           </div>
         ) : (

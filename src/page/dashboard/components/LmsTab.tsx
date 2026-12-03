@@ -131,7 +131,13 @@ export default function LmsTab({ user }: { user: any }) {
         .getSupervisionSummary()
         .then((res) => {
           const data = res?.data?.data ?? res?.data;
-          const list = Array.isArray(data) ? data : Array.isArray(data?.summary) ? data.summary : [];
+          const list = Array.isArray(data)
+            ? data
+            : Array.isArray(data?.classes)
+            ? data.classes
+            : Array.isArray(data?.summary)
+            ? data.summary
+            : [];
           const map: Record<string, any> = {};
           list.forEach((item: any) => {
             if (item?.classId) map[item.classId] = item;
@@ -170,6 +176,9 @@ export default function LmsTab({ user }: { user: any }) {
 
     const seq = ++loadSeqRef.current;
     const cachePrefix = user?.id ? `${user.id}_` : '';
+    setModules([]);
+    setAssignments([]);
+    setSyllabus(undefined);
 
     const [assResult, spaceResult] = await Promise.allSettled([
       lmsService.getAssignments(classId),
@@ -430,10 +439,10 @@ export default function LmsTab({ user }: { user: any }) {
                       cls.teacher?.teacherCode ||
                       'Chưa phân công';
                     const sup = supervisionMap[cls.id];
-                    const moduleCount = sup?._count?.lmsmodules ?? sup?.modulesCount ?? 0;
-                    const assignmentCount = sup?._count?.assignments ?? sup?.assignmentsCount ?? 0;
-                    const quizCount = sup?._count?.quizzes ?? sup?.quizzesCount ?? 0;
-                    const studentCount = sup?._count?.students ?? cls.students?.length ?? 0;
+                    const moduleCount = sup?.modulesCount ?? sup?._count?.lmsmodules ?? 0;
+                    const assignmentCount = sup?.assignmentsCount ?? sup?._count?.assignments ?? 0;
+                    const quizCount = sup?.quizzesCount ?? sup?._count?.quizzes ?? 0;
+                    const studentCount = sup?.enrolledStudents ?? sup?._count?.students ?? cls.students?.length ?? 0;
                     const hasLmsContent = moduleCount > 0 || assignmentCount > 0 || quizCount > 0;
                     return (
                       <tr key={cls.id} className="hover:bg-blue-50/30 transition">

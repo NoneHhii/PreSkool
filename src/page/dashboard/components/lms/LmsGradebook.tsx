@@ -118,6 +118,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
 
   useEffect(() => {
     let active = true;
+    setRawRoster([]);
     setSyncMessage(null);
     setAnalyticsApi(null);
     setIsStudentViewApi(false);
@@ -508,7 +509,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
       )}
 
       {/* TEACHER/ADMIN VIEW: Full Class Gradebook & Analytics */}
-      {(isAdmin || isTeacher) && (
+      {(isAdmin || isTeacher || isAdminAuditor) && (
         <div className="space-y-6">
           {/* Sub Navigation */}
           <div className="flex rounded-xl bg-gray-100 p-1 self-start w-fit">
@@ -638,7 +639,12 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
                 </div>
 
                 <div className="space-y-3">
-                  {rosterGrades
+                  {rosterGrades.filter((s) => s.isAtRisk).length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-gray-200 bg-gray-50/60 p-6 text-center text-xs text-gray-500">
+                      Không có sinh viên nào thuộc nhóm nguy cơ học tập trong lớp này.
+                    </div>
+                  ) : (
+                  rosterGrades
                     .filter((s) => s.isAtRisk)
                     .map((st) => (
                       <div
@@ -669,7 +675,8 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
                           </button>
                         )}
                       </div>
-                    ))}
+                    ))
+                  )}
                 </div>
               </div>
             </div>

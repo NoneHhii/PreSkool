@@ -31,11 +31,23 @@ Ghi nhận các đợt cập nhật và nâng cấp hệ thống cho phân hệ 
 
 ### Trạng thái đồng bộ Backend (`PreSkool-BE` `origin/main` `0f36dee`) & Kết quả rà soát toàn diện LMS
 - **Đã khớp 57/57 API LMS** giữa `lms.service.ts` và BE (`0f36dee` đã bổ sung đủ 4 route Sửa/Xóa Quiz & Question Bank, `requireNotAuditor`, `"ADMIN"` cho `/my-calendar`, `getSupervisionSummary`, `sendAtRiskReminders`, và upload Cloudinary).
-- **Đã hoàn tất xử lý trọn bộ 3 cụm sửa lỗi P0/P1/P2 trên nhánh `HHieu`:**
+- **Đã hoàn tất xử lý trọn bộ 3 cụm sửa lỗi P0/P1/P2 + 7 lỗi phát hiện qua kiểm thử E2E trên nhánh `HHieu`:**
   - *Cụm 1 (`6e73ffc` — Contract BE & Sổ điểm):* Bổ sung `classId`/`reason`/`studentIds` trong `lms.service.ts`; thêm `getGradeWeights`, `sendAtRiskReminders`, `getSupervisionSummary`; sửa `LmsGradebook` map đúng `weightConfig`/`avgQuiz`/`avgAssign`/`myGrade`, bỏ fallback `rosterGrades[0]`, nối `getAnalytics` & `sendAtRiskReminders`.
   - *Cụm 2 (`4013a6b`, `fad84a7`, `79b082f` — Thi Online, Bài tập & Điều hướng lớp):* `LmsQuizzes` lấy `attemptId` & câu hỏi thật từ `startQuiz`, nộp lấy điểm thật từ `submitQuiz`, bổ sung `openTime`/`closeTime`/`questionMatrix`, dropdown giám sát & sửa timer; `LmsAssignments` sửa nút Thanh tra Auditor + khóa input, map `res.data.data` & ISO dates, hiển thị điểm/nhận xét cho SV, chặn nộp rỗng & fix nhóm; `LmsTab` giữ nguyên lớp đang chọn sau refresh, xử lý `0` lớp & nối `getSupervisionSummary`.
-  - *Cụm 3 (`a43e6d8`, `40b6acb` & `LmsCourseSpace.tsx` — Diễn đàn, Lịch & Học liệu):* Xóa toàn bộ dữ liệu demo cứng ở `LmsDiscussions` & `LmsCalendarAnnouncements`, gọi `getForumThreadDetail`, gọi `getMyCalendar` cho cả 3 vai trò, khóa Auditor (nút Ghim & tick Lịch); sửa lỗi Enter xuống dòng ở CLOs/Textbooks, bỏ Syllabus mẫu cứng, validate 100% tỷ trọng, và bỏ nuốt lỗi `catch {}` ở `LmsCourseSpace`.
-- **Kiểm tra đạo văn (Plagiarism):** chưa triển khai ở cả BE và FE.
+  - *Cụm 3 (`a43e6d8`, `40b6acb`, `a6912fd` — Diễn đàn, Lịch & Học liệu):* Xóa toàn bộ dữ liệu demo cứng ở `LmsDiscussions` & `LmsCalendarAnnouncements`, gọi `getForumThreadDetail`, gọi `getMyCalendar` cho cả 3 vai trò, khóa Auditor (nút Ghim & tick Lịch); sửa lỗi Enter xuống dòng ở CLOs/Textbooks, bỏ Syllabus mẫu cứng, validate 100% tỷ trọng, và bỏ nuốt lỗi `catch {}` ở `LmsCourseSpace`.
+  - *Sửa 7 lỗi sau kiểm thử E2E 3 vai trò (Admin/Auditor, Giảng viên, Sinh viên):*
+    1. `LmsGradebook.tsx`: mở lại phần hiển thị Bảng điểm & Phân tích (chỉ đọc) cho `isAdminAuditor`, reset `rawRoster` khi đổi lớp, thêm empty state cho danh sách At-Risk.
+    2. `LmsTab.tsx`: đọc đúng `data.classes` (`modulesCount`, `assignmentsCount`, `quizzesCount`, `enrolledStudents`) từ `GET /admin/supervision-summary`, và reset state ngay khi đổi lớp để tránh bắn request cho bài tập lớp cũ.
+    3. `LmsCourseSpace.tsx` & `LmsAssignments.tsx`: tách `onUpdateModules` / `onUpdateAssignments` ra khỏi updater của `setState` để hết cảnh báo React `setState-in-render`.
+    4. `LmsDiscussions.tsx`: hiển thị đúng họ tên thật của người đăng sau khi tạo thread/comment thay vì `"Người dùng"`.
+    5. `LmsCalendarAnnouncements.tsx`: thêm phân trang `Xem thêm` (25 mục/lần) tránh treo DOM với 1.545 lịch Admin và cache `sessionStorage` theo `user.id` tránh tụt về `(0)` khi đổi lớp.
+    6. Chuẩn hóa câu chữ empty state & badge theo vai trò (`Chế độ Thanh tra` khi chưa có đề cương, ẩn hướng dẫn GV ở tab Nhóm với SV).
+- **Vấn đề còn mở phía BE (`PreSkool-BE` `0f36dee`) cần phối hợp xử lý:**
+  - Lộ `passwordHash` trong `GET /v1/lms/quizzes/:id/monitoring`.
+  - `POST /v1/lms/forum/vote` trả `400 Bad Request`.
+  - `GET /v1/lms/classes/:id/analytics` gắn cờ 100% SV chưa có điểm (`processScore: null`) vào `atRiskStudents`.
+  - `GET /assignments` trả `maxFileSizeMb: 50` (lệch giới hạn `4.5MB` trên Vercel Serverless).
+  - Kiểm tra đạo văn (Plagiarism): chưa triển khai ở cả BE và FE.
 
 ---
 

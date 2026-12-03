@@ -131,7 +131,7 @@
 |---|---|---|
 | Giai đoạn 1 (Đã xong) | Gộp nhánh, Fix Hooks, CRUD Phần A & B, In-page Feedback, Task 1.1, Task 1.2 | Hoàn thiện khung LMS, Sửa Module/Material, dùng danh sách SV thật theo lớp, 0 lỗi lint/build |
 | Giai đoạn 2 (Đã khớp API) | P0 LMS Fixes, Task 1.3 Upload File thật & Rà soát toàn diện FE ↔ BE `0f36dee` | Đã khớp 57/57 API LMS + Upload Cloudinary (`< 4.5MB`); hoàn tất audit P0/P1/P2 |
-| Giai đoạn 3 (Đã xong) | Xử lý dứt điểm 3 cụm lỗi Contract BE, Luồng Thi/Bài tập & Dọn demo/quyền Auditor | Đã sửa toàn bộ payload `400`, `NaN` sổ điểm, luồng thi SV, Auditor read-only 100%, nối `getSupervisionSummary`/`sendAtRiskReminders`/`getAnalytics`/`getForumThreadDetail` |
+| Giai đoạn 3 (Đã xong) | Xử lý dứt điểm 3 cụm + 7 lỗi FE sau kiểm thử E2E 3 vai trò | Đã sửa toàn bộ payload `400`, `NaN` sổ điểm, luồng thi SV, Auditor read-only 100%, Supervision Matrix thật, phân trang Lịch, và xóa cảnh báo React `setState-in-render` |
 
 ---
 

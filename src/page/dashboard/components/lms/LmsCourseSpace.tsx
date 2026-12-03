@@ -98,11 +98,9 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
   }, [initialSyllabus, classId]);
 
   const updateModulesState = (updater: (prev: LmsModuleData[]) => LmsModuleData[]) => {
-    setModules((prev) => {
-      const next = updater(prev);
-      onUpdateModules?.(next);
-      return next;
-    });
+    const next = updater(modules);
+    setModules(next);
+    onUpdateModules?.(next);
   };
 
   // Syllabus Modal
@@ -545,7 +543,14 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
             {isAdminAuditor ? (
               <span className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-2xs">
                 <Shield className="h-4 w-4 text-indigo-600" />
-                <span>Đề cương đã thẩm định (Auditor Mode)</span>
+                <span>
+                  {syllabus?.objectives?.trim() ||
+                  syllabus?.description?.trim() ||
+                  (syllabus?.clos?.length || 0) > 0 ||
+                  (syllabus?.textbooks?.length || 0) > 0
+                    ? 'Đề cương đã thẩm định (Auditor Mode)'
+                    : 'Chế độ Thanh tra (Auditor Mode)'}
+                </span>
               </span>
             ) : isTeacher ? (
               <>

@@ -207,14 +207,21 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
       const res = await lmsService.createForumComment(selectedThread.id, { content: newCommentText.trim() });
       const created = res?.data?.data || res?.data;
       const newCom: ForumComment = normalizeComment(
-        created || {
-          id: `com-${Date.now()}`,
+        {
+          ...(created || {}),
+          id: created?.id || `com-${Date.now()}`,
           threadId: selectedThread.id,
-          authorName: user?.profile?.fullName || user?.fullName || 'Người dùng hiện tại',
-          authorRole: user?.role || 'STUDENT',
-          content: newCommentText.trim(),
-          createdAt: new Date().toISOString(),
-          isResolvedAnswer: false,
+          authorName:
+            created?.author?.profile?.fullName ||
+            created?.authorName ||
+            user?.profile?.fullName ||
+            user?.fullName ||
+            user?.email ||
+            'Người dùng hiện tại',
+          authorRole: created?.author?.role || created?.authorRole || user?.role || 'STUDENT',
+          content: created?.content || newCommentText.trim(),
+          createdAt: created?.createdAt || new Date().toISOString(),
+          isResolvedAnswer: Boolean(created?.isCorrectAnswer ?? created?.isResolvedAnswer),
         },
         selectedThread.id
       );
@@ -259,21 +266,26 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
         content: threadContent.trim(),
       });
       const created = res?.data?.data || res?.data;
-      const newTh: ForumThread = normalizeThread(
-        created || {
-          id: `th-${Date.now()}`,
-          classId,
-          title: threadTitle.trim(),
-          content: threadContent.trim(),
-          authorName: user?.profile?.fullName || user?.fullName || 'Sinh viên hiện tại',
-          authorRole: user?.role || 'STUDENT',
-          isPinned: false,
-          isResolved: false,
-          votes: 0,
-          commentCount: 0,
-          createdAt: new Date().toISOString(),
-        }
-      );
+      const newTh: ForumThread = normalizeThread({
+        ...(created || {}),
+        id: created?.id || `th-${Date.now()}`,
+        classId,
+        title: created?.title || threadTitle.trim(),
+        content: created?.content || threadContent.trim(),
+        authorName:
+          created?.author?.profile?.fullName ||
+          created?.authorName ||
+          user?.profile?.fullName ||
+          user?.fullName ||
+          user?.email ||
+          'Người dùng hiện tại',
+        authorRole: created?.author?.role || created?.authorRole || user?.role || 'STUDENT',
+        isPinned: Boolean(created?.isPinned),
+        isResolved: Boolean(created?.isResolved),
+        votes: Number(created?.upvotes ?? created?.votes ?? 0),
+        commentCount: Number(created?._count?.comments ?? created?.commentCount ?? 0),
+        createdAt: created?.createdAt || new Date().toISOString(),
+      });
 
       setThreads((prev) => [newTh, ...prev]);
       setThreadTitle('');

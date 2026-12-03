@@ -31,10 +31,7 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
   const [calendarFilter, setCalendarFilter] = useState<'ALL' | 'PENDING' | 'COMPLETED'>('ALL');
 
   // Calendar To-do items & Announcements (fetched from BE + user-scoped personal tasks)
-  const [calendarItems, setCalendarItems] = useState<any[]>([]);
-  const [announcements, setAnnouncements] = useState<any[]>([]);
   const cachePrefix = user?.id ? `${user.id}_` : '';
-
   const readJsonStorage = (key: string, fallback: any) => {
     try {
       const raw = localStorage.getItem(key);
@@ -43,6 +40,16 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
       return fallback;
     }
   };
+  const [calendarItems, setCalendarItems] = useState<any[]>(() => {
+    try {
+      const cached = sessionStorage.getItem(`lms_calendar_cache_${cachePrefix}list`);
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [visibleCalCount, setVisibleCalCount] = useState(25);
+  const [announcements, setAnnouncements] = useState<any[]>([]);
 
   const formatSafeDate = (raw?: string | null) => {
     if (!raw) return 'Chưa rõ thời gian';
@@ -103,7 +110,17 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
       const normalizedPersonal = Array.isArray(personalTasks)
         ? personalTasks.map((t) => ({ ...t, isCompleted: Boolean(completedIds[t.id] ?? t.isCompleted) }))
         : [];
-      setCalendarItems([...normalizedPersonal, ...apiCalendar]);
+      if (calRes.status === 'fulfilled') {
+        const merged = [...normalizedPersonal, ...apiCalendar];
+        setCalendarItems(merged);
+        try {
+          sessionStorage.setItem(`lms_calendar_cache_${cachePrefix}list`, JSON.stringify(merged));
+        } catch {
+          // ignore storage quota
+        }
+      } else {
+        setCalendarItems((prev) => (prev.length > 0 ? prev : normalizedPersonal));
+      }
 
       if (annRes.status === 'fulfilled') {
         const annData = annRes.value?.data?.data ?? annRes.value?.data;
@@ -335,7 +352,7 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
                 </p>
               </div>
             ) : (
-              filteredCalendarItems.map((item, idx) => (
+              filteredCalendarItems.slice(0, visibleCalCount).map((item, idx) => (
               <div
                 key={`${item.id || 'cal'}-${idx}`}
                 onClick={() => !isAdminAuditor && handleToggleComplete(item.id)}
@@ -387,6 +404,17 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
             ))
             )}
           </div>
+          {filteredCalendarItems.length > visibleCalCount && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => setVisibleCalCount((prev) => prev + 30)}
+                className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition cursor-pointer"
+              >
+                Xem thêm ({filteredCalendarItems.length - visibleCalCount} mục lịch còn lại)
+              </button>
+            </div>
+          )}
         </div>
       )}
 
