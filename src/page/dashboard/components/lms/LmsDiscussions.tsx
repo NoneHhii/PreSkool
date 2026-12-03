@@ -107,7 +107,24 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
 
       if (thRes.status === 'fulfilled') {
         const thData = thRes.value?.data?.data ?? thRes.value?.data;
-        setThreads(Array.isArray(thData) ? thData.map(normalizeThread) : []);
+        let votedMap: Record<string, boolean> = {};
+        try {
+          const rawVoted = localStorage.getItem(`lms_forum_voted_${user?.id || 'anon'}`);
+          if (rawVoted) votedMap = JSON.parse(rawVoted);
+        } catch {
+          votedMap = {};
+        }
+        setThreads(
+          Array.isArray(thData)
+            ? thData.map((th: any) => {
+                const norm = normalizeThread(th);
+                return {
+                  ...norm,
+                  hasVoted: Boolean(th?.hasVoted ?? votedMap[norm.id]),
+                };
+              })
+            : []
+        );
       }
       if (roomRes.status === 'fulfilled') {
         const roomData = roomRes.value?.data?.data ?? roomRes.value?.data;
@@ -169,12 +186,29 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
     const nextVote = target?.hasVoted ? 0 : 1;
 
     try {
-      await lmsService.voteForum({ threadId, vote: nextVote });
+      const res = await lmsService.voteForum({ threadId, vote: nextVote });
+      const data = res?.data?.data || res?.data;
+      const nextHasVoted = nextVote === 1;
+      try {
+        const key = `lms_forum_voted_${user?.id || 'anon'}`;
+        const raw = localStorage.getItem(key);
+        const map: Record<string, boolean> = raw ? JSON.parse(raw) : {};
+        if (nextHasVoted) map[threadId] = true;
+        else delete map[threadId];
+        localStorage.setItem(key, JSON.stringify(map));
+      } catch {
+        // ignore storage error
+      }
       setThreads((prev) =>
         prev.map((t) => {
           if (t.id === threadId) {
-            const newVoteCount = t.hasVoted ? Math.max(0, t.votes - 1) : t.votes + 1;
-            return { ...t, votes: newVoteCount, hasVoted: !t.hasVoted };
+            const serverCount =
+              typeof data?.upvotes === 'number'
+                ? data.upvotes
+                : t.hasVoted
+                ? Math.max(0, t.votes - 1)
+                : t.votes + 1;
+            return { ...t, votes: serverCount, hasVoted: nextHasVoted };
           }
           return t;
         })
