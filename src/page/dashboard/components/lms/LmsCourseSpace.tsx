@@ -341,6 +341,20 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     setShowMaterialModal(true);
   };
 
+  const toLocalDatetimeInput = (iso?: string | null) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const toIsoOrNull = (val?: string | null) => {
+    if (!val || !val.trim()) return null;
+    const d = new Date(val);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  };
+
   const handleOpenEditMaterial = (moduleId: string, mat: MaterialData) => {
     setSelectedModuleId(moduleId);
     setEditingMaterialId(mat.id || null);
@@ -350,7 +364,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       type: mat.type || 'PDF',
       url: mat.url || '',
       description: mat.description || '',
-      unlockAt: mat.unlockAt || '',
+      unlockAt: toLocalDatetimeInput(mat.unlockAt),
     });
     setShowMaterialModal(true);
   };
@@ -359,8 +373,8 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 4.5 * 1024 * 1024) {
-      showToast('Dung lượng tệp vượt quá giới hạn tối đa 4.5MB.', 'error');
+    if (file.size > 4 * 1024 * 1024) {
+      showToast('Dung lượng tệp vượt quá giới hạn tối đa 4MB.', 'error');
       e.target.value = '';
       return;
     }
@@ -415,14 +429,20 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
 
     setSubmitting(true);
     try {
+      const unlockAtIso = toIsoOrNull(materialForm.unlockAt);
       if (editingMaterialId) {
         const payload: Partial<MaterialData> = {
           ...materialForm,
           title: materialForm.title.trim(),
           url: materialForm.url.trim(),
+          unlockAt: unlockAtIso || undefined,
+        };
+        const apiPayload = {
+          ...payload,
+          unlockAt: unlockAtIso,
         };
         try {
-          await lmsService.updateMaterial(editingMaterialId, payload);
+          await lmsService.updateMaterial(editingMaterialId, apiPayload as Partial<MaterialData>);
         } catch (err: any) {
           showToast(err?.response?.data?.message || 'Không thể cập nhật học liệu trên máy chủ.', 'error');
           return;
@@ -433,7 +453,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
               return {
                 ...m,
                 materials: (m.materials || []).map((mat) =>
-                  mat.id === editingMaterialId ? { ...mat, ...payload } : mat
+                  mat.id === editingMaterialId ? { ...mat, ...payload, unlockAt: unlockAtIso || undefined } : mat
                 ),
               };
             }
@@ -452,6 +472,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         ...materialForm,
         title: materialForm.title.trim(),
         url: materialForm.url.trim(),
+        unlockAt: unlockAtIso || undefined,
         id: `mat-${Date.now()}`,
         moduleId: selectedModuleId,
         isCompleted: false,
@@ -459,7 +480,14 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       };
 
       try {
-        const res = await lmsService.createMaterial(selectedModuleId, newMat);
+        const createPayload = {
+          title: newMat.title,
+          type: newMat.type,
+          url: newMat.url,
+          description: newMat.description,
+          unlockAt: unlockAtIso,
+        };
+        const res = await lmsService.createMaterial(selectedModuleId, createPayload as MaterialData);
         const created = res?.data?.data || res?.data;
         if (created?.id) newMat.id = created.id;
       } catch (err: any) {
@@ -1134,14 +1162,14 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
               </div>
 
               <div>
-                <label className="font-semibold text-gray-700 block mb-1">Hoặc Tải Tệp Từ Thiết Bị (Tối đa 4.5MB)</label>
+                <label className="font-semibold text-gray-700 block mb-1">Hoặc Tải Tệp Từ Thiết Bị (Tối đa 4MB)</label>
                 <label className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-gray-300 bg-gray-50/70 px-3 py-2.5 cursor-pointer hover:border-blue-400 hover:bg-blue-50/40 transition">
                   <div className="flex items-center gap-2 text-gray-600 truncate">
                     <Upload className="h-4 w-4 text-blue-600 shrink-0" />
                     <span className="truncate">
                       {uploadingFile
                         ? 'Đang tải tệp lên máy chủ...'
-                        : selectedFileName || 'Chọn file PDF, DOCX, PPTX, Video, ZIP từ máy...'}
+                        : selectedFileName || 'Chọn file PDF, Office, Ảnh, Video/Audio, ZIP/RAR từ máy...'}
                     </span>
                   </div>
                   <span className="rounded-lg bg-white border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-700 shrink-0">
@@ -1149,12 +1177,24 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                   </span>
                   <input
                     type="file"
-                    accept=".pdf,.doc,.docx,.ppt,.pptx,.mp4,.webm,.zip,.txt,image/*,audio/*"
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.csv,.md,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mp3,.json"
                     disabled={uploadingFile}
                     onChange={handleSelectDeviceFile}
                     className="hidden"
                   />
                 </label>
+              </div>
+
+              <div>
+                <label className="font-semibold text-gray-700 block mb-1">
+                  Hẹn Giờ Mở Khóa Học Liệu <span className="font-normal text-gray-400">(Tùy chọn)</span>
+                </label>
+                <input
+                  type="datetime-local"
+                  value={materialForm.unlockAt || ''}
+                  onChange={(e) => setMaterialForm({ ...materialForm, unlockAt: e.target.value })}
+                  className="w-full rounded-lg border border-gray-200 p-2.5 outline-none focus:border-blue-500"
+                />
               </div>
 
               <div>

@@ -4,6 +4,19 @@ Ghi nhận các đợt cập nhật và nâng cấp hệ thống cho phân hệ 
 
 ---
 
+## [2026-12-03] — Hoàn thiện Đồng bộ BE `058e009`, Upload 4MB & Dọn Repo
+
+### Cập nhật Frontend (`a452f78` và bản hoàn thiện cuối)
+- **Đồng bộ Vote Diễn đàn (`a452f78`):** `LmsDiscussions.tsx` đọc trực tiếp `data.upvotes` trả về từ `POST /v1/lms/forum/vote` và lưu trạng thái `hasVoted` theo `user.id` vào `localStorage`, tránh nhảy số khi F5.
+- **Đồng bộ Upload File khớp BE Vercel (`058e009:src/config/upload.ts`):**
+  - Hạ giới hạn dung lượng phía FE ở `LmsCourseSpace.tsx` và `LmsAssignments.tsx` từ `4.5MB` xuống **`4MB`** (khớp `MAX_UPLOAD_FILE_SIZE_MB = 4` trên Vercel serverless).
+  - Đồng bộ thuộc tính `accept` theo đúng danh sách `ALLOWED_COURSE_EXTENSIONS` của BE (`.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.csv,.md,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mp3,.json`).
+  - **Kiểm thử live trên production (`https://pre-skool-be.vercel.app/api/v1/lms/upload`):** `POST` trả `201 Created`, `provider: "CLOUDINARY"`, link `https://res.cloudinary.com/...` mở trực tiếp đạt HTTP `200 OK` đúng nội dung tệp.
+- **Bổ sung ô Hẹn giờ mở khóa học liệu (`unlockAt`):** Thêm trường `datetime-local` trong modal tạo/sửa học liệu ở `LmsCourseSpace.tsx`, tự động chuẩn hóa ISO 8601 (`z.string().datetime()`) khi gửi lên BE.
+- **Dọn `README.md`:** Xóa 33 dòng template mặc định của Vite ở đầu file để tài liệu bắt đầu trực tiếp từ `# 🎓 School Management System`.
+
+---
+
 ## [2026-12-02] — Kiểm toán P0 LMS, Đồng bộ API thật & Upload File (Task 1.3)
 
 ### Vấn đề đã gặp & Cách xử lý (`40cacf1`, `413630e`, `9df23b5` & bản sửa FE kế tiếp)

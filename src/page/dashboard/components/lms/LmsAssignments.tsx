@@ -216,8 +216,8 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   const handleSelectSubmissionFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 4.5 * 1024 * 1024) {
-      showToast('Dung lượng tệp vượt quá giới hạn tối đa 4.5MB.', 'error');
+    if (file.size > 4 * 1024 * 1024) {
+      showToast('Dung lượng tệp vượt quá giới hạn tối đa 4MB.', 'error');
       e.target.value = '';
       return;
     }
@@ -978,7 +978,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
             <form onSubmit={handleSubmitAssignment} className="mt-4 space-y-4 text-xs">
               <div>
                 <label className="font-semibold text-gray-700 block mb-1">
-                  Tải Tệp Bài Nộp Từ Thiết Bị (Tối đa 4.5MB)
+                  Tải Tệp Bài Nộp Từ Thiết Bị (Tối đa 4MB)
                 </label>
                 <label className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-gray-300 bg-gray-50/70 px-3 py-2.5 cursor-pointer hover:border-blue-400 hover:bg-blue-50/40 transition mb-2">
                   <div className="flex items-center gap-2 text-gray-600 truncate">
@@ -986,7 +986,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                     <span className="truncate">
                       {uploadingSubmissionFile
                         ? 'Đang tải tệp lên máy chủ...'
-                        : uploadedSubmissionFileName || 'Chọn file PDF, DOCX, PPTX, ZIP, Video từ máy...'}
+                        : uploadedSubmissionFileName || 'Chọn file PDF, Office, Ảnh, Video/Audio, ZIP/RAR từ máy...'}
                     </span>
                   </div>
                   <span className="rounded-lg bg-white border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-700 shrink-0">
@@ -994,7 +994,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                   </span>
                   <input
                     type="file"
-                    accept=".pdf,.doc,.docx,.ppt,.pptx,.mp4,.webm,.zip,.txt,image/*,audio/*"
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.csv,.md,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mp3,.json"
                     disabled={uploadingSubmissionFile}
                     onChange={handleSelectSubmissionFile}
                     className="hidden"
