@@ -26,134 +26,98 @@ interface LmsDiscussionsProps {
   isAdminAuditor?: boolean;
 }
 
+const normalizeThread = (th: any): ForumThread => ({
+  ...th,
+  authorName:
+    th?.author?.profile?.fullName ||
+    th?.authorName ||
+    th?.author?.email ||
+    'Người dùng',
+  authorRole: th?.authorRole || th?.author?.role || 'MEMBER',
+  votes: Number(th?.upvotes ?? th?.votes ?? 0),
+  commentCount: Number(
+    th?._count?.comments ??
+      th?.commentCount ??
+      (Array.isArray(th?.comments) ? th.comments.length : 0)
+  ),
+  hasVoted: Boolean(th?.hasVoted),
+  isPinned: Boolean(th?.isPinned),
+  isResolved: Boolean(th?.isResolved),
+});
+
+const normalizeComment = (c: any, fallbackThreadId: string): ForumComment => ({
+  ...c,
+  threadId: c?.threadId || fallbackThreadId,
+  authorName:
+    c?.author?.profile?.fullName ||
+    c?.authorName ||
+    c?.author?.email ||
+    'Người dùng',
+  authorRole: c?.authorRole || c?.author?.role || 'MEMBER',
+  isResolvedAnswer: Boolean(c?.isCorrectAnswer ?? c?.isResolvedAnswer),
+});
+
+const getRoomStatusBadge = (room: VirtualClassroomData) => {
+  const now = Date.now();
+  const start = room.startTime ? new Date(room.startTime).getTime() : NaN;
+  const end = room.endTime ? new Date(room.endTime).getTime() : NaN;
+  if (!Number.isNaN(start) && now < start) {
+    return { label: 'Sắp diễn ra', className: 'bg-emerald-50 text-emerald-700' };
+  }
+  if (!Number.isNaN(end) && now > end) {
+    return { label: 'Đã kết thúc', className: 'bg-gray-100 text-gray-600' };
+  }
+  if (!Number.isNaN(start)) {
+    return { label: 'Đang diễn ra', className: 'bg-blue-50 text-blue-700' };
+  }
+  return { label: 'Trực tuyến', className: 'bg-emerald-50 text-emerald-700' };
+};
+
 export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, isAdminAuditor = false }) => {
-  const isAdmin = user?.role === 'ADMIN' || isAdminAuditor;
+  const isAdmin = user?.role === 'ADMIN' && !isAdminAuditor;
   const isTeacher = user?.role === 'TEACHER' && !isAdminAuditor;
   const { toast, showToast, clearToast } = useLmsToast();
   const [submitting, setSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'forum' | 'virtual'>('forum');
 
-  // Demo Forum Threads
-  const [threads, setThreads] = useState<ForumThread[]>([
-    {
-      id: 'th-1',
-      classId,
-      title: 'Hỏi về cách cấu hình Connection Pooling trong Prisma với PostgreSQL',
-      content:
-        'Chào thầy và các bạn, khi em chạy test tải khoảng 500 requests đồng thời thì xuất hiện lỗi "Can not reach database server". Em cần cấu hình max_connections như thế nào ạ?',
-      authorName: 'Nguyễn Văn An',
-      authorRole: 'STUDENT',
-      isPinned: true,
-      isResolved: true,
-      votes: 12,
-      hasVoted: false,
-      commentCount: 2,
-      createdAt: '2026-10-24T14:30:00Z',
-    },
-    {
-      id: 'th-2',
-      classId,
-      title: 'Thảo luận: Nên dùng JWT Stateless hay Session-based Authentication cho dự án đồ án?',
-      content:
-        'Em đang phân vân giữa việc lưu JWT trong HttpOnly Cookie hay kết hợp với Redis để có thể revoke token khi người dùng đăng xuất khẩn cấp.',
-      authorName: 'Trần Thị Mai',
-      authorRole: 'STUDENT',
-      isPinned: false,
-      isResolved: false,
-      votes: 8,
-      hasVoted: true,
-      commentCount: 1,
-      createdAt: '2026-10-25T09:15:00Z',
-    },
-  ]);
-
-  // Demo Comments for threads
+  // Forum Threads & Comments (always fetched from BE)
+  const [threads, setThreads] = useState<ForumThread[]>([]);
   const [selectedThread, setSelectedThread] = useState<ForumThread | null>(null);
-  const [comments, setComments] = useState<ForumComment[]>([
-    {
-      id: 'com-1',
-      threadId: 'th-1',
-      authorName: 'TS. Nguyễn Văn Hùng',
-      authorRole: 'TEACHER',
-      content:
-        'Chào An, em cần cấu hình tham số `connection_limit=20` trong chuỗi DATABASE_URL và cài đặt thêm PgBouncer để quản lý connection pooling hiệu quả.',
-      isResolvedAnswer: true,
-      createdAt: '2026-10-24T16:00:00Z',
-    },
-    {
-      id: 'com-2',
-      threadId: 'th-1',
-      authorName: 'Lê Hoàng Nam',
-      authorRole: 'STUDENT',
-      content: 'Cảm ơn thầy, em cũng gặp lỗi tương tự và áp dụng đã chạy mượt mà!',
-      isResolvedAnswer: false,
-      createdAt: '2026-10-24T17:20:00Z',
-    },
-    {
-      id: 'com-3',
-      threadId: 'th-2',
-      authorName: 'TS. Nguyễn Văn Hùng',
-      authorRole: 'TEACHER',
-      content:
-        'Đối với đồ án môn học có yêu cầu bảo mật cao, em nên dùng cặp Access Token (ngắn hạn) + Refresh Token lưu trong Redis để dễ dàng thu hồi phiên đăng nhập khi cần.',
-      isResolvedAnswer: false,
-      createdAt: '2026-10-25T10:15:00Z',
-    },
-  ]);
+  const [comments, setComments] = useState<ForumComment[]>([]);
+  const [loadingComments, setLoadingComments] = useState(false);
   const [newCommentText, setNewCommentText] = useState('');
 
   // Virtual Classrooms
-  const [rooms, setRooms] = useState<VirtualClassroomData[]>([
-    {
-      id: 'room-1',
-      classId,
-      title: 'Buổi học trực tuyến: Giải đáp thắc mắc Kiến trúc Clean Architecture',
-      platform: 'JITSI',
-      meetingUrl: 'https://meet.jit.si/preskool-se101-session1',
-      startTime: '2026-10-28T19:00:00Z',
-      endTime: '2026-10-28T21:00:00Z',
-      recordings: [
-        {
-          id: 'rec-1',
-          title: 'Video Ghi hình Buổi 1: Tổng quan Microservices',
-          url: 'https://storage.preskool.edu.vn/recordings/session1.mp4',
-          duration: '1h 45m',
-        },
-      ],
-    },
-    {
-      id: 'room-2',
-      classId,
-      title: 'Seminar: Tối ưu hiệu năng Database & NoSQL',
-      platform: 'ZOOM',
-      meetingUrl: 'https://zoom.us/j/123456789',
-      startTime: '2026-11-02T19:30:00Z',
-      endTime: '2026-11-02T21:30:00Z',
-      recordings: [],
-    },
-  ]);
+  const [rooms, setRooms] = useState<VirtualClassroomData[]>([]);
 
   useEffect(() => {
+    let active = true;
+    setSelectedThread(null);
+    setComments([]);
+    setThreads([]);
+    setRooms([]);
+
     const fetchDiscussions = async () => {
-      try {
-        const [thRes, roomRes] = await Promise.all([
-          lmsService.getForumThreads(classId).catch(() => null),
-          lmsService.getVirtualClassrooms(classId).catch(() => null),
-        ]);
-        const thData = thRes?.data?.data || thRes?.data;
-        if (Array.isArray(thData) && thData.length > 0) {
-          setThreads(thData);
-        }
-        const roomData = roomRes?.data?.data || roomRes?.data;
-        if (Array.isArray(roomData) && roomData.length > 0) {
-          setRooms(roomData);
-        }
-      } catch {
-        // fallback demo data
+      const [thRes, roomRes] = await Promise.allSettled([
+        lmsService.getForumThreads(classId),
+        lmsService.getVirtualClassrooms(classId),
+      ]);
+      if (!active) return;
+
+      if (thRes.status === 'fulfilled') {
+        const thData = thRes.value?.data?.data ?? thRes.value?.data;
+        setThreads(Array.isArray(thData) ? thData.map(normalizeThread) : []);
+      }
+      if (roomRes.status === 'fulfilled') {
+        const roomData = roomRes.value?.data?.data ?? roomRes.value?.data;
+        setRooms(Array.isArray(roomData) ? roomData : []);
       }
     };
     fetchDiscussions();
+    return () => {
+      active = false;
+    };
   }, [classId]);
 
   // Modals
@@ -179,114 +143,145 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
   useEscapeKey(showCreateRoomModal, () => setShowCreateRoomModal(false));
   useEscapeKey(Boolean(recordingRoomId), () => setRecordingRoomId(null));
 
+  const handleOpenThread = async (th: ForumThread) => {
+    setSelectedThread(th);
+    setLoadingComments(true);
+    try {
+      const res = await lmsService.getForumThreadDetail(th.id);
+      const detail = res?.data?.data || res?.data;
+      if (Array.isArray(detail?.comments)) {
+        const normalized = detail.comments.map((c: any) => normalizeComment(c, th.id));
+        setComments((prev) => [
+          ...prev.filter((c) => c.threadId !== th.id),
+          ...normalized,
+        ]);
+      }
+    } catch {
+      // keep currently loaded comments
+    } finally {
+      setLoadingComments(false);
+    }
+  };
+
   const handleVoteThread = async (threadId: string) => {
-    setThreads((prev) =>
-      prev.map((t) => {
-        if (t.id === threadId) {
-          const newVote = t.hasVoted ? t.votes - 1 : t.votes + 1;
-          return { ...t, votes: newVote, hasVoted: !t.hasVoted };
-        }
-        return t;
-      })
-    );
+    if (isAdminAuditor) return;
+    const target = threads.find((t) => t.id === threadId);
+    const nextVote = target?.hasVoted ? 0 : 1;
 
     try {
-      await lmsService.voteForum({ threadId, vote: 1 });
-    } catch {
-      // fallback
+      await lmsService.voteForum({ threadId, vote: nextVote });
+      setThreads((prev) =>
+        prev.map((t) => {
+          if (t.id === threadId) {
+            const newVoteCount = t.hasVoted ? Math.max(0, t.votes - 1) : t.votes + 1;
+            return { ...t, votes: newVoteCount, hasVoted: !t.hasVoted };
+          }
+          return t;
+        })
+      );
+    } catch (err: any) {
+      showToast(err?.response?.data?.message || 'Không thể bình chọn bài thảo luận.', 'error');
     }
   };
 
   const handlePinThread = async (threadId: string) => {
-    try {
-      await lmsService.pinForumThread(threadId);
-    } catch {
-      // fallback
-    }
+    if (isAdminAuditor) return;
     const target = threads.find((t) => t.id === threadId);
-    setThreads((prev) =>
-      prev.map((t) => (t.id === threadId ? { ...t, isPinned: !t.isPinned } : t))
-    );
-    showToast(target?.isPinned ? 'Đã bỏ ghim bài thảo luận.' : 'Đã ghim bài thảo luận lên đầu.');
+    const nextPinned = !target?.isPinned;
+    try {
+      await lmsService.pinForumThread(threadId, nextPinned);
+      setThreads((prev) =>
+        prev.map((t) => (t.id === threadId ? { ...t, isPinned: nextPinned } : t))
+      );
+      showToast(nextPinned ? 'Đã ghim bài thảo luận lên đầu.' : 'Đã bỏ ghim bài thảo luận.');
+    } catch (err: any) {
+      showToast(err?.response?.data?.message || 'Không thể cập nhật trạng thái ghim.', 'error');
+    }
   };
 
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCommentText.trim() || !selectedThread) return;
-
-    const newCom: ForumComment = {
-      id: `com-${Date.now()}`,
-      threadId: selectedThread.id,
-      authorName: user?.fullName || 'Người dùng hiện tại',
-      authorRole: user?.role || 'STUDENT',
-      content: newCommentText,
-      createdAt: new Date().toISOString(),
-      isResolvedAnswer: false,
-    };
+    if (!newCommentText.trim() || !selectedThread || isAdminAuditor) return;
 
     try {
-      await lmsService.createForumComment(selectedThread.id, { content: newCommentText });
-    } catch {
-      // fallback
-    }
+      const res = await lmsService.createForumComment(selectedThread.id, { content: newCommentText.trim() });
+      const created = res?.data?.data || res?.data;
+      const newCom: ForumComment = normalizeComment(
+        created || {
+          id: `com-${Date.now()}`,
+          threadId: selectedThread.id,
+          authorName: user?.profile?.fullName || user?.fullName || 'Người dùng hiện tại',
+          authorRole: user?.role || 'STUDENT',
+          content: newCommentText.trim(),
+          createdAt: new Date().toISOString(),
+          isResolvedAnswer: false,
+        },
+        selectedThread.id
+      );
 
-    setComments((prev) => [...prev, newCom]);
-    setThreads((prev) =>
-      prev.map((t) => (t.id === selectedThread.id ? { ...t, commentCount: t.commentCount + 1 } : t))
-    );
-    setNewCommentText('');
-    showToast('Đã gửi bình luận thành công.');
+      setComments((prev) => [...prev, newCom]);
+      setThreads((prev) =>
+        prev.map((t) => (t.id === selectedThread.id ? { ...t, commentCount: t.commentCount + 1 } : t))
+      );
+      setNewCommentText('');
+      showToast('Đã gửi bình luận thành công.');
+    } catch (err: any) {
+      showToast(err?.response?.data?.message || 'Không thể gửi bình luận lên máy chủ.', 'error');
+    }
   };
 
   const handleMarkResolved = async (commentId: string) => {
+    if (isAdminAuditor) return;
     try {
-      await lmsService.markCommentResolved(commentId);
-    } catch {
-      // fallback
-    }
-
-    setComments((prev) =>
-      prev.map((c) => ({ ...c, isResolvedAnswer: c.id === commentId ? true : c.isResolvedAnswer }))
-    );
-    if (selectedThread) {
-      setSelectedThread({ ...selectedThread, isResolved: true });
-      setThreads((prev) =>
-        prev.map((t) => (t.id === selectedThread.id ? { ...t, isResolved: true } : t))
+      await lmsService.markCommentResolved(commentId, true);
+      setComments((prev) =>
+        prev.map((c) => ({ ...c, isResolvedAnswer: c.id === commentId ? true : c.isResolvedAnswer }))
       );
+      if (selectedThread) {
+        setSelectedThread({ ...selectedThread, isResolved: true });
+        setThreads((prev) =>
+          prev.map((t) => (t.id === selectedThread.id ? { ...t, isResolved: true } : t))
+        );
+      }
+      showToast('Đã đánh dấu câu trả lời hữu ích.');
+    } catch (err: any) {
+      showToast(err?.response?.data?.message || 'Không thể đánh dấu câu trả lời.', 'error');
     }
-    showToast('Đã đánh dấu câu trả lời hữu ích.');
   };
 
   const handleCreateThread = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || isAdminAuditor) return;
     setSubmitting(true);
     try {
-      const newTh: ForumThread = {
-        id: `th-${Date.now()}`,
-        classId,
-        title: threadTitle,
-        content: threadContent,
-        authorName: user?.fullName || 'Sinh viên hiện tại',
-        authorRole: user?.role || 'STUDENT',
-        isPinned: false,
-        isResolved: false,
-        votes: 1,
-        commentCount: 0,
-        createdAt: new Date().toISOString(),
-      };
-
-      try {
-        await lmsService.createForumThread(classId, { title: threadTitle, content: threadContent });
-      } catch {
-        // fallback
-      }
+      const res = await lmsService.createForumThread(classId, {
+        title: threadTitle.trim(),
+        content: threadContent.trim(),
+      });
+      const created = res?.data?.data || res?.data;
+      const newTh: ForumThread = normalizeThread(
+        created || {
+          id: `th-${Date.now()}`,
+          classId,
+          title: threadTitle.trim(),
+          content: threadContent.trim(),
+          authorName: user?.profile?.fullName || user?.fullName || 'Sinh viên hiện tại',
+          authorRole: user?.role || 'STUDENT',
+          isPinned: false,
+          isResolved: false,
+          votes: 0,
+          commentCount: 0,
+          createdAt: new Date().toISOString(),
+        }
+      );
 
       setThreads((prev) => [newTh, ...prev]);
       setThreadTitle('');
       setThreadContent('');
       setShowNewThreadModal(false);
       showToast('Đã đăng câu hỏi thảo luận mới.');
+    } catch (err: any) {
+      showToast(err?.response?.data?.message || 'Không thể đăng câu hỏi thảo luận.', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -294,22 +289,39 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || isAdminAuditor) return;
+    const startDate = new Date(roomForm.startTime);
+    if (!roomForm.startTime || Number.isNaN(startDate.getTime())) {
+      showToast('Vui lòng chọn thời gian bắt đầu hợp lệ.', 'error');
+      return;
+    }
+    const endDate = roomForm.endTime ? new Date(roomForm.endTime) : null;
+    if (endDate && (Number.isNaN(endDate.getTime()) || endDate <= startDate)) {
+      showToast('Thời gian kết thúc phải sau thời gian bắt đầu.', 'error');
+      return;
+    }
+
+    const payload: VirtualClassroomData = {
+      ...roomForm,
+      classId,
+      startTime: startDate.toISOString(),
+      endTime: endDate
+        ? endDate.toISOString()
+        : new Date(startDate.getTime() + 2 * 60 * 60 * 1000).toISOString(),
+    };
+
     setSubmitting(true);
     try {
+      const res = await lmsService.createVirtualClassroom(classId, payload);
+      const created = res?.data?.data || res?.data;
       const newR: VirtualClassroomData = {
-        ...roomForm,
-        id: `room-${Date.now()}`,
-        recordings: [],
+        ...payload,
+        ...(created || {}),
+        id: created?.id || `room-${Date.now()}`,
+        recordings: Array.isArray(created?.recordings) ? created.recordings : [],
       };
 
-      try {
-        await lmsService.createVirtualClassroom(classId, newR);
-      } catch {
-        // fallback
-      }
-
-      setRooms((prev) => [...prev, newR]);
+      setRooms((prev) => [newR, ...prev]);
       setRoomForm({
         classId,
         title: '',
@@ -320,6 +332,8 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
       });
       setShowCreateRoomModal(false);
       showToast('Đã tạo phòng học trực tuyến mới.');
+    } catch (err: any) {
+      showToast(err?.response?.data?.message || 'Không thể tạo phòng học trực tuyến.', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -327,33 +341,43 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
 
   const handleAddRecording = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!recordingRoomId || !recForm.title.trim() || !recForm.url.trim()) return;
+    if (!recordingRoomId || !recForm.title.trim() || !recForm.url.trim() || submitting) return;
 
+    setSubmitting(true);
     try {
-      await lmsService.updateRecording(recordingRoomId, {
-        recordingUrl: recForm.url,
-        title: recForm.title,
+      const res = await lmsService.updateRecording(recordingRoomId, {
+        recordingUrl: recForm.url.trim(),
+        title: recForm.title.trim(),
+        duration: recForm.duration.trim() || '1h 30m',
       });
-    } catch {
-      // fallback
+      const updatedRoom = res?.data?.data || res?.data;
+      const newRec = {
+        id: `rec-${Date.now()}`,
+        title: recForm.title.trim(),
+        url: recForm.url.trim(),
+        duration: recForm.duration.trim() || '1h 30m',
+      };
+
+      setRooms((prev) =>
+        prev.map((r) =>
+          r.id === recordingRoomId
+            ? {
+                ...r,
+                recordings: Array.isArray(updatedRoom?.recordings)
+                  ? updatedRoom.recordings
+                  : [...(r.recordings || []), newRec],
+              }
+            : r
+        )
+      );
+      setRecForm({ title: '', url: '', duration: '1h 30m' });
+      setRecordingRoomId(null);
+      showToast('Đã gắn video ghi hình vào phòng học thành công.');
+    } catch (err: any) {
+      showToast(err?.response?.data?.message || 'Không thể gắn video ghi hình.', 'error');
+    } finally {
+      setSubmitting(false);
     }
-
-    const newRec = {
-      id: `rec-${Date.now()}`,
-      title: recForm.title,
-      url: recForm.url,
-      duration: recForm.duration || '1h 30m',
-    };
-
-    setRooms((prev) =>
-      prev.map((r) =>
-        r.id === recordingRoomId
-          ? { ...r, recordings: [...(r.recordings || []), newRec] }
-          : r
-      )
-    );
-    setRecForm({ title: '', url: '', duration: '1h 30m' });
-    setRecordingRoomId(null);
   };
 
   const activeThreadComments = selectedThread
@@ -399,7 +423,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
               <span>Đặt Câu Hỏi Mới</span>
             </button>
           ) : (
-            isTeacher && (
+            (isTeacher || isAdmin) && (
               <button
                 onClick={() => setShowCreateRoomModal(true)}
                 className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition shadow-xs cursor-pointer"
@@ -415,10 +439,21 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
       {/* 1. FORUM TAB */}
       {activeTab === 'forum' && (
         <div className="space-y-4">
-          {threads.map((th) => (
+          {threads.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-10 text-center text-xs text-gray-500">
+              <MessageSquare className="mx-auto h-8 w-8 text-gray-300 mb-2" />
+              <p className="text-sm font-semibold text-gray-700">Chưa có chủ đề thảo luận nào trong lớp này</p>
+              <p className="mt-1 text-gray-400">
+                {!isAdminAuditor
+                  ? 'Bấm "Đặt Câu Hỏi Mới" để bắt đầu thảo luận cùng giảng viên và lớp.'
+                  : 'Giảng viên và sinh viên chưa tạo chủ đề thảo luận nào.'}
+              </p>
+            </div>
+          ) : (
+            threads.map((th) => (
             <div
               key={th.id}
-              onClick={() => setSelectedThread(th)}
+              onClick={() => void handleOpenThread(th)}
               className="rounded-2xl border border-gray-100 bg-white p-5 shadow-xs hover:border-gray-200 cursor-pointer transition space-y-3"
             >
               <div className="flex items-start justify-between gap-3">
@@ -468,7 +503,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                 </div>
 
                 <div className="flex items-center gap-3">
-                  {(isAdmin || isTeacher) && (
+                  {!isAdminAuditor && (isAdmin || isTeacher) && (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -486,15 +521,29 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                 </div>
               </div>
             </div>
-          ))}
+          ))
+          )}
         </div>
       )}
 
       {/* 2. VIRTUAL CLASSROOM TAB */}
       {activeTab === 'virtual' && (
         <div className="space-y-6">
+          {rooms.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-10 text-center text-xs text-gray-500">
+              <Video className="mx-auto h-8 w-8 text-gray-300 mb-2" />
+              <p className="text-sm font-semibold text-gray-700">Chưa có phòng học trực tuyến nào được tạo</p>
+              <p className="mt-1 text-gray-400">
+                {isTeacher || isAdmin
+                  ? 'Bấm "Tạo Phòng Học Trực Tuyến" để lên lịch học online cho lớp.'
+                  : 'Giảng viên chưa tạo lịch phòng học trực tuyến cho lớp này.'}
+              </p>
+            </div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {rooms.map((room) => (
+            {rooms.map((room) => {
+              const roomStatus = getRoomStatusBadge(room);
+              return (
               <div
                 key={room.id}
                 className="rounded-2xl border border-gray-100 bg-white p-6 shadow-xs space-y-4 hover:border-gray-200 transition"
@@ -505,8 +554,8 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                       <span className="rounded-lg bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700 uppercase">
                         {room.platform}
                       </span>
-                      <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                        Sắp diễn ra
+                      <span className={`rounded-lg px-2 py-0.5 text-[10px] font-bold ${roomStatus.className}`}>
+                        {roomStatus.label}
                       </span>
                     </div>
                     {!isAdminAuditor && (isAdmin || isTeacher) && room.id && (
@@ -577,8 +626,10 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                   </div>
                 )}
               </div>
-            ))}
+            );
+            })}
           </div>
+          )}
         </div>
       )}
 
@@ -619,7 +670,11 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
                 Bình Luận & Câu Trả Lời ({activeThreadComments.length})
               </h4>
 
-              {activeThreadComments.length === 0 ? (
+              {loadingComments ? (
+                <div className="rounded-xl border border-gray-100 p-4 text-center text-xs text-gray-400">
+                  Đang tải bình luận từ máy chủ...
+                </div>
+              ) : activeThreadComments.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-gray-200 p-4 text-center text-xs text-gray-400">
                   Chưa có bình luận nào cho câu hỏi này. Hãy là người đầu tiên phản hồi!
                 </div>
