@@ -283,7 +283,12 @@ export default function CoursesTab() {
     {
       key: 'status',
       header: 'Trạng Thái',
-      render: () => <StatusBadge status="Active" label="Đang giảng dạy" />,
+      render: (row) =>
+        (row as any).isActive === false ? (
+          <StatusBadge status="Inactive" label="Ngừng giảng dạy" />
+        ) : (
+          <StatusBadge status="Active" label="Đang giảng dạy" />
+        ),
     },
     {
       key: 'actions',

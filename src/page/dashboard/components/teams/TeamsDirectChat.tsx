@@ -7,6 +7,8 @@ import {
   type PresenceStatus,
 } from '../../../../services/teams.service';
 import { socketService } from '../../../../services/socket.service';
+import { showTeamsToast } from './TeamsToast';
+import { extractRoomCode, getSafeHref } from './teamsSecurity';
 import {
   Search,
   Plus,
@@ -178,6 +180,35 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
     });
   }, [currentUserId, directoryUsers, conversations]);
 
+  // Sau khi socket reconnect (token refresh/rớt mạng), join lại các phòng và tải bù tin nhắn.
+  useEffect(() => {
+    if (!currentUserId) return;
+    const handleReconnect = () => {
+      directoryUsers.forEach((u) => {
+        if (u.id && u.id !== currentUserId) {
+          socketService.joinConversation(`dm_${[currentUserId, u.id].sort().join('_')}`);
+        }
+      });
+      conversations.forEach((c) => {
+        if (c.id) socketService.joinConversation(c.id);
+      });
+      if (selectedConvId) {
+        socketService.emit('join_conversation', selectedConvId);
+        teamsService
+          .getDirectMessages(selectedConvId)
+          .then((res: any) => {
+            const list = res?.data?.data ?? res?.data;
+            if (Array.isArray(list)) {
+              setMessages((prev) => ({ ...prev, [selectedConvId]: list }));
+            }
+          })
+          .catch(() => {});
+      }
+    };
+    socketService.on('connect', handleReconnect);
+    return () => socketService.off('connect', handleReconnect);
+  }, [currentUserId, directoryUsers, conversations, selectedConvId]);
+
   // Join conversation socket room & load messages when selectedConvId changes
   useEffect(() => {
     if (!selectedConvId) return;
@@ -280,9 +311,13 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
   };
 
   // Send Code Snippet
-  const handleSendCode = () => {
+  const handleSendCode = async () => {
     if (!codeContent.trim() || !selectedConvId) return;
 
+    const codeSnippet = {
+      language: codeLanguage,
+      code: codeContent.trim(),
+    };
     const newMsg: ChatMessage = {
       id: `msg-${Date.now()}`,
       conversationId: selectedConvId,
@@ -290,31 +325,44 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
       senderName: user?.fullName || 'Bạn',
       senderRole: user?.role,
       content: 'Đã chia sẻ đoạn mã nguồn:',
-      codeSnippet: {
-        language: codeLanguage,
-        code: codeContent.trim(),
-      },
+      codeSnippet,
       createdAt: new Date().toISOString(),
     };
 
-    socketService.emit('direct_message', {
-      conversationId: selectedConvId,
-      message: newMsg,
-    });
-
-    setMessages((prev) => ({
-      ...prev,
-      [selectedConvId]: [...(prev[selectedConvId] || []), newMsg],
-    }));
-
-    setCodeContent('');
-    setShowCodeModal(false);
+    try {
+      // Lưu DB trước để không mất khi tải lại / người nhận offline.
+      await teamsService.sendDirectMessage(selectedConvId, {
+        content: newMsg.content,
+        codeSnippet,
+      });
+      socketService.emit('direct_message', {
+        conversationId: selectedConvId,
+        message: newMsg,
+      });
+      setMessages((prev) => ({
+        ...prev,
+        [selectedConvId]: [...(prev[selectedConvId] || []), newMsg],
+      }));
+      setCodeContent('');
+      setShowCodeModal(false);
+    } catch (err: any) {
+      showTeamsToast(
+        'error',
+        err?.response?.data?.message || 'Không thể gửi đoạn mã. Vui lòng thử lại.'
+      );
+    }
   };
 
   // Send Attachment Link
-  const handleSendAttachment = () => {
+  const handleSendAttachment = async () => {
     if (!attachUrl.trim() || !selectedConvId) return;
 
+    const attachments = [
+      {
+        name: attachName.trim() || 'Tai_Lieu_Dinh_Kem',
+        url: attachUrl.trim(),
+      },
+    ];
     const newMsg: ChatMessage = {
       id: `msg-${Date.now()}`,
       conversationId: selectedConvId,
@@ -322,28 +370,32 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
       senderName: user?.fullName || 'Bạn',
       senderRole: user?.role,
       content: 'Đã gửi tệp đính kèm / tài liệu:',
-      attachments: [
-        {
-          name: attachName.trim() || 'Tai_Lieu_Dinh_Kem',
-          url: attachUrl.trim(),
-        },
-      ],
+      attachments,
       createdAt: new Date().toISOString(),
     };
 
-    socketService.emit('direct_message', {
-      conversationId: selectedConvId,
-      message: newMsg,
-    });
-
-    setMessages((prev) => ({
-      ...prev,
-      [selectedConvId]: [...(prev[selectedConvId] || []), newMsg],
-    }));
-
-    setAttachName('');
-    setAttachUrl('');
-    setShowAttachModal(false);
+    try {
+      await teamsService.sendDirectMessage(selectedConvId, {
+        content: newMsg.content,
+        attachments,
+      });
+      socketService.emit('direct_message', {
+        conversationId: selectedConvId,
+        message: newMsg,
+      });
+      setMessages((prev) => ({
+        ...prev,
+        [selectedConvId]: [...(prev[selectedConvId] || []), newMsg],
+      }));
+      setAttachName('');
+      setAttachUrl('');
+      setShowAttachModal(false);
+    } catch (err: any) {
+      showTeamsToast(
+        'error',
+        err?.response?.data?.message || 'Không thể gửi tệp đính kèm. Vui lòng thử lại.'
+      );
+    }
   };
 
   // Reactions toggle
@@ -431,50 +483,60 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
   };
 
   // 1-1 Chat creation
-  const handleStartDirectWithUser = (targetUser: DirectoryUser) => {
-    const sortedIds = [currentUserId, targetUser.id].sort();
-    const convId = `dm_${sortedIds.join('_')}`;
+  const handleStartDirectWithUser = async (targetUser: DirectoryUser) => {
+    if (!targetUser?.id || targetUser.id === currentUserId) return;
+    try {
+      // Tạo (hoặc lấy lại) conversation thật trên server trước, rồi mới mở chat.
+      const res = await teamsService.createDirectConversation(targetUser.id);
+      const saved: any = res?.data?.data ?? res?.data ?? {};
+      const serverConvId = saved.id || saved.conversationId;
 
-    const existing = conversations.find((c) => c.id === convId);
-    if (existing) {
-      setSelectedConvId(convId);
-    } else {
-      const newConv: DirectConversation = {
-        id: convId,
-        isGroup: false,
-        participants: [
-          {
-            id: targetUser.id,
-            userId: targetUser.id,
-            fullName: targetUser.fullName,
-            role: (targetUser.role as any) || 'MEMBER',
-            avatarUrl: targetUser.avatarUrl,
-            email: targetUser.email,
-            presence: presenceMap[targetUser.id] || targetUser.presence || 'OFFLINE',
-            studentCode: targetUser.studentCode,
-            teacherCode: targetUser.teacherCode,
-          },
-        ],
-        unreadCount: 0,
-      };
-
-      setConversations((prev) => [newConv, ...prev]);
-      setSelectedConvId(convId);
-      socketService.emit('join_conversation', convId);
-
-      // Persist to DB
-      teamsService.createDirectConversation(targetUser.id).catch(() => {});
+      const existing = conversations.find(
+        (c) =>
+          c.id === serverConvId ||
+          (!c.isGroup && c.participants.some((p) => p.userId === targetUser.id))
+      );
+      if (existing) {
+        setSelectedConvId(existing.id);
+        socketService.emit('join_conversation', existing.id);
+      } else {
+        const convId: string = serverConvId || `dm_${[currentUserId, targetUser.id].sort().join('_')}`;
+        const newConv: DirectConversation = {
+          id: convId,
+          isGroup: false,
+          participants: [
+            {
+              id: targetUser.id,
+              userId: targetUser.id,
+              fullName: targetUser.fullName,
+              role: (targetUser.role as any) || 'MEMBER',
+              avatarUrl: targetUser.avatarUrl,
+              email: targetUser.email,
+              presence: presenceMap[targetUser.id] || targetUser.presence || 'OFFLINE',
+              studentCode: targetUser.studentCode,
+              teacherCode: targetUser.teacherCode,
+            },
+          ],
+          unreadCount: 0,
+        };
+        setConversations((prev) => [newConv, ...prev]);
+        setSelectedConvId(convId);
+        socketService.emit('join_conversation', convId);
+      }
+      setShowNewChatModal(false);
+    } catch (err: any) {
+      showTeamsToast(
+        'error',
+        err?.response?.data?.message || 'Không thể tạo cuộc trò chuyện. Vui lòng thử lại.'
+      );
     }
-
-    setShowNewChatModal(false);
   };
 
   // Group Chat creation
-  const handleCreateGroupChat = (e: React.FormEvent) => {
+  const handleCreateGroupChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!groupNameInput.trim() || selectedGroupMembers.length === 0) return;
 
-    const convId = `grp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const participants = selectedGroupMembers.map((m) => ({
       id: m.id,
       userId: m.id,
@@ -487,29 +549,35 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
       teacherCode: m.teacherCode,
     }));
 
-    const newConv: DirectConversation = {
-      id: convId,
-      name: groupNameInput.trim(),
-      isGroup: true,
-      participants,
-      unreadCount: 0,
-    };
-
-    setConversations((prev) => [newConv, ...prev]);
-    setSelectedConvId(convId);
-    socketService.emit('join_conversation', convId);
-
-    // Persist to DB
-    teamsService
-      .createGroupConversation(
+    try {
+      const res = await teamsService.createGroupConversation(
         groupNameInput.trim(),
         selectedGroupMembers.map((m) => m.id)
-      )
-      .catch(() => {});
+      );
+      const saved: any = res?.data?.data ?? res?.data ?? {};
+      const convId: string = saved.id || saved.conversationId || `grp_${Date.now()}`;
 
-    setGroupNameInput('');
-    setSelectedGroupMembers([]);
-    setShowNewChatModal(false);
+      const newConv: DirectConversation = {
+        id: convId,
+        name: saved.name || groupNameInput.trim(),
+        isGroup: true,
+        participants,
+        unreadCount: 0,
+      };
+
+      setConversations((prev) => [newConv, ...prev]);
+      setSelectedConvId(convId);
+      socketService.emit('join_conversation', convId);
+
+      setGroupNameInput('');
+      setSelectedGroupMembers([]);
+      setShowNewChatModal(false);
+    } catch (err: any) {
+      showTeamsToast(
+        'error',
+        err?.response?.data?.message || 'Không thể tạo nhóm trò chuyện. Vui lòng thử lại.'
+      );
+    }
   };
 
   // Filter conversations
@@ -782,7 +850,9 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
                         )}
 
                         {/* Attachments / Meeting Card */}
-                        {msg.attachments?.map((att, idx) => (
+                        {msg.attachments?.map((att, idx) => {
+                          const safeHref = getSafeHref(att.url);
+                          return (
                           <div key={idx} className="mt-2">
                             {att.type === 'MEETING_CARD' ? (
                               <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-emerald-950 flex items-center justify-between gap-3 shadow-2xs">
@@ -797,7 +867,7 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
                                 </div>
                                 <button
                                   onClick={() => {
-                                    const code = att.url.replace(/^https?:\/\/.*\/room\//, '');
+                                    const code = extractRoomCode(att.url);
                                     onStartVideoCall?.(code, `Phòng họp: ${code}`);
                                   }}
                                   className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white transition cursor-pointer shrink-0"
@@ -805,9 +875,9 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
                                   Tham Gia Ngay
                                 </button>
                               </div>
-                            ) : (
+                            ) : safeHref ? (
                               <a
-                                href={att.url}
+                                href={safeHref}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="flex items-center gap-1.5 rounded-lg bg-black/5 hover:bg-black/10 px-2.5 py-1.5 text-[11px] text-violet-700 underline font-medium"
@@ -815,9 +885,15 @@ export const TeamsDirectChat: React.FC<TeamsDirectChatProps> = ({
                                 <ExternalLink className="h-3 w-3 shrink-0" />
                                 <span className="truncate">{att.name}</span>
                               </a>
+                            ) : (
+                              <span className="flex items-center gap-1.5 rounded-lg bg-gray-100 px-2.5 py-1.5 text-[11px] text-gray-500 font-medium">
+                                <Paperclip className="h-3 w-3 shrink-0" />
+                                <span className="truncate">{att.name} (liên kết không hợp lệ)</span>
+                              </span>
                             )}
                           </div>
-                        ))}
+                          );
+                        })}
 
                         {/* Reactions display */}
                         {msg.reactions && msg.reactions.length > 0 && (

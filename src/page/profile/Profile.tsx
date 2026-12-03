@@ -71,6 +71,19 @@ export default function Profile() {
     try {
       const res = await userService.updateProfile(formData);
       setProfile(res.data);
+      // Đồng bộ Header/Sidebar ngay sau khi lưu hồ sơ.
+      try {
+        const stored = JSON.parse(localStorage.getItem('user') || '{}');
+        const merged = {
+          ...stored,
+          ...res.data,
+          profile: { ...(stored?.profile || {}), ...(res.data?.profile || {}) },
+        };
+        localStorage.setItem('user', JSON.stringify(merged));
+        window.dispatchEvent(new Event('preskool:user-updated'));
+      } catch {
+        // ignore storage sync errors
+      }
       setMessage({ type: 'success', text: 'Cập nhật hồ sơ cá nhân thành công!' });
     } catch (error: any) {
       setMessage({ type: 'error', text: error.response?.data?.message || 'Cập nhật thất bại.' });
@@ -105,8 +118,21 @@ export default function Profile() {
   if (!profile) {
     return (
       <DashboardLayout activeTab="profile" onSelectTab={(tab) => navigate(`/dashboard?tab=${tab}`)}>
-        <div className="py-20 flex justify-center items-center">
-          <div className="h-8 w-8 animate-spin rounded-full border-2 border-blue-600 border-t-transparent" />
+        <div className="py-20 flex flex-col items-center justify-center gap-3">
+          {message?.type === 'error' ? (
+            <>
+              <AlertCircle className="h-8 w-8 text-rose-500" />
+              <p className="text-sm font-medium text-gray-700">{message.text}</p>
+              <Button variant="outline" size="sm" onClick={fetchProfile}>
+                Thử lại
+              </Button>
+            </>
+          ) : (
+            <>
+              <div className="h-8 w-8 animate-spin rounded-full border-2 border-blue-600 border-t-transparent" />
+              <p className="text-xs text-gray-500">Đang tải hồ sơ cá nhân...</p>
+            </>
+          )}
         </div>
       </DashboardLayout>
     );

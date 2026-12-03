@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { advisorService } from '../../../services/advisor.service';
 import { affairsService } from '../../../services/affairs.service';
+import { academicService } from '../../../services/academic.service';
+import { studentService } from '../../../services/student.service';
 import { useAcademicTerm } from '../../../contexts/AcademicTermContext';
 import { getApiErrorMessage } from '../../../utils/apiError';
 import {
@@ -13,6 +15,67 @@ import {
   FileCheck,
   TrendingUp,
 } from 'lucide-react';
+
+const normalizeStudentRow = (
+  raw: any,
+  standingMap: Map<string, any>,
+  academicYear: string,
+  semester: number
+) => {
+  const s = raw?.student || raw || {};
+  const studentId = String(s.studentId || s.id || raw?.id || '');
+  const standing = standingMap.get(studentId) || null;
+  const tps: any[] = Array.isArray(s.trainingPoints) ? s.trainingPoints : [];
+  const tp =
+    tps.find(
+      (t: any) =>
+        (!academicYear || t.academicYear === academicYear) &&
+        Number(t.semester) === Number(semester)
+    ) ?? tps[0] ?? null;
+
+  const rawGpa = s.gpa ?? standing?.cumulativeGpa ?? standing?.semesterGpa ?? null;
+  const gpa =
+    rawGpa !== null && rawGpa !== undefined && !Number.isNaN(Number(rawGpa))
+      ? Number(rawGpa)
+      : null;
+
+  const accumulatedCredits = Number(
+    s.accumulatedCredits ?? s.totalCredits ?? s.completedCredits ?? standing?.accumulatedCredits ?? 0
+  );
+
+  const rawStatus = String(s.academicStatus || standing?.standing || s.status || 'NORMAL').toUpperCase();
+  const academicStatus =
+    rawStatus === 'ACTIVE' || rawStatus === 'STUDYING' || rawStatus === 'GOOD'
+      ? 'NORMAL'
+      : rawStatus;
+
+  const selfTrainingPoint = s.selfTrainingPoint ?? tp?.selfScore ?? null;
+  const approvedPoint = s.approvedPoint ?? tp?.ctsvScore ?? tp?.advisorScore ?? null;
+  const advisorReviewed = Boolean(
+    s.advisorReviewed ||
+      (tp?.advisorScore !== undefined && tp?.advisorScore !== null) ||
+      (tp?.ctsvScore !== undefined && tp?.ctsvScore !== null)
+  );
+
+  return {
+    ...s,
+    id: studentId,
+    studentId,
+    studentCode: s.studentCode || s.code || '—',
+    fullName:
+      s.fullName ||
+      s.user?.profile?.fullName ||
+      s.profile?.fullName ||
+      s.user?.username ||
+      'Sinh viên',
+    gpa,
+    accumulatedCredits,
+    academicStatus,
+    selfTrainingPoint,
+    approvedPoint,
+    advisorReviewed,
+  };
+};
 
 export default function AdvisorTab({ user }: { user: any }) {
   const isStudent = user?.role === 'STUDENT';
@@ -46,32 +109,152 @@ export default function AdvisorTab({ user }: { user: any }) {
   useEffect(() => {
     if (selectedAcademicYear) setAcademicYear(selectedAcademicYear);
     if (selectedSemester) setSemester(selectedSemester);
+    // Đổi học kỳ trên header phải tải lại số liệu lớp đang chọn theo kỳ mới.
+    if (selectedClassId) {
+      void fetchClassStats(selectedClassId, selectedAcademicYear, selectedSemester);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedAcademicYear, selectedSemester]);
 
-  const fetchClassStats = useCallback(async (homeroomClassId: string) => {
-    if (!homeroomClassId) {
-      setClassStats(null);
-      setStudentsReview([]);
-      return;
-    }
-    setLoadingStats(true);
-    try {
-      const res = await advisorService.getClassStats(homeroomClassId);
-      const data = res?.data?.data ?? res?.data;
-      setClassStats(data || null);
-      const roster = Array.isArray(data?.students) ? data.students : [];
-      setStudentsReview(roster);
-    } catch (err: any) {
-      setClassStats(null);
-      setStudentsReview([]);
-      setMessage({
-        type: 'error',
-        text: getApiErrorMessage(err, 'Không thể tải thống kê lớp sinh hoạt.'),
-      });
-    } finally {
-      setLoadingStats(false);
-    }
-  }, []);
+  const fetchClassStats = useCallback(
+    async (
+      homeroomClassId: string,
+      yearParam?: string,
+      semParam?: number,
+      classListOverride?: any[]
+    ) => {
+      if (!homeroomClassId) {
+        setClassStats(null);
+        setStudentsReview([]);
+        return;
+      }
+      const targetYear = (yearParam ?? academicYear).trim() || '2026-2027';
+      const targetSem = Number(semParam ?? semester) || 1;
+
+      setLoadingStats(true);
+      try {
+        const res = await advisorService
+          .getClassStats(homeroomClassId, { academicYear: targetYear, semester: targetSem })
+          .catch(() => null);
+
+        const root: any = res?.data?.data ?? res?.data ?? {};
+        const statsObj: any = root?.stats ?? root?.summary ?? root;
+
+        let rawRoster: any[] =
+          (Array.isArray(root?.students) && root.students) ||
+          (Array.isArray(root?.roster) && root.roster) ||
+          (Array.isArray(root?.studentStats) && root.studentStats) ||
+          (Array.isArray(root?.studentList) && root.studentList) ||
+          (Array.isArray(root?.members) && root.members) ||
+          (Array.isArray(root?.homeroomClass?.students) && root.homeroomClass.students) ||
+          (Array.isArray(root) ? root : []) ||
+          [];
+
+        if (rawRoster.length === 0) {
+          const pool = classListOverride || advisedClasses;
+          const matchedClass = pool.find((c: any) => c.id === homeroomClassId);
+          if (Array.isArray(matchedClass?.students) && matchedClass.students.length > 0) {
+            rawRoster = matchedClass.students;
+          }
+        }
+
+        const standingMap = new Map<string, any>();
+        if (rawRoster.length === 0) {
+          const [acadStudentsRes, standingsRes] = await Promise.allSettled([
+            academicService.getStudents({ homeroomClassId }),
+            academicService.getAcademicStanding({ academicYear: targetYear, semester: targetSem }),
+          ]);
+
+          if (standingsRes.status === 'fulfilled') {
+            const stRaw = (standingsRes.value as any)?.data?.data ?? (standingsRes.value as any)?.data;
+            if (Array.isArray(stRaw)) {
+              stRaw.forEach((rec: any) => {
+                const sid = String(rec.studentId || rec.student?.id || '');
+                if (sid) standingMap.set(sid, rec);
+              });
+            }
+          }
+
+          if (acadStudentsRes.status === 'fulfilled') {
+            const list = (acadStudentsRes.value as any)?.data;
+            if (Array.isArray(list) && list.length > 0) {
+              rawRoster = list;
+            }
+          }
+
+          if (rawRoster.length === 0) {
+            try {
+              const stRes = await studentService.getStudents({ homeroomClassId, limit: 200 });
+              const payload =
+                stRes?.data?.data?.students ??
+                stRes?.data?.students ??
+                stRes?.data?.data ??
+                stRes?.data;
+              if (Array.isArray(payload) && payload.length > 0) {
+                rawRoster = payload;
+              }
+            } catch {
+              // ignore optional fallback
+            }
+          }
+        }
+
+        const normalizedRoster = rawRoster.map((item) =>
+          normalizeStudentRow(item, standingMap, targetYear, targetSem)
+        );
+
+        const numericGpas = normalizedRoster
+          .map((s) => s.gpa)
+          .filter((g): g is number => typeof g === 'number' && !Number.isNaN(g));
+        const computedAvgGpa =
+          numericGpas.length > 0
+            ? Number((numericGpas.reduce((a, b) => a + b, 0) / numericGpas.length).toFixed(2))
+            : 0;
+        const computedAvgCredits =
+          normalizedRoster.length > 0
+            ? Math.round(
+                normalizedRoster.reduce((sum, s) => sum + Number(s.accumulatedCredits || 0), 0) /
+                  normalizedRoster.length
+              )
+            : 0;
+        const computedWarnings = normalizedRoster.filter(
+          (st) =>
+            String(st.academicStatus || '').includes('WARNING') ||
+            String(st.academicStatus || '').includes('EXPELLED')
+        ).length;
+
+        const apiTotalStudents = Number(statsObj?.totalStudents ?? statsObj?.studentCount ?? 0);
+        const apiAvgGpa = Number(statsObj?.averageGpa ?? 0);
+        const apiCompletedCredits = Number(
+          statsObj?.totalCompletedCredits ?? statsObj?.totalCreditsAccumulatedAvg ?? 0
+        );
+        const apiWarnings = Number(
+          statsObj?.academicWarningsCount ?? statsObj?.warningCount ?? 0
+        );
+
+        setClassStats({
+          ...(typeof statsObj === 'object' && statsObj !== null ? statsObj : {}),
+          totalStudents: apiTotalStudents > 0 ? apiTotalStudents : normalizedRoster.length,
+          averageGpa: apiAvgGpa > 0 ? apiAvgGpa : computedAvgGpa,
+          totalCompletedCredits:
+            apiCompletedCredits > 0 ? apiCompletedCredits : computedAvgCredits,
+          academicWarningsCount: apiWarnings > 0 ? apiWarnings : computedWarnings,
+        });
+        setStudentsReview(normalizedRoster);
+      } catch (err: any) {
+        setClassStats(null);
+        setStudentsReview([]);
+        setMessage({
+          type: 'error',
+          text: getApiErrorMessage(err, 'Không thể tải thống kê lớp sinh hoạt.'),
+        });
+      } finally {
+        setLoadingStats(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [academicYear, semester]
+  );
 
   const fetchAdvisedClasses = useCallback(async () => {
     if (isStudent) return;
@@ -83,7 +266,7 @@ export default function AdvisorTab({ user }: { user: any }) {
       setAdvisedClasses(list);
       if (list.length > 0) {
         setSelectedClassId(list[0].id);
-        fetchClassStats(list[0].id);
+        fetchClassStats(list[0].id, academicYear, semester, list);
       } else {
         setSelectedClassId('');
       }
@@ -96,7 +279,8 @@ export default function AdvisorTab({ user }: { user: any }) {
     } finally {
       setLoadingClasses(false);
     }
-  }, [isStudent, fetchClassStats]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isStudent]);
 
   const fetchAdvisorRequests = useCallback(async () => {
     if (isStudent) return;
@@ -214,18 +398,26 @@ export default function AdvisorTab({ user }: { user: any }) {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <input
             type="text"
             value={academicYear}
-            onChange={(e) => setAcademicYear(e.target.value)}
+            onChange={(e) => {
+              const nextYear = e.target.value;
+              setAcademicYear(nextYear);
+              if (selectedClassId) fetchClassStats(selectedClassId, nextYear, semester);
+            }}
             placeholder="2026-2027"
             title="Năm học xét điểm rèn luyện"
             className="w-28 border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs bg-white font-medium text-gray-700"
           />
           <select
             value={semester}
-            onChange={(e) => setSemester(Number(e.target.value))}
+            onChange={(e) => {
+              const nextSem = Number(e.target.value);
+              setSemester(nextSem);
+              if (selectedClassId) fetchClassStats(selectedClassId, academicYear, nextSem);
+            }}
             title="Học kỳ"
             className="border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs bg-white font-medium text-gray-700"
           >
@@ -239,7 +431,7 @@ export default function AdvisorTab({ user }: { user: any }) {
             disabled={loadingClasses || advisedClasses.length === 0}
             onChange={(e) => {
               setSelectedClassId(e.target.value);
-              fetchClassStats(e.target.value);
+              fetchClassStats(e.target.value, academicYear, semester);
             }}
             className="border border-gray-200 rounded-xl px-3 py-1.5 text-sm bg-white font-medium text-gray-700"
           >
@@ -474,9 +666,14 @@ export default function AdvisorTab({ user }: { user: any }) {
                     <td className="py-3.5 px-4 font-bold text-gray-700">{st.gpa ?? '—'}</td>
                     <td className="py-3.5 px-4 text-gray-600">{st.accumulatedCredits ?? 0} TC</td>
                     <td className="py-3.5 px-4">
-                      {String(st.academicStatus || '').includes('WARNING') ? (
+                      {String(st.academicStatus || '').includes('WARNING') ||
+                      String(st.academicStatus || '').includes('EXPELLED') ? (
                         <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800 flex items-center gap-1 w-fit">
                           <AlertTriangle className="w-3 h-3" /> {st.academicStatus}
+                        </span>
+                      ) : st.academicStatus === 'SUSPENDED' || st.academicStatus === 'DROPPED' ? (
+                        <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800">
+                          {st.academicStatus === 'SUSPENDED' ? 'Bảo lưu' : 'Thôi học'}
                         </span>
                       ) : (
                         <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">

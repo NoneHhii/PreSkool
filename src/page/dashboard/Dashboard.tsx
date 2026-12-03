@@ -34,7 +34,7 @@ import AdvisorTab from './components/AdvisorTab';
 import StudentAffairsTab from './components/StudentAffairsTab';
 import LmsTab from './components/LmsTab';
 import TeamsTab from './components/TeamsTab';
-import { disconnectSocket } from '../../services/socket';
+import { disconnectSocket, updateSocketAuthToken } from '../../services/socket';
 import { clearAppStorage } from '../../services/api';
 
 const TEACHER_IMPORT_COLUMNS = [
@@ -186,6 +186,11 @@ export default function Dashboard() {
       }
 
       if (e.newValue !== e.oldValue) {
+        // Token refresh nền ở tab khác: chỉ cập nhật socket, không reload tab này.
+        if ((e.key === 'token' || e.key === 'accessToken') && e.newValue) {
+          updateSocketAuthToken(e.newValue);
+          return;
+        }
         if (e.key === 'user') {
           try {
             const oldUser = e.oldValue ? JSON.parse(e.oldValue) : null;
@@ -346,6 +351,10 @@ export default function Dashboard() {
                       setImportType('STUDENTS');
                       setImportResult(null);
                       setErrorMsg(null);
+                      setFile(null);
+                      setEnrollmentYear('');
+                      const input = document.getElementById('excel-upload') as HTMLInputElement | null;
+                      if (input) input.value = '';
                     }}
                     className={`rounded-md px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
                       importType === 'STUDENTS'
@@ -361,6 +370,10 @@ export default function Dashboard() {
                       setImportType('TEACHERS');
                       setImportResult(null);
                       setErrorMsg(null);
+                      setFile(null);
+                      setEnrollmentYear('');
+                      const input = document.getElementById('excel-upload') as HTMLInputElement | null;
+                      if (input) input.value = '';
                     }}
                     className={`rounded-md px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
                       importType === 'TEACHERS'

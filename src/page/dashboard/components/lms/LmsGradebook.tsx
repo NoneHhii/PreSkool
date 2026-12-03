@@ -98,6 +98,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
   const [remindingStudentId, setRemindingStudentId] = useState<string | null>(null);
   const [analyticsApi, setAnalyticsApi] = useState<any | null>(null);
   const [isStudentViewApi, setIsStudentViewApi] = useState(false);
+  const [studentTotalStudents, setStudentTotalStudents] = useState<number>(0);
 
   const [activeTab, setActiveTab] = useState<'gradebook' | 'analytics'>('gradebook');
 
@@ -149,6 +150,10 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
           };
           setWeights(normalizedWeights);
           setWeightForm(normalizedWeights);
+        }
+
+        if (data?.totalStudents !== undefined && data?.totalStudents !== null) {
+          setStudentTotalStudents(Number(data.totalStudents) || 0);
         }
 
         if (data?.isStudentView) {
@@ -223,6 +228,26 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
       rank: st.rank || sortedByScore.findIndex((s) => s.studentId === st.studentId) + 1,
     }));
   }, [rawRoster, weights]);
+
+  // Ưu tiên danh sách at-risk do BE tính; fallback mới tính cục bộ.
+  const atRiskRows = useMemo(() => {
+    const serverList = Array.isArray(analyticsApi?.atRiskStudents) ? analyticsApi.atRiskStudents : [];
+    if (serverList.length > 0) {
+      return serverList.map((s: any) => {
+        const local = rosterGrades.find((r) => String(r.studentId) === String(s.studentId));
+        return {
+          ...local,
+          ...s,
+          processScore:
+            s.processScore !== undefined && s.processScore !== null
+              ? s.processScore
+              : local?.processScore ?? '—',
+          riskReason: local?.riskReason || s.riskReason || 'Cần đôn đốc theo cảnh báo của giảng viên',
+        };
+      });
+    }
+    return rosterGrades.filter((s) => s.isAtRisk);
+  }, [analyticsApi, rosterGrades]);
 
   // Dynamic Analytics Metrics (prefer real BE getAnalytics when available)
   const analyticsStats = useMemo(() => {
@@ -414,7 +439,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {(isAdmin || isTeacher) && (
+            {(isAdmin || isTeacher || isAdminAuditor) && (
               <button
                 onClick={handleExportCsv}
                 disabled={rosterGrades.length === 0}
@@ -480,7 +505,8 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
             </span>
             <p className="text-4xl font-extrabold text-blue-700 font-mono">#{myRecord.rank}</p>
             <span className="inline-flex items-center gap-1 text-xs text-blue-600 font-semibold">
-              <Sparkles className="h-3.5 w-3.5 text-amber-500" /> Xếp hạng {myRecord.rank}/{rosterGrades.length}
+              <Sparkles className="h-3.5 w-3.5 text-amber-500" /> Xếp hạng {myRecord.rank}/
+              {studentTotalStudents || rosterGrades.length}
             </span>
           </div>
 
@@ -514,8 +540,8 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
         </div>
       )}
 
-      {/* TEACHER/ADMIN VIEW: Full Class Gradebook & Analytics */}
-      {(isAdmin || isTeacher) && (
+      {/* TEACHER/ADMIN + AUDITOR (read-only) VIEW: Full Class Gradebook & Analytics */}
+      {(isAdmin || isTeacher || isAdminAuditor) && (
         <div className="space-y-6">
           {/* Sub Navigation */}
           <div className="flex rounded-xl bg-gray-100 p-1 self-start w-fit">
@@ -645,9 +671,8 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
                 </div>
 
                 <div className="space-y-3">
-                  {rosterGrades
-                    .filter((s) => s.isAtRisk)
-                    .map((st) => (
+                  {atRiskRows
+                    .map((st: any) => (
                       <div
                         key={st.studentId}
                         className="rounded-xl border border-rose-100 bg-rose-50/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"

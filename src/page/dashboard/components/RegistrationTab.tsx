@@ -16,6 +16,7 @@ import {
 import { examinationService } from '../../../services/examination.service';
 import { studentService } from '../../../services/student.service';
 import { getApiErrorMessage } from '../../../utils/apiError';
+import { toLocalDateInputValue } from '../../../utils/date';
 import { SearchableSelect } from '../../../components/common/SearchableSelect';
 import {
   Layers,
@@ -81,8 +82,8 @@ export default function RegistrationTab({ user, onNavigateTab }: RegistrationTab
     name: '',
     academicYear: '2026-2027',
     semester: 1,
-    startTime: new Date().toISOString().split('T')[0],
-    endTime: new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0],
+    startTime: toLocalDateInputValue(),
+    endTime: toLocalDateInputValue(new Date(Date.now() + 14 * 86400000)),
     minCredits: 12,
     maxCredits: 24,
   });

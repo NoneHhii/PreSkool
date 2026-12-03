@@ -6,7 +6,7 @@ import LoginPage from './page/auth/login.tsx';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import Dashboard from './page/dashboard/Dashboard.tsx';
 import Profile from './page/profile/Profile.tsx';
-import { connectSocket, disconnectSocket } from './services/socket';
+import { connectSocket, disconnectSocket, updateSocketAuthToken } from './services/socket';
 import { clearAppStorage } from './services/api';
 
 // Helper to verify user authentication status safely
@@ -58,6 +58,11 @@ function App() {
       }
 
       if (e.newValue !== e.oldValue) {
+        // Token refresh nền ở tab khác: chỉ cập nhật socket, không reload tab này.
+        if ((e.key === 'token' || e.key === 'accessToken') && e.newValue) {
+          updateSocketAuthToken(e.newValue);
+          return;
+        }
         if (e.key === 'user') {
           try {
             const oldUser = e.oldValue ? JSON.parse(e.oldValue) : null;

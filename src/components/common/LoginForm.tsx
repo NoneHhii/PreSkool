@@ -4,6 +4,7 @@ import { InputField } from './InputField';
 // import { SocialLogin } from './SocialLogin';
 import { authService } from '../../services/auth.service';
 import { connectSocket } from '../../services/socket';
+import { invalidateAuthSession } from '../../services/api';
 import { getApiErrorMessage } from '../../utils/apiError';
 
 export const LoginForm: React.FC = () => {
@@ -23,6 +24,8 @@ export const LoginForm: React.FC = () => {
       const response = await authService.login(email, password);
 
       if (response.data?.accessToken) {
+        // Vô hiệu hoá mọi refresh request còn treo từ phiên trước.
+        invalidateAuthSession();
         localStorage.setItem('token', response.data.accessToken);
         if (response.data.refreshToken) {
           localStorage.setItem('refreshToken', response.data.refreshToken);

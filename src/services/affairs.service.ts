@@ -45,7 +45,13 @@ export const affairsService = {
   },
 
   updateRequestStatus: (requestId: string, data: UpdateRequestStatusData) => {
-    return api.put(`/v1/affairs/requests/${requestId}`, data);
+    // BE dùng tên resultAttachmentUrl; FE giữ resultFileUrl để tương thích call-site.
+    return api.put(`/v1/affairs/requests/${requestId}`, {
+      status: data.status,
+      ...(data.feedback ? { feedback: data.feedback } : {}),
+      ...(data.resultFileUrl ? { resultAttachmentUrl: data.resultFileUrl } : {}),
+      ...(data.syncStudentStatus !== undefined ? { syncStudentStatus: data.syncStudentStatus } : {}),
+    });
   },
 
   getScholarships: (params?: { academicYear?: string; semester?: number }) => {
@@ -69,11 +75,16 @@ export const affairsService = {
     scholarshipId: string,
     data: { studentId: string; amount?: number; decisionNo?: string }
   ) => {
-    return api.post(`/v1/affairs/scholarships/${scholarshipId}/grant`, data);
+    // BE yêu cầu studentIds là mảng.
+    return api.post(`/v1/affairs/scholarships/${scholarshipId}/grant`, {
+      studentIds: [data.studentId],
+      ...(data.amount !== undefined ? { amount: data.amount } : {}),
+      ...(data.decisionNo ? { decisionNo: data.decisionNo } : {}),
+    });
   },
 
   getDisciplineRecords: (params?: { studentId?: string; academicYear?: string; semester?: number }) => {
-    return api.get('/v1/affairs/discipline-records', { params });
+    return api.get('/v1/affairs/discipline', { params });
   },
 
   createDisciplineRecord: (data: {
@@ -85,20 +96,26 @@ export const affairsService = {
     effectiveDate: string;
     reason: string;
   }) => {
-    return api.post('/v1/affairs/discipline-records', data);
+    return api.post('/v1/affairs/discipline', data);
   },
 
   getEvaluationSurveys: (params?: { academicYear?: string; semester?: number }) => {
-    return api.get('/v1/affairs/teacher-evaluations/surveys', { params });
+    return api.get('/v1/affairs/evaluations/surveys', { params });
   },
 
   createEvaluationSurvey: (data: {
     academicYear: string;
     semester: number;
     title: string;
-    questions: Array<{ id: string; text: string; maxScore: number }>;
+    questions: Array<{ id?: string; text: string; maxScore: number }>;
   }) => {
-    return api.post('/v1/affairs/teacher-evaluations/surveys', data);
+    // BE yêu cầu mỗi câu hỏi có trường `question`, không phải `text`.
+    return api.post('/v1/affairs/evaluations/surveys', {
+      academicYear: data.academicYear,
+      semester: data.semester,
+      title: data.title,
+      questions: data.questions.map((q) => ({ question: q.text, maxScore: q.maxScore })),
+    });
   },
 
   submitTeacherEvaluation: (data: {
@@ -107,6 +124,15 @@ export const affairsService = {
     ratings: Array<{ questionId: string; score: number }>;
     comment?: string;
   }) => {
-    return api.post('/v1/affairs/teacher-evaluations/submit', data);
+    // BE nhận ratings dạng record { [questionId]: score } và surveyId nằm trên path.
+    const ratingsRecord = data.ratings.reduce<Record<string, number>>((acc, item) => {
+      if (item?.questionId) acc[item.questionId] = Number(item.score) || 0;
+      return acc;
+    }, {});
+    return api.post(`/v1/affairs/evaluations/surveys/${data.surveyId}/submit`, {
+      classId: data.classId,
+      ratings: ratingsRecord,
+      ...(data.comment ? { comment: data.comment } : {}),
+    });
   },
 };

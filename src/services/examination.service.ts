@@ -26,17 +26,22 @@ export interface AdminGradeEditData {
 
 export interface QuestionData {
   courseId: string;
+  title?: string;
+  type?: 'MULTIPLE_CHOICE' | 'ESSAY' | 'ORAL' | 'PROJECT';
   content: string;
   options?: string[];
   correctAnswer?: string;
+  answer?: string;
   difficulty?: 'EASY' | 'MEDIUM' | 'HARD';
 }
 
 export interface RescoreRequestData {
-  classId: string;
-  examId?: string;
+  gradeId: string;
   reason: string;
-  requestedScoreComponent: 'PROCESS' | 'MIDTERM' | 'FINAL';
+  // Giữ các trường cũ để tương thích call-site; BE chỉ cần gradeId + reason.
+  classId?: string;
+  examId?: string;
+  requestedScoreComponent?: 'PROCESS' | 'MIDTERM' | 'FINAL';
 }
 
 export interface ReviewRescoreData {
@@ -114,7 +119,16 @@ export const examinationService = {
   },
 
   createQuestion: (data: QuestionData) => {
-    return api.post('/v1/examination/questions', data);
+    // BE yêu cầu title/type/answer; FE cũ chỉ có content/correctAnswer.
+    return api.post('/v1/examination/questions', {
+      courseId: data.courseId,
+      title: data.title?.trim() || data.content.trim().slice(0, 120),
+      type: data.type || 'MULTIPLE_CHOICE',
+      difficulty: data.difficulty || 'MEDIUM',
+      content: data.content,
+      options: data.options,
+      answer: data.answer ?? data.correctAnswer ?? '',
+    });
   },
 
   getQuestions: (courseId: string) => {
@@ -122,7 +136,10 @@ export const examinationService = {
   },
 
   createRescoreRequest: (data: RescoreRequestData) => {
-    return api.post('/v1/examination/rescore-requests', data);
+    return api.post('/v1/examination/rescore-requests', {
+      gradeId: data.gradeId,
+      reason: data.reason,
+    });
   },
 
   getRescoreRequests: () => {
@@ -131,9 +148,13 @@ export const examinationService = {
 
   teacherReviewRescore: (
     requestId: string,
-    data: { teacherReviewScore: number; teacherReviewNote?: string }
+    data: { teacherReviewScore: number; teacherReviewNote: string }
   ) => {
-    return api.put(`/v1/examination/rescore-requests/${requestId}/teacher-review`, data);
+    return api.put(`/v1/examination/rescore-requests/${requestId}/teacher-review`, {
+      teacherReviewScore: data.teacherReviewScore,
+      // BE bắt buộc tối thiểu 3 ký tự.
+      teacherReviewNote: (data.teacherReviewNote || '').trim() || 'Đã chấm lại theo đơn phúc khảo.',
+    });
   },
 
   reviewRescoreRequest: (requestId: string, data: ReviewRescoreData) => {

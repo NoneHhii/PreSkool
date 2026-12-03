@@ -939,7 +939,7 @@ export default function CurriculumsTab({ user: propUser }: CurriculumsTabProps =
                       {myCurriculumData?.earnedCredits ?? 0} / {totalCurriculumCredits} Tín chỉ
                     </span>
                     <span className="block text-[11px] text-gray-500 mt-0.5">
-                      {passedCourseIdSet.size} / {totalCurriculumCourses} học phần đạt
+                      {studentProgressCounts.passed} / {totalCurriculumCourses} học phần đạt
                     </span>
                   </div>
                 </div>

@@ -21,7 +21,6 @@ import {
 } from 'lucide-react';
 import PageHeader from '../../../components/common/PageHeader';
 import DataTable, { type Column } from '../../../components/common/DataTable';
-import StatusBadge from '../../../components/common/StatusBadge';
 import Button from '../../../components/common/Button';
 import { SearchableSelect } from '../../../components/common/SearchableSelect';
 import { ACADEMIC_DEGREE_SHORT, getTeacherDisplayName } from '../../../utils/academicHelpers';
@@ -477,7 +476,7 @@ export default function FacultiesTab() {
     {
       key: 'status',
       header: 'Trạng Thái',
-      render: () => <StatusBadge status="Active" label="Hoạt động" />,
+      render: () => <span className="text-xs text-gray-400">—</span>,
     },
     {
       key: 'actions',

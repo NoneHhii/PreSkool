@@ -9,6 +9,7 @@ import {
   type RescheduleRequestData,
 } from '../../../services/teacher.service';
 import { getApiErrorMessage } from '../../../utils/apiError';
+import { toLocalDateInputValue } from '../../../utils/date';
 import {
   Calendar,
   AlertCircle,
@@ -42,12 +43,14 @@ import {
   type SearchableOption,
 } from '../../../components/common/SearchableSelect';
 
+// Khung ca phải khớp CHÍNH XÁC chuỗi shift chuẩn của BE,
+// nếu không logic phát hiện trùng phòng/lớp/giảng viên sẽ bỏ sót.
 const SHIFT_DEFS = [
-  { id: 'ca1', label: 'Sáng (Ca 1: 07:00 - 09:15)', key: 'Ca 1', period: 'Sáng' },
-  { id: 'ca2', label: 'Sáng (Ca 2: 09:30 - 11:45)', key: 'Ca 2', period: 'Sáng' },
-  { id: 'ca3', label: 'Chiều (Ca 3: 13:00 - 15:15)', key: 'Ca 3', period: 'Chiều' },
-  { id: 'ca4', label: 'Chiều (Ca 4: 15:30 - 17:45)', key: 'Ca 4', period: 'Chiều' },
-  { id: 'ca5', label: 'Tối (Ca 5: 18:00 - 20:15)', key: 'Ca 5', period: 'Tối' },
+  { id: 'ca1', label: 'Sáng (Ca 1: 07:30 - 09:30)', key: 'Ca 1', period: 'Sáng' },
+  { id: 'ca2', label: 'Sáng (Ca 2: 09:45 - 11:45)', key: 'Ca 2', period: 'Sáng' },
+  { id: 'ca3', label: 'Chiều (Ca 3: 13:00 - 15:00)', key: 'Ca 3', period: 'Chiều' },
+  { id: 'ca4', label: 'Chiều (Ca 4: 15:15 - 17:15)', key: 'Ca 4', period: 'Chiều' },
+  { id: 'ca5', label: 'Tối (Ca 5: 17:45 - 20:15)', key: 'Ca 5', period: 'Tối' },
 ];
 
 const DOW_OPTIONS = [
@@ -103,7 +106,7 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
   const [selectedScheduleForReschedule, setSelectedScheduleForReschedule] = useState<Schedule | null>(null);
   const [rescheduleData, setRescheduleData] = useState<RescheduleRequestData>({
     scheduleId: '',
-    newDate: new Date().toISOString().split('T')[0],
+    newDate: toLocalDateInputValue(),
     newShift: 'Sáng (Ca 1: 07:00 - 09:15)',
     newRoom: '',
     reason: '',
@@ -115,7 +118,7 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
   const [adminClassFilter, setAdminClassFilter] = useState<string>('ALL');
   const [includeTentative, setIncludeTentative] = useState<boolean>(false);
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = toLocalDateInputValue();
 
   // Helper calculate end date
   const calculateEndDateFromWeeks = (startDateStr: string, weeks: number) => {
@@ -183,7 +186,7 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
         dateStr,
         label: dayLabels[i],
         dayMonth: `${dd}/${mm}`,
-        isToday: new Date().toISOString().split('T')[0] === dateStr,
+        isToday: toLocalDateInputValue() === dateStr,
       };
     });
   }, [weekStart]);
@@ -246,8 +249,13 @@ export default function ScheduleTab({ user: propUser, onNavigateTab }: ScheduleT
       });
 
       setRawSchedules(fetchedSchedules);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setRawSchedules([]);
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể tải thời khóa biểu. Vui lòng thử lại.'),
+      });
     } finally {
       setLoading(false);
     }

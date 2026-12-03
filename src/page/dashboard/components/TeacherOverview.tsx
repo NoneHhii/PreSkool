@@ -358,15 +358,19 @@ export const TeacherOverview: React.FC<TeacherOverviewProps> = ({ onNavigateTab,
                 >
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-gray-900 truncate">
-                      {item.classInfo?.code || item.class?.code || 'Lớp Học Phần'} -{' '}
-                      {item.classInfo?.course?.name || item.class?.course?.name || ''}
+                      {(item as any).classCode || item.classInfo?.code || item.class?.code || 'Lớp Học Phần'} -{' '}
+                      {(item as any).courseName || item.classInfo?.course?.name || item.class?.course?.name || ''}
                     </div>
                     <div className="text-[11px] text-gray-500 mt-0.5">
                       {item.shift} • Phòng: {item.room || '—'}
                     </div>
                   </div>
                   <button
-                    onClick={() => onNavigateTab('attendance')}
+                    onClick={() =>
+                      onNavigateTab(
+                        item.id ? `attendance?scheduleId=${encodeURIComponent(String(item.id))}` : 'attendance'
+                      )
+                    }
                     className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-white border border-gray-200 px-2.5 py-1.5 text-xs font-semibold text-blue-600 hover:bg-blue-50 cursor-pointer"
                   >
                     <span>Điểm danh</span>

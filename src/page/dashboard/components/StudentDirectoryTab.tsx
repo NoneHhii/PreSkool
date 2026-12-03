@@ -10,6 +10,7 @@ import {
   type HomeroomClass,
 } from '../../../services/academic.service';
 import { getApiErrorMessage } from '../../../utils/apiError';
+import { toLocalDateInputValue } from '../../../utils/date';
 import {
   Search,
   Filter,
@@ -72,6 +73,10 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
 
   const [students, setStudents] = useState<StudentItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [totalStudents, setTotalStudents] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const PAGE_SIZE = 20;
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [cohortFilter, setCohortFilter] = useState('');
@@ -93,7 +98,7 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
   const [statusForm, setStatusForm] = useState<StudentStatusUpdateData>({
     newStatus: 'SUSPENDED',
     decisionNumber: '',
-    effectiveDate: new Date().toISOString().split('T')[0],
+    effectiveDate: toLocalDateInputValue(),
     note: '',
   });
 
@@ -121,6 +126,8 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
         cohort: cohortFilter || undefined,
         majorId: majorFilter || undefined,
         homeroomClassId: homeroomFilter || undefined,
+        page,
+        limit: PAGE_SIZE,
       });
 
       let rawList: any[] = [];
@@ -157,6 +164,9 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
         statusLogs: s.statusLogs || [],
       }));
 
+      const pager = payload?.data ?? payload ?? {};
+      setTotalStudents(Number(pager.total ?? formatted.length) || formatted.length);
+      setTotalPages(Math.max(1, Number(pager.totalPages ?? 1) || 1));
       setStudents(formatted);
     } catch (err: any) {
       console.warn('API error fetching students:', err);
@@ -179,7 +189,12 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
     if (isStudent) return;
     fetchStudents();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isStudent, statusFilter, cohortFilter, majorFilter, homeroomFilter]);
+  }, [isStudent, statusFilter, cohortFilter, majorFilter, homeroomFilter, page]);
+
+  // Đổi bộ lọc phải quay về trang 1.
+  useEffect(() => {
+    setPage(1);
+  }, [statusFilter, cohortFilter, majorFilter, homeroomFilter]);
 
   if (isStudent) {
     return (
@@ -197,12 +212,23 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    fetchStudents();
+    if (page !== 1) setPage(1);
+    else fetchStudents();
   };
 
-  const openDetail = (s: StudentItem) => {
+  const openDetail = async (s: StudentItem) => {
     setSelectedStudent(s);
     setShowDetailModal(true);
+    // Danh sách không trả statusLogs; tải chi tiết để có lịch sử biến động.
+    try {
+      const res = await studentService.getStudentById(s.id);
+      const detail = res?.data?.data ?? res?.data;
+      if (detail?.statusLogs) {
+        setSelectedStudent((prev) => (prev ? { ...prev, statusLogs: detail.statusLogs } : prev));
+      }
+    } catch {
+      // giữ dữ liệu danh sách nếu không tải được chi tiết
+    }
   };
 
   const openProfileEdit = (s: StudentItem) => {
@@ -238,7 +264,7 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
     setStatusForm({
       newStatus: 'SUSPENDED',
       decisionNumber: '',
-      effectiveDate: new Date().toISOString().split('T')[0],
+      effectiveDate: toLocalDateInputValue(),
       note: '',
     });
     setShowStatusModal(true);
@@ -350,11 +376,11 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
             className="border border-gray-200 rounded-xl px-3 py-2 text-sm bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             <option value="">Tất cả khóa</option>
-            <option value="1">Khóa 1 (K1)</option>
-            <option value="2026">Khóa 2026</option>
-            <option value="K18">Khóa K18</option>
-            <option value="K17">Khóa K17</option>
-            <option value="K16">Khóa K16</option>
+            {['1', '2', '3', '4', '5', '6'].map((c) => (
+              <option key={c} value={c}>
+                Khóa {c}
+              </option>
+            ))}
           </select>
 
           <label htmlFor={majorFilterId} className="sr-only">Lọc theo ngành</label>
@@ -396,6 +422,7 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
         ) : students.length === 0 ? (
           <div className="p-12 text-center text-gray-400">Không tìm thấy sinh viên nào phù hợp</div>
         ) : (
+          <>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
@@ -458,6 +485,31 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
               </tbody>
             </table>
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 px-5 py-3 text-xs text-gray-600">
+            <span>
+              Trang <strong>{page}</strong> / {totalPages} • Tổng{' '}
+              <strong>{totalStudents}</strong> sinh viên
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={page <= 1 || loading}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="rounded-lg border border-gray-200 px-3 py-1.5 font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                ← Trước
+              </button>
+              <button
+                type="button"
+                disabled={page >= totalPages || loading}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="rounded-lg border border-gray-200 px-3 py-1.5 font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Sau →
+              </button>
+            </div>
+          </div>
+          </>
         )}
       </div>
 

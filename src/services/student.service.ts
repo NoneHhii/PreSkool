@@ -40,6 +40,14 @@ export const studentService = {
   },
 
   updateStatus: (id: string, data: StudentStatusUpdateData) => {
-    return api.post(`/v1/students/${id}/status`, data);
+    // BE yêu cầu ISO datetime; input type="date" chỉ trả YYYY-MM-DD.
+    const rawDate = String(data.effectiveDate || '').trim();
+    const effectiveDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+      ? new Date(`${rawDate}T00:00:00.000Z`).toISOString()
+      : rawDate;
+    return api.post(`/v1/students/${id}/status`, {
+      ...data,
+      effectiveDate,
+    });
   },
 };

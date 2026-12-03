@@ -56,6 +56,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
   const [monitoringList, setMonitoringList] = useState<any[]>([]);
   const [monitorQuizId, setMonitorQuizId] = useState<string>('');
   const lastCheatAtRef = useRef<number>(0);
+  const submitGuardRef = useRef<boolean>(false);
 
   const updateQuizzesState = (updater: (prev: QuizData[]) => QuizData[]) => {
     setQuizzes((prev) => {
@@ -135,22 +136,28 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
       return;
     }
     let cancelled = false;
-    lmsService
-      .getQuizMonitoring(monitorQuizId)
-      .then((res) => {
-        if (cancelled) return;
-        const list = Array.isArray(res?.data)
-          ? res.data
-          : Array.isArray(res?.data?.data)
-          ? res.data.data
-          : [];
-        setMonitoringList(list);
-      })
-      .catch(() => {
-        if (!cancelled) setMonitoringList([]);
-      });
+    const loadMonitoring = () => {
+      lmsService
+        .getQuizMonitoring(monitorQuizId)
+        .then((res) => {
+          if (cancelled) return;
+          const list = Array.isArray(res?.data)
+            ? res.data
+            : Array.isArray(res?.data?.data)
+            ? res.data.data
+            : [];
+          setMonitoringList(list);
+        })
+        .catch(() => {
+          if (!cancelled) setMonitoringList([]);
+        });
+    };
+    loadMonitoring();
+    // Làm mới bảng giám sát mỗi 5 giây để phản ánh trạng thái thi thật.
+    const timer = setInterval(loadMonitoring, 5000);
     return () => {
       cancelled = true;
+      clearInterval(timer);
     };
   }, [subTab, monitorQuizId, isAdmin, isTeacher]);
 
@@ -174,19 +181,37 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
   const [showAddQuestionModal, setShowAddQuestionModal] = useState(false);
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
 
-  const defaultQuizForm = (): QuizData => ({
-    classId,
-    title: '',
-    description: '',
-    durationMinutes: 15,
-    openTime: '',
-    closeTime: '',
-    password: '',
-    maxAttempts: 1,
-    passingScore: 5.0,
-    shuffleQuestions: true,
-    shuffleOptions: true,
-  });
+  const toLocalInputValue = (iso?: string) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const fromLocalInputValue = (value: string) => {
+    if (!value) return '';
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? '' : d.toISOString();
+  };
+
+  const defaultQuizForm = (): QuizData => {
+    const now = new Date();
+    const close = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    return {
+      classId,
+      title: '',
+      description: '',
+      durationMinutes: 15,
+      openTime: now.toISOString(),
+      closeTime: close.toISOString(),
+      password: '',
+      maxAttempts: 1,
+      passingScore: 5.0,
+      shuffleQuestions: true,
+      shuffleOptions: true,
+    };
+  };
 
   const defaultQuestionForm = (): QuestionBankData => ({
     courseId: courseId || '',
@@ -218,7 +243,10 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
   });
 
   const executeSubmitExam = useCallback(async () => {
+    if (submitGuardRef.current) return;
+    submitGuardRef.current = true;
     setIsExamRunning(false);
+    setConfirmState((prev) => ({ ...prev, open: false }));
 
     try {
       if (examAttemptId) {
@@ -226,7 +254,11 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
         const serverResult = res?.data?.data ?? res?.data;
         if (serverResult && serverResult.score !== undefined) {
           const totalQ = Number(serverResult.totalQuestions ?? questions.length);
-          const correctCount = Number(serverResult.correctCount ?? 0);
+          // BE hiện không trả correctCount; chỉ hiển thị khi có dữ liệu thật.
+          const correctCount =
+            serverResult.correctCount !== undefined && serverResult.correctCount !== null
+              ? Number(serverResult.correctCount)
+              : undefined;
           const score = Number(serverResult.score ?? 0);
           setExamResult({
             score,
@@ -243,6 +275,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
         }
       }
     } catch (err: any) {
+      submitGuardRef.current = false;
       showToast(
         getApiErrorMessage(err, 'Không thể nộp bài thi lên máy chủ. Vui lòng thử lại.'),
         'error'
@@ -289,21 +322,20 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
     [executeSubmitExam]
   );
 
-  // Countdown timer effect
+  // Countdown timer effect (không gọi submit trong state updater để tránh double-invoke ở StrictMode)
   useEffect(() => {
     if (!isExamRunning) return;
     const timer = setInterval(() => {
-      setTimeLeftSeconds((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          handleSubmitExam(true);
-          return 0;
-        }
-        return prev - 1;
-      });
+      setTimeLeftSeconds((prev) => Math.max(0, prev - 1));
     }, 1000);
     return () => clearInterval(timer);
-  }, [isExamRunning, handleSubmitExam]);
+  }, [isExamRunning]);
+
+  useEffect(() => {
+    if (isExamRunning && timeLeftSeconds <= 0) {
+      handleSubmitExam(true);
+    }
+  }, [isExamRunning, timeLeftSeconds, handleSubmitExam]);
 
   const handleTriggerCheatingLog = useCallback(
     async (details: string) => {
@@ -387,6 +419,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
       if (startedQuestions) {
         setQuestions(startedQuestions);
       }
+      submitGuardRef.current = false;
       setExamAttemptId(attemptId);
       setTimeLeftSeconds(remainingSecs);
       setStudentAnswers({});
@@ -421,10 +454,15 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
   };
 
   const handleReopenAttempt = async (studentId: string) => {
+    if (!monitorQuizId) {
+      showToast('Chưa xác định được đề thi đang giám sát.', 'error');
+      return;
+    }
     try {
-      await lmsService.reopenQuizAttempt(quizzes[0]?.id || 'quiz-01', studentId);
-    } catch {
-      // fallback
+      await lmsService.reopenQuizAttempt(monitorQuizId, studentId);
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể mở lại lượt thi cho sinh viên.'), 'error');
+      return;
     }
     setMonitoringList((prev) =>
       prev.map((s) => (s.studentId === studentId ? { ...s, status: 'REOPENED', tabSwitchCount: 0 } : s))
@@ -468,8 +506,9 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
         setConfirmState((prev) => ({ ...prev, open: false }));
         try {
           await lmsService.deleteQuiz(quizId);
-        } catch {
-          // fallback
+        } catch (err: any) {
+          showToast(getApiErrorMessage(err, 'Không thể xóa đề thi.'), 'error');
+          return;
         }
         updateQuizzesState((prev) => prev.filter((q) => q.id !== quizId));
         showToast('Đã xóa đề thi thành công.');
@@ -480,13 +519,22 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
   const handleCreateQuizSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
+    if (!newQuizForm.openTime || !newQuizForm.closeTime) {
+      showToast('Vui lòng chọn giờ mở và giờ đóng ca thi.', 'error');
+      return;
+    }
+    if (new Date(newQuizForm.closeTime).getTime() <= new Date(newQuizForm.openTime).getTime()) {
+      showToast('Giờ đóng ca thi phải sau giờ mở ca thi.', 'error');
+      return;
+    }
     setSubmitting(true);
     try {
       if (editingQuizId) {
         try {
           await lmsService.updateQuiz(editingQuizId, newQuizForm);
-        } catch {
-          // fallback
+        } catch (err: any) {
+          showToast(getApiErrorMessage(err, 'Không thể cập nhật đề thi.'), 'error');
+          return;
         }
         updateQuizzesState((prev) =>
           prev.map((q) => (q.id === editingQuizId ? { ...q, ...newQuizForm, classId } : q))
@@ -498,18 +546,20 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
         return;
       }
 
-      const created: QuizData = {
-        ...newQuizForm,
-        classId,
-        id: `quiz-${Date.now()}`,
-      };
       try {
-        const res = await lmsService.createQuiz(created);
-        if (res?.data?.id) created.id = res.data.id;
-      } catch {
-        // fallback
+        const res = await lmsService.createQuiz({ ...newQuizForm, classId });
+        const saved = res?.data?.data ?? res?.data ?? {};
+        const created: QuizData = {
+          ...newQuizForm,
+          ...saved,
+          classId,
+          id: saved?.id || `quiz-${Date.now()}`,
+        };
+        updateQuizzesState((prev) => [created, ...prev]);
+      } catch (err: any) {
+        showToast(getApiErrorMessage(err, 'Không thể tạo đề thi.'), 'error');
+        return;
       }
-      updateQuizzesState((prev) => [created, ...prev]);
       setNewQuizForm(defaultQuizForm());
       setShowCreateQuizModal(false);
       showToast('Đã tạo đề thi mới thành công.');
@@ -554,8 +604,9 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
         setConfirmState((prev) => ({ ...prev, open: false }));
         try {
           await lmsService.deleteQuestionBank(questionId);
-        } catch {
-          // fallback
+        } catch (err: any) {
+          showToast(getApiErrorMessage(err, 'Không thể xóa câu hỏi.'), 'error');
+          return;
         }
         updateQuestionsState((prev) => prev.filter((q) => q.id !== questionId));
         showToast('Đã xóa câu hỏi khỏi ngân hàng.');
@@ -580,8 +631,9 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
       if (editingQuestionId) {
         try {
           await lmsService.updateQuestionBank(editingQuestionId, payload);
-        } catch {
-          // fallback
+        } catch (err: any) {
+          showToast(getApiErrorMessage(err, 'Không thể cập nhật câu hỏi.'), 'error');
+          return;
         }
         updateQuestionsState((prev) =>
           prev.map((q) => (q.id === editingQuestionId ? { ...q, ...payload } : q))
@@ -594,17 +646,19 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
         return;
       }
 
-      const created: QuestionBankData = {
-        ...payload,
-        id: `qb-${Date.now()}`,
-      };
       try {
-        const res = await lmsService.addQuestionBank(created);
-        if (res?.data?.id) created.id = res.data.id;
-      } catch {
-        // fallback
+        const res = await lmsService.addQuestionBank(payload);
+        const saved = res?.data?.data ?? res?.data ?? {};
+        const created: QuestionBankData = {
+          ...payload,
+          ...saved,
+          id: saved?.id || `qb-${Date.now()}`,
+        };
+        updateQuestionsState((prev) => [...prev, created]);
+      } catch (err: any) {
+        showToast(getApiErrorMessage(err, 'Không thể thêm câu hỏi vào ngân hàng.'), 'error');
+        return;
       }
-      updateQuestionsState((prev) => [...prev, created]);
       setNewQuestionForm(defaultQuestionForm());
       setCorrectOptionIdx(0);
       setShowAddQuestionModal(false);
@@ -821,7 +875,9 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
               <div>
                 <span className="text-[11px] text-gray-400 uppercase font-semibold">Số Câu Đúng</span>
                 <p className="text-3xl font-extrabold text-emerald-600 font-mono mt-0.5">
-                  {examResult.correctCount}/{examResult.totalQuestions}
+                  {examResult.correctCount !== undefined
+                    ? `${examResult.correctCount}/${examResult.totalQuestions}`
+                    : '—'}
                 </p>
               </div>
             </div>
@@ -844,12 +900,15 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
               <div className="my-4 text-left space-y-2.5 max-h-72 overflow-y-auto border-t border-b border-gray-100 py-3">
                 {questions.map((q, idx) => {
                   const chosen = studentAnswers[q.id!] || '';
-                  const isCorrect = chosen === q.answer;
+                  const hasAnswerKey = Boolean(q.answer);
+                  const isCorrect = hasAnswerKey ? chosen === q.answer : null;
                   return (
                     <div
                       key={q.id || idx}
                       className={`rounded-xl border p-3 text-xs space-y-1 ${
-                        isCorrect
+                        isCorrect === null
+                          ? 'border-gray-200 bg-gray-50/50'
+                          : isCorrect
                           ? 'border-emerald-200 bg-emerald-50/50'
                           : 'border-rose-200 bg-rose-50/50'
                       }`}
@@ -858,25 +917,29 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
                         <span className="font-bold text-gray-800">
                           Câu {idx + 1}: {q.content}
                         </span>
-                        <span
-                          className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-bold ${
-                            isCorrect
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : 'bg-rose-100 text-rose-700'
-                          }`}
-                        >
-                          {isCorrect ? 'Đúng' : 'Sai'}
-                        </span>
+                        {isCorrect !== null && (
+                          <span
+                            className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-bold ${
+                              isCorrect
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-rose-100 text-rose-700'
+                            }`}
+                          >
+                            {isCorrect ? 'Đúng' : 'Sai'}
+                          </span>
+                        )}
                       </div>
                       <p className="text-gray-600">
-                        Bạn chọn:{' '}
-                        <strong className={isCorrect ? 'text-emerald-700' : 'text-rose-700'}>
-                          {chosen || 'Chưa chọn'}
-                        </strong>
+                        Bạn chọn: <strong className="text-blue-700">{chosen || 'Chưa chọn'}</strong>
                       </p>
-                      {!isCorrect && (
+                      {isCorrect === false && (
                         <p className="text-emerald-700">
                           Đáp án đúng: <strong>{q.answer}</strong>
+                        </p>
+                      )}
+                      {isCorrect === null && (
+                        <p className="text-[11px] text-gray-400 italic">
+                          Đáp án đúng được giảng viên công bố sau khi kết thúc ca thi.
                         </p>
                       )}
                     </div>
@@ -1047,13 +1110,13 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
                       </button>
                     </>
                   )}
-                  {!isAdminAuditor && (
+                  {isStudent && !isAdminAuditor && (
                     <button
                       onClick={() => handleStartExamPrompt(quiz)}
                       className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 transition cursor-pointer shadow-xs"
                     >
                       <Play className="h-3.5 w-3.5" />
-                      <span>{isStudent ? 'Bắt Đầu Làm Bài' : 'Thi Thử / Xem Trước'}</span>
+                      <span>Bắt Đầu Làm Bài</span>
                     </button>
                   )}
                 </div>
@@ -1139,9 +1202,27 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
               <h4 className="text-xs font-bold text-gray-900">Danh Sách Thí Sinh Trong Phòng Thi</h4>
               <p className="text-[11px] text-gray-500">Giám sát hành vi vi phạm & thời gian thực</p>
             </div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800 animate-pulse">
-              ● Đang truyền tín hiệu trực tiếp
-            </span>
+            <div className="flex items-center gap-2">
+              <select
+                value={monitorQuizId}
+                onChange={(e) => setMonitorQuizId(e.target.value)}
+                disabled={quizzes.length === 0}
+                className="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-gray-700 disabled:opacity-60"
+              >
+                {quizzes.length === 0 ? (
+                  <option value="">Chưa có đề thi</option>
+                ) : (
+                  quizzes.map((q) => (
+                    <option key={q.id} value={q.id}>
+                      {q.title}
+                    </option>
+                  ))
+                )}
+              </select>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800 animate-pulse">
+                ● Đang truyền tín hiệu trực tiếp
+              </span>
+            </div>
           </div>
 
           <table className="w-full text-left text-xs">
@@ -1166,10 +1247,26 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
               ) : (
                 monitoringList.map((m) => (
                   <tr key={m.studentId} className="hover:bg-gray-50/50">
-                    <td className="py-3 px-4 font-mono font-bold text-blue-600">{m.studentCode}</td>
-                    <td className="py-3 px-4 font-semibold text-gray-900">{m.fullName}</td>
-                    <td className="py-3 px-4 text-gray-500 font-mono">{m.startTime}</td>
-                    <td className="py-3 px-4 font-semibold text-gray-700">{m.progress}</td>
+                    <td className="py-3 px-4 font-mono font-bold text-blue-600">
+                      {m.student?.studentCode || m.studentCode || '—'}
+                    </td>
+                    <td className="py-3 px-4 font-semibold text-gray-900">
+                      {m.student?.user?.profile?.fullName ||
+                        m.student?.fullName ||
+                        m.fullName ||
+                        'Sinh viên'}
+                    </td>
+                    <td className="py-3 px-4 text-gray-500 font-mono">
+                      {m.startedAt
+                        ? new Date(m.startedAt).toLocaleTimeString('vi-VN')
+                        : m.startTime || '—'}
+                    </td>
+                    <td className="py-3 px-4 font-semibold text-gray-700">
+                      {m.progress ??
+                        (m.answeredCount !== undefined
+                          ? `${m.answeredCount}/${m.totalQuestions ?? '—'}`
+                          : '—')}
+                    </td>
                     <td className="py-3 px-4">
                       {m.tabSwitchCount > 0 ? (
                         <span className="inline-flex items-center gap-1 rounded bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
@@ -1290,6 +1387,33 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
                   onChange={(e) => setNewQuizForm({ ...newQuizForm, description: e.target.value })}
                   className="w-full rounded-lg border border-gray-200 p-2.5 outline-none focus:border-blue-500"
                 />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-gray-700 block mb-1">Giờ mở ca thi</label>
+                  <input
+                    type="datetime-local"
+                    value={toLocalInputValue(newQuizForm.openTime)}
+                    onChange={(e) =>
+                      setNewQuizForm({ ...newQuizForm, openTime: fromLocalInputValue(e.target.value) })
+                    }
+                    className="w-full rounded-lg border border-gray-200 p-2 outline-none focus:border-blue-500"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-gray-700 block mb-1">Giờ đóng ca thi</label>
+                  <input
+                    type="datetime-local"
+                    value={toLocalInputValue(newQuizForm.closeTime)}
+                    onChange={(e) =>
+                      setNewQuizForm({ ...newQuizForm, closeTime: fromLocalInputValue(e.target.value) })
+                    }
+                    className="w-full rounded-lg border border-gray-200 p-2 outline-none focus:border-blue-500"
+                    required
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-3 gap-3">

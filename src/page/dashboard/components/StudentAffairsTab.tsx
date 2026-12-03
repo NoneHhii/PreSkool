@@ -10,6 +10,7 @@ import { academicService } from '../../../services/academic.service';
 import { fileService } from '../../../services/file.service';
 import { useAcademicTerm } from '../../../contexts/AcademicTermContext';
 import { getApiErrorMessage } from '../../../utils/apiError';
+import { toLocalDateInputValue } from '../../../utils/date';
 import { SearchableSelect } from '../../../components/common/SearchableSelect';
 import {
   CheckCircle,
@@ -84,10 +85,24 @@ export default function StudentAffairsTab({ user }: { user: any }) {
     semester: selectedSemester || 1,
     level: 'WARNING' as 'REPRIMAND' | 'WARNING' | 'SUSPENSION' | 'EXPULSION',
     decisionNumber: '',
-    effectiveDate: new Date().toISOString().split('T')[0],
+    effectiveDate: toLocalDateInputValue(),
     reason: '',
   });
   const [savingDiscipline, setSavingDiscipline] = useState(false);
+
+  // Đồng bộ học kỳ đang chọn trên header vào form tạo mới.
+  useEffect(() => {
+    setNewScholarship((prev) => ({
+      ...prev,
+      academicYear: selectedAcademicYear || prev.academicYear,
+      semester: selectedSemester || prev.semester,
+    }));
+    setNewDiscipline((prev) => ({
+      ...prev,
+      academicYear: selectedAcademicYear || prev.academicYear,
+      semester: selectedSemester || prev.semester,
+    }));
+  }, [selectedAcademicYear, selectedSemester]);
 
   // Teacher Evaluations (P2)
   const [surveys, setSurveys] = useState<any[]>([]);
@@ -285,7 +300,8 @@ export default function StudentAffairsTab({ user }: { user: any }) {
     setLoadingDiscipline(true);
     setLoadingSurveys(true);
     const [stRes, gradRes, schRes, disRes, surRes] = await Promise.allSettled([
-      academicService.getAcademicStanding(),
+      // Bảng xét học vụ chỉ dành cho Admin; không kéo dữ liệu toàn trường cho SV/GV.
+      isAdmin ? academicService.getAcademicStanding() : Promise.resolve({ data: [] }),
       isStudent ? academicService.getMyGraduationAudit() : Promise.resolve(null),
       affairsService.getScholarships(),
       affairsService.getDisciplineRecords(),
@@ -314,7 +330,7 @@ export default function StudentAffairsTab({ user }: { user: any }) {
     setLoadingScholarships(false);
     setLoadingDiscipline(false);
     setLoadingSurveys(false);
-  }, [isStudent]);
+  }, [isStudent, isAdmin]);
 
   useEffect(() => {
     fetchAffairsP2Data();
@@ -326,7 +342,7 @@ export default function StudentAffairsTab({ user }: { user: any }) {
     setReviewReqFeedback(
       status === 'APPROVED' ? 'Đã phê duyệt yêu cầu.' : 'Yêu cầu chưa đạt điều kiện.'
     );
-    setReviewReqFileUrl(req.resultFileUrl || '');
+    setReviewReqFileUrl(req.resultAttachmentUrl || req.resultFileUrl || '');
     setReviewSyncStatus(
       status === 'APPROVED' &&
         (req.requestType === 'LEAVE_OF_ABSENCE' || req.requestType === 'RESERVATION')
@@ -725,9 +741,9 @@ export default function StudentAffairsTab({ user }: { user: any }) {
                                 Từ chối
                               </button>
                             </div>
-                          ) : r.resultFileUrl ? (
+                          ) : r.resultAttachmentUrl || r.resultFileUrl ? (
                             <a
-                              href={r.resultFileUrl}
+                              href={r.resultAttachmentUrl || r.resultFileUrl}
                               target="_blank"
                               rel="noreferrer"
                               className="text-xs font-semibold text-blue-600 hover:underline"

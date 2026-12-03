@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   teamsService,
   type TeamData,
@@ -40,7 +41,7 @@ import { TeamsCalendarAppointments } from './teams/TeamsCalendarAppointments';
 import { TeamsActivityFeed } from './teams/TeamsActivityFeed';
 import { getApiErrorMessage } from '../../../utils/apiError';
 import { showTeamsToast, TeamsToastContainer } from './teams/TeamsToast';
-import { getScopedStorageKey } from './teams/teamsSecurity';
+import { extractRoomCode, getScopedStorageKey } from './teams/teamsSecurity';
 
 const TEAM_GRADIENTS = [
   'from-[#5B5FC7] to-[#464775]', // Indigo
@@ -613,11 +614,30 @@ export default function TeamsTab({ user }: { user: any }) {
     try {
       const clsRes = await academicService.getClasses();
       if (Array.isArray(clsRes.data)) {
-        setErpClasses(clsRes.data);
-        if (clsRes.data.length > 0) {
-          setSelectedClassId((prev) => prev || clsRes.data[0].id);
+        const myStudentProfileId = String(currentUser?.student?.id || '');
+        // Chỉ đưa vào danh bạ/workspace các lớp thuộc phạm vi của người dùng.
+        const scopedClasses = isAdmin
+          ? clsRes.data
+          : isTeacher
+          ? clsRes.data.filter(
+              (cls: Class) =>
+                cls.teacher?.user?.id === currentUserId ||
+                (currentTeacherId && (cls.teacher?.id === currentTeacherId || cls.teacherId === currentTeacherId))
+            )
+          : clsRes.data.filter(
+              (cls: Class) =>
+                Array.isArray(cls.students) &&
+                cls.students.some(
+                  (st: any) =>
+                    st?.student?.userId === currentUserId ||
+                    (myStudentProfileId && (st?.studentId === myStudentProfileId || st?.student?.id === myStudentProfileId))
+                )
+            );
+        setErpClasses(scopedClasses);
+        if (scopedClasses.length > 0) {
+          setSelectedClassId((prev) => prev || scopedClasses[0].id);
         }
-        clsRes.data.forEach((cls) => {
+        scopedClasses.forEach((cls) => {
           if (cls.teacher?.user) {
             const u = cls.teacher.user;
             dirMap.set(u.id, {
@@ -681,7 +701,7 @@ export default function TeamsTab({ user }: { user: any }) {
       // ignore
     }
 
-    if (!isStudent) {
+    if (isAdmin) {
       try {
         const stRes = await studentService.getStudents({ limit: 200 });
         if (Array.isArray(stRes.data?.data)) {
@@ -747,6 +767,17 @@ export default function TeamsTab({ user }: { user: any }) {
       });
     });
   }, [teams, socketConnected]);
+
+  // Hỗ trợ deep-link ?tab=teams&room=<roomCode> (link mời họp chia sẻ ra ngoài).
+  const [searchParams] = useSearchParams();
+  const roomFromUrl = searchParams.get('room') || '';
+  const joinedFromUrlRef = useRef(false);
+  useEffect(() => {
+    if (!roomFromUrl || joinedFromUrlRef.current) return;
+    joinedFromUrlRef.current = true;
+    void handleStartInstantMeeting('Cuộc họp được chia sẻ', extractRoomCode(roomFromUrl));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomFromUrl]);
 
   // Xóa unread của kênh đang mở khi người dùng đang ở tab 'channels'
   useEffect(() => {
@@ -894,17 +925,11 @@ export default function TeamsTab({ user }: { user: any }) {
           passcode: detail?.passcode || undefined,
         });
         return;
-      } catch {
-        setActiveMeeting({
-          id: customRoomCode,
-          title: defaultTitle,
-          startTime: new Date().toISOString(),
-          endTime: new Date(Date.now() + 7200000).toISOString(),
-          roomCode: customRoomCode,
-          status: 'LIVE',
-          isLive: true,
-          hostName: 'Chủ tọa',
-        });
+      } catch (err: any) {
+        showTeamsToast(
+          'error',
+          err?.response?.data?.message || 'Không thể truy cập cuộc họp này (không tồn tại hoặc bạn không có quyền).'
+        );
         return;
       }
     }
@@ -1806,9 +1831,13 @@ export default function TeamsTab({ user }: { user: any }) {
             user={currentUser}
             directoryUsers={directoryUsers}
             classes={roleFilteredErpClasses}
-            onJoinMeeting={(meetingTitle) =>
-              handleStartInstantMeeting(meetingTitle || 'Cuộc họp từ Lịch Teams')
-            }
+            onJoinMeeting={(meetingTitle, meetingUrl) => {
+              const roomCode = extractRoomCode(meetingUrl);
+              handleStartInstantMeeting(
+                meetingTitle || 'Cuộc họp từ Lịch Teams',
+                roomCode || undefined
+              );
+            }}
           />
         </div>
       )}

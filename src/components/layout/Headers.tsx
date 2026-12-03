@@ -78,10 +78,17 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar, onSelectTab }) 
     if (!localStorage.getItem('token')) return;
     try {
       const res = await notificationService.getUnified();
-      const payload = res?.data;
-      if (payload) {
-        setNotifications(Array.isArray(payload.items) ? payload.items : []);
-        setUnreadCount(Number(payload.unreadCount ?? 0));
+      // response.data = { message, data: { notifications, unreadCount } }
+      const payload: any = res?.data;
+      const source = payload?.data ?? payload;
+      if (source) {
+        const list = Array.isArray(source.notifications)
+          ? source.notifications
+          : Array.isArray(source.items)
+          ? source.items
+          : [];
+        setNotifications(list);
+        setUnreadCount(Number(source.unreadCount ?? payload?.unreadCount ?? 0));
       }
     } catch {
       // keep empty notifications cleanly
@@ -193,11 +200,13 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar, onSelectTab }) 
               {(terms.length > 0
                 ? terms
                 : [
-                    { id: '25-1', academicYear: '2025-2026', semester: 1, name: 'HK1 (2025-2026)' },
-                    { id: '25-2', academicYear: '2025-2026', semester: 2, name: 'HK2 (2025-2026)' },
-                    { id: '26-1', academicYear: '2026-2027', semester: 1, name: 'HK1 (2026-2027)', isCurrent: true },
-                    { id: '26-2', academicYear: '2026-2027', semester: 2, name: 'HK2 (2026-2027)' },
-                    { id: '27-1', academicYear: '2027-2028', semester: 1, name: 'HK1 (2027-2028)' },
+                    {
+                      id: 'current-term',
+                      academicYear: selectedAcademicYear,
+                      semester: selectedSemester,
+                      name: `HK${selectedSemester} (${selectedAcademicYear})`,
+                      isCurrent: true,
+                    },
                   ]
               ).map((term) => {
                 const isSelected =

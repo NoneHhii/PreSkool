@@ -94,6 +94,7 @@ export default function ExaminationTab({ user }: { user: any }) {
   const [loadingRescore, setLoadingRescore] = useState(false);
   const [showCreateRescoreModal, setShowCreateRescoreModal] = useState(false);
   const [rescoreForm, setRescoreForm] = useState<RescoreRequestData>({
+    gradeId: '',
     classId: '',
     reason: '',
     requestedScoreComponent: 'FINAL',
@@ -114,6 +115,8 @@ export default function ExaminationTab({ user }: { user: any }) {
   const [showQuestionModal, setShowQuestionModal] = useState(false);
   const [questionForm, setQuestionForm] = useState<QuestionData>({
     courseId: '',
+    title: '',
+    type: 'MULTIPLE_CHOICE',
     content: '',
     options: ['', '', '', ''],
     correctAnswer: '',
@@ -614,7 +617,14 @@ export default function ExaminationTab({ user }: { user: any }) {
 
   const handleCreateRescoreSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rescoreForm.classId || !rescoreForm.reason.trim()) return;
+    if (!rescoreForm.gradeId) {
+      setMessage({ type: 'error', text: 'Chưa xác định được đầu điểm cần phúc khảo. Vui lòng tải lại bảng điểm.' });
+      return;
+    }
+    if (rescoreForm.reason.trim().length < 10) {
+      setMessage({ type: 'error', text: 'Lý do phúc khảo phải có ít nhất 10 ký tự.' });
+      return;
+    }
     setMessage(null);
     try {
       const res = await examinationService.createRescoreRequest(rescoreForm);
@@ -623,7 +633,7 @@ export default function ExaminationTab({ user }: { user: any }) {
         text: res?.data?.message || 'Đã gửi đơn phúc khảo điểm thành công!',
       });
       setShowCreateRescoreModal(false);
-      setRescoreForm({ classId: '', reason: '', requestedScoreComponent: 'FINAL' });
+      setRescoreForm({ gradeId: '', classId: '', reason: '', requestedScoreComponent: 'FINAL' });
       await fetchRescoreRequests();
     } catch (err: any) {
       setMessage({
@@ -688,7 +698,7 @@ export default function ExaminationTab({ user }: { user: any }) {
     try {
       const res = await examinationService.teacherReviewRescore(selectedRescore.id, {
         teacherReviewScore: Number(teacherRescoreForm.teacherReviewScore),
-        teacherReviewNote: teacherRescoreForm.teacherReviewNote.trim() || undefined,
+        teacherReviewNote: teacherRescoreForm.teacherReviewNote.trim(),
       });
       setMessage({
         type: 'success',
@@ -708,20 +718,28 @@ export default function ExaminationTab({ user }: { user: any }) {
     e.preventDefault();
     const courseId = questionForm.courseId || selectedCourseId;
     if (!courseId || !questionForm.content.trim()) return;
+    if (!questionForm.correctAnswer?.trim()) {
+      setMessage({ type: 'error', text: 'Vui lòng nhập đáp án đúng cho câu hỏi.' });
+      return;
+    }
     setMessage(null);
     try {
       const cleanedOptions = (questionForm.options || []).map((o) => o.trim()).filter(Boolean);
       await examinationService.createQuestion({
         courseId,
+        title: questionForm.title?.trim(),
+        type: questionForm.type,
         content: questionForm.content,
         options: cleanedOptions.length > 0 ? cleanedOptions : undefined,
-        correctAnswer: questionForm.correctAnswer?.trim() || undefined,
+        correctAnswer: questionForm.correctAnswer.trim(),
         difficulty: questionForm.difficulty,
       });
       setMessage({ type: 'success', text: 'Đã thêm câu hỏi vào ngân hàng đề!' });
       setShowQuestionModal(false);
       setQuestionForm({
         courseId,
+        title: '',
+        type: 'MULTIPLE_CHOICE',
         content: '',
         options: ['', '', '', ''],
         correctAnswer: '',
@@ -1063,7 +1081,15 @@ export default function ExaminationTab({ user }: { user: any }) {
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    if (!g.gradeId) {
+                                      setMessage({
+                                        type: 'error',
+                                        text: 'Đầu điểm này chưa được công bố nên chưa thể gửi phúc khảo.',
+                                      });
+                                      return;
+                                    }
                                     setRescoreForm({
+                                      gradeId: String(g.gradeId),
                                       classId: g.classId || g.class?.id || '',
                                       reason: '',
                                       requestedScoreComponent: 'FINAL',
@@ -1346,9 +1372,9 @@ export default function ExaminationTab({ user }: { user: any }) {
                           isAssigned ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                         }`}
                       >
-                        {ex.roomName
-                          ? `Phòng ${ex.roomName}`
-                          : isAssigned
+                        {ex.room || ex.roomName
+                          ? `Phòng ${ex.room || ex.roomName}`
+                          : roomsCount > 0
                           ? `Đã xếp ${roomsCount} phòng`
                           : 'Chưa xếp phòng'}
                       </span>
@@ -1369,7 +1395,9 @@ export default function ExaminationTab({ user }: { user: any }) {
                         <>
                           <div className="flex justify-between">
                             <span>Phòng thi:</span>
-                            <strong className="text-blue-700">{ex.roomName || 'Đang sắp xếp'}</strong>
+                            <strong className="text-blue-700">
+                              {ex.room || ex.roomName || 'Đang sắp xếp'}
+                            </strong>
                           </div>
                           <div className="flex justify-between">
                             <span>Số báo danh (SBD) / Ghế:</span>
@@ -1917,14 +1945,25 @@ export default function ExaminationTab({ user }: { user: any }) {
             </div>
             <form onSubmit={handleCreateRescoreSubmit} className="py-4 space-y-3 text-sm">
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">Lớp Học Phần *</label>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Lớp / Đầu điểm cần phúc khảo *
+                </label>
                 <SearchableSelect
-                  options={myGradesSummary.grades.map((g: any) => ({
-                    value: g.classId || g.class?.id || '',
-                    label: `${g.classCode || g.class?.code || ''} - ${g.courseName || g.class?.course?.name || ''}`,
-                  }))}
-                  value={rescoreForm.classId}
-                  onChange={(val) => setRescoreForm({ ...rescoreForm, classId: val })}
+                  options={myGradesSummary.grades
+                    .filter((g: any) => Boolean(g.gradeId))
+                    .map((g: any) => ({
+                      value: String(g.gradeId),
+                      label: `${g.classCode || g.class?.code || ''} - ${g.courseName || g.class?.course?.name || ''}`,
+                    }))}
+                  value={rescoreForm.gradeId}
+                  onChange={(val) =>
+                    setRescoreForm({
+                      ...rescoreForm,
+                      gradeId: val,
+                      classId:
+                        myGradesSummary.grades.find((g: any) => String(g.gradeId) === val)?.classId || '',
+                    })
+                  }
                   placeholder="-- Chọn Lớp Đã Công Bố Điểm --"
                 />
               </div>
@@ -1946,6 +1985,7 @@ export default function ExaminationTab({ user }: { user: any }) {
                 <label className="block text-xs font-semibold text-gray-700 mb-1">Lý do phúc khảo *</label>
                 <textarea
                   required
+                  minLength={10}
                   rows={3}
                   value={rescoreForm.reason}
                   onChange={(e) => setRescoreForm({ ...rescoreForm, reason: e.target.value })}
@@ -2057,6 +2097,32 @@ export default function ExaminationTab({ user }: { user: any }) {
               </button>
             </div>
             <form onSubmit={handleCreateQuestionSubmit} className="py-4 space-y-3 text-sm">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Tiêu đề câu hỏi *</label>
+                  <input
+                    required
+                    type="text"
+                    value={questionForm.title || ''}
+                    onChange={(e) => setQuestionForm({ ...questionForm, title: e.target.value })}
+                    placeholder="VD: Khái niệm cơ bản"
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Loại câu hỏi</label>
+                  <select
+                    value={questionForm.type || 'MULTIPLE_CHOICE'}
+                    onChange={(e: any) => setQuestionForm({ ...questionForm, type: e.target.value })}
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs bg-white"
+                  >
+                    <option value="MULTIPLE_CHOICE">Trắc nghiệm</option>
+                    <option value="ESSAY">Tự luận</option>
+                    <option value="ORAL">Vấn đáp</option>
+                    <option value="PROJECT">Đồ án</option>
+                  </select>
+                </div>
+              </div>
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1">Nội dung câu hỏi *</label>
                 <textarea
@@ -2371,9 +2437,11 @@ export default function ExaminationTab({ user }: { user: any }) {
                 />
               </div>
               <div>
-                <label className="font-semibold text-gray-700">Nhận xét chấm lại</label>
+                <label className="font-semibold text-gray-700">Nhận xét chấm lại *</label>
                 <textarea
                   rows={3}
+                  required
+                  minLength={3}
                   value={teacherRescoreForm.teacherReviewNote}
                   onChange={(e) =>
                     setTeacherRescoreForm({ ...teacherRescoreForm, teacherReviewNote: e.target.value })

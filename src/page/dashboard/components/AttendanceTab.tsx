@@ -10,6 +10,7 @@ import { studentService } from '../../../services/student.service';
 import { teacherService, type TeachingLogData } from '../../../services/teacher.service';
 import { examinationService } from '../../../services/examination.service';
 import { getApiErrorMessage } from '../../../utils/apiError';
+import { toLocalDateInputValue } from '../../../utils/date';
 import {
   CheckCircle,
   AlertCircle,
@@ -84,7 +85,7 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
   // Teaching Log states
   const [teachingLog, setTeachingLog] = useState<TeachingLogData>({
     classId: '',
-    date: new Date().toISOString().split('T')[0],
+    date: toLocalDateInputValue(),
     lessonContent: '',
     studentAttendanceCount: 0,
     note: '',
@@ -278,6 +279,18 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
   const handleScheduleChange = (scheduleId: string) => {
     setSelectedScheduleId(scheduleId);
     setMessage(null);
+    const session = sessions.find((s) => s.id === scheduleId);
+    if (session) {
+      const sessionDate = session.date ? new Date(session.date) : null;
+      setTeachingLog((prev) => ({
+        ...prev,
+        classId: session.classId || prev.classId,
+        date:
+          sessionDate && !Number.isNaN(sessionDate.getTime())
+            ? toLocalDateInputValue(sessionDate)
+            : prev.date,
+      }));
+    }
     loadRosterForSession(scheduleId);
   };
 
@@ -437,8 +450,11 @@ export default function AttendanceTab({ user: propUser }: AttendanceTabProps = {
   const absentCount = studentList.filter((s) => s.status === 'ABSENT').length;
   const lateCount = studentList.filter((s) => s.status === 'LATE').length;
   const excusedCount = studentList.filter((s) => s.status === 'EXCUSED').length;
+  // Tỷ lệ chuyên cần tính cả sinh viên đi muộn (present + late), khớp công thức BE.
   const attendancePercentage =
-    studentList.length > 0 ? Math.round((presentCount / studentList.length) * 100) : 0;
+    studentList.length > 0
+      ? Math.round(((presentCount + lateCount) / studentList.length) * 100)
+      : 0;
 
   const filteredStudents = studentList.filter(
     (s) =>

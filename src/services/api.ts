@@ -40,7 +40,15 @@ const api = axios.create({
   },
 });
 
+// Mỗi lần đăng xuất/đăng nhập lại sẽ tăng version để vô hiệu hoá refresh đang bay.
+let authSessionVersion = 0;
+
+export const invalidateAuthSession = () => {
+  authSessionVersion += 1;
+};
+
 export const clearAuthAndRedirect = () => {
+  invalidateAuthSession();
   disconnectSocket();
   clearScopedAppStorage();
   if (typeof window !== 'undefined' && window.location.pathname !== '/') {
@@ -94,6 +102,7 @@ api.interceptors.response.use(
         return Promise.reject(error);
       }
 
+      const versionAtStart = authSessionVersion;
       try {
         if (!refreshPromise) {
           refreshPromise = axios
@@ -103,6 +112,11 @@ api.interceptors.response.use(
               { withCredentials: true }
             )
             .then((res) => {
+              // Người dùng đã logout/đăng nhập tài khoản khác trong lúc chờ refresh:
+              // tuyệt đối không ghi đè token của phiên mới.
+              if (versionAtStart !== authSessionVersion) {
+                throw new Error('Auth session changed during refresh');
+              }
               const newAccessToken: string | undefined = res.data?.data?.accessToken;
               const newRefreshToken: string | undefined = res.data?.data?.refreshToken;
               if (!newAccessToken) {
@@ -125,7 +139,10 @@ api.interceptors.response.use(
         originalRequest.headers.Authorization = `Bearer ${newToken}`;
         return api(originalRequest);
       } catch (refreshError) {
-        clearAuthAndRedirect();
+        // Nếu phiên đã bị thay đổi bởi login/logout khác, không đăng xuất phiên mới.
+        if (versionAtStart === authSessionVersion) {
+          clearAuthAndRedirect();
+        }
         return Promise.reject(refreshError);
       }
     }

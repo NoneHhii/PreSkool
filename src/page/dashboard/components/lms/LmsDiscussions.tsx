@@ -103,6 +103,7 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
   useEscapeKey(Boolean(recordingRoomId), () => setRecordingRoomId(null));
 
   const handleVoteThread = async (threadId: string) => {
+    const wasVoted = Boolean(threads.find((t) => t.id === threadId)?.hasVoted);
     setThreads((prev) =>
       prev.map((t) => {
         if (t.id === threadId) {
@@ -114,20 +115,32 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
     );
 
     try {
-      await lmsService.voteForum({ threadId, vote: 1 });
-    } catch {
-      // fallback
+      // Bỏ vote gửi -1 để BE trừ lượt thay vì cộng thêm.
+      await lmsService.voteForum({ threadId, vote: wasVoted ? -1 : 1 });
+    } catch (err: any) {
+      // Hoàn tác lượt vote lạc quan nếu server từ chối.
+      setThreads((prev) =>
+        prev.map((t) => {
+          if (t.id === threadId) {
+            const revertedVote = t.hasVoted ? t.votes - 1 : t.votes + 1;
+            return { ...t, votes: revertedVote, hasVoted: !t.hasVoted };
+          }
+          return t;
+        })
+      );
+      showToast(getApiErrorMessage(err, 'Không thể bình chọn bài thảo luận.'), 'error');
     }
   };
 
   const handlePinThread = async (threadId: string) => {
     try {
-      await lmsService.pinForumThread(threadId);
       const target = threads.find((t) => t.id === threadId);
+      const nextPinned = !target?.isPinned;
+      await lmsService.pinForumThread(threadId, nextPinned);
       setThreads((prev) =>
-        prev.map((t) => (t.id === threadId ? { ...t, isPinned: !t.isPinned } : t))
+        prev.map((t) => (t.id === threadId ? { ...t, isPinned: nextPinned } : t))
       );
-      showToast(target?.isPinned ? 'Đã bỏ ghim bài thảo luận.' : 'Đã ghim bài thảo luận lên đầu.');
+      showToast(nextPinned ? 'Đã ghim bài thảo luận lên đầu.' : 'Đã bỏ ghim bài thảo luận.');
     } catch (err: any) {
       showToast(getApiErrorMessage(err, 'Không thể ghim bài thảo luận.'), 'error');
     }
@@ -217,17 +230,19 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
     if (submitting) return;
     setSubmitting(true);
     try {
+      const res = await lmsService.createVirtualClassroom(classId, {
+        ...roomForm,
+        classId,
+        recordings: [],
+      });
+      const saved = res?.data?.data ?? res?.data ?? {};
       const newR: VirtualClassroomData = {
         ...roomForm,
-        id: `room-${Date.now()}`,
-        recordings: [],
+        classId,
+        ...saved,
+        id: saved?.id || `room-${Date.now()}`,
+        recordings: saved?.recordings || [],
       };
-
-      try {
-        await lmsService.createVirtualClassroom(classId, newR);
-      } catch {
-        // fallback
-      }
 
       setRooms((prev) => [...prev, newR]);
       setRoomForm({
@@ -240,6 +255,8 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
       });
       setShowCreateRoomModal(false);
       showToast('Đã tạo phòng học trực tuyến mới.');
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể tạo phòng học trực tuyến.'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -254,8 +271,9 @@ export const LmsDiscussions: React.FC<LmsDiscussionsProps> = ({ classId, user, i
         recordingUrl: recForm.url,
         title: recForm.title,
       });
-    } catch {
-      // fallback
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể lưu bản ghi bài giảng.'), 'error');
+      return;
     }
 
     const newRec = {

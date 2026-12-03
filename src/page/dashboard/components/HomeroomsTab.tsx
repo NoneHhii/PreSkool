@@ -3,7 +3,6 @@ import { academicService, type HomeroomClass, type Major } from '../../../servic
 import { GraduationCap, AlertCircle, CheckCircle, Zap, X, UserCheck, Users, Search, Check } from 'lucide-react';
 import PageHeader from '../../../components/common/PageHeader';
 import DataTable, { type Column } from '../../../components/common/DataTable';
-import StatusBadge from '../../../components/common/StatusBadge';
 import Button from '../../../components/common/Button';
 import { SearchableSelect } from '../../../components/common/SearchableSelect';
 
@@ -80,6 +79,18 @@ export default function HomeroomsTab(_props: HomeroomsTabProps = {}) {
   const [unassignedCount, setUnassignedCount] = useState<number | null>(null);
   const [unassignedStudentIds, setUnassignedStudentIds] = useState<string[]>([]);
 
+  // Đổi bộ lọc/số lớp thì kết quả "kiểm tra SV chưa xếp lớp" cũ không còn hợp lệ.
+  useEffect(() => {
+    setUnassignedCount(null);
+    setUnassignedStudentIds([]);
+  }, [
+    autoAssignData.cohort,
+    autoAssignData.majorId,
+    autoAssignData.prefix,
+    autoAssignData.suffix,
+    autoAssignData.numberOfClasses,
+  ]);
+
   useEffect(() => {
     fetchData();
   }, []);
@@ -147,7 +158,11 @@ export default function HomeroomsTab(_props: HomeroomsTabProps = {}) {
       t.email ||
       'Giảng viên';
     const code = t.teacherCode ? ` [${t.teacherCode}]` : '';
-    const dept = t.department ? ` - ${t.department}` : '';
+    const deptName =
+      typeof t.department === 'string'
+        ? t.department
+        : t.department?.name || t.department?.code || '';
+    const dept = deptName ? ` - ${deptName}` : '';
     return `${name}${code}${dept}`;
   };
 
@@ -368,7 +383,7 @@ export default function HomeroomsTab(_props: HomeroomsTabProps = {}) {
     {
       key: 'status',
       header: 'Trạng Thái',
-      render: () => <StatusBadge status="Active" label="Hoạt động" />,
+      render: () => <span className="text-xs text-gray-400">—</span>,
     },
     {
       key: 'actions',

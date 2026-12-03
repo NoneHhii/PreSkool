@@ -154,7 +154,6 @@ interface TeamsMeetingRoomProps {
 export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   meeting,
   user,
-  teamOwnerId,
   directoryUsers = [],
   onLeave,
 }) => {
@@ -164,11 +163,12 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   const [resolvedHostId, setResolvedHostId] = useState<string>(
     String(meeting.hostId || (meeting as any).createdById || '')
   );
+  // Chỉ host/creator thực sự của cuộc họp (do server trả về) hoặc ADMIN mới có quyền điều hành.
+  // Không dùng teamOwnerId: chủ sở hữu team không mặc nhiên là host của mọi cuộc họp trong team.
   const isHost = Boolean(
     normalizedRole === 'ADMIN' ||
       (currentUserId && resolvedHostId && currentUserId === resolvedHostId) ||
-      (currentTeacherId && resolvedHostId && currentTeacherId === resolvedHostId) ||
-      (currentUserId && teamOwnerId && currentUserId === String(teamOwnerId))
+      (currentTeacherId && resolvedHostId && currentTeacherId === resolvedHostId)
   );
   const meetingKey = meeting.roomCode || meeting.id;
   const realMeetingUuid = UUID_REGEX.test(meeting.id)
@@ -1029,7 +1029,6 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         return false;
       }
       if (resolvedHostId && sid === String(resolvedHostId)) return true;
-      if (teamOwnerId && sid === String(teamOwnerId)) return true;
       if (senderUser && String(senderUser.role || '').toUpperCase() === 'ADMIN') return true;
       return false;
     };
@@ -1644,9 +1643,18 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   // Save Recording URL to DB
   const handleSaveRecording = async () => {
     if (!recordingUrl.trim()) return;
+    const classroomId =
+      (meeting as any).virtualClassroomId || (meeting as any).classroomId || '';
+    if (!classroomId) {
+      showTeamsToast(
+        'warning',
+        'Cuộc họp này chưa được liên kết với lớp học ảo LMS nên chưa thể lưu bản ghi.'
+      );
+      return;
+    }
     setSavingRecording(true);
     try {
-      await teamsService.updateRecordings(meeting.id, [
+      await teamsService.updateRecordings(classroomId, [
         {
           title: `Bản ghi buổi học: ${meeting.title}`,
           url: recordingUrl.trim(),
@@ -1656,7 +1664,10 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       setSavedRecordingSuccess(true);
       setTimeout(() => setSavedRecordingSuccess(false), 3000);
     } catch (err: any) {
-      console.warn('Could not save recording:', err);
+      showTeamsToast(
+        'error',
+        err?.response?.data?.message || 'Không thể lưu bản ghi vào lớp học ảo LMS.'
+      );
     }
     setSavingRecording(false);
   };
@@ -1859,15 +1870,24 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     setJoiningMeeting(true);
     try {
       if (realMeetingUuid) {
-        const res = await teamsService.getMeetingDetail(realMeetingUuid);
-        const detail = res.data?.data;
+        let detail: any = null;
+        try {
+          const res = await teamsService.getMeetingDetail(realMeetingUuid);
+          detail = res.data?.data;
+        } catch (err: any) {
+          // Không xác thực được phòng (403/404/không tồn tại) => không cho vào.
+          showTeamsToast(
+            'error',
+            err?.response?.data?.message || 'Không thể truy cập phòng họp này. Vui lòng kiểm tra quyền tham gia.'
+          );
+          return;
+        }
         if (detail?.hostId) {
           setResolvedHostId(String(detail.hostId));
         }
         if (detail?.passcode && !isHost && prejoinPasscode.trim() !== String(detail.passcode).trim()) {
           setRequiredPasscode(String(detail.passcode));
           setPrejoinPasscodeError('Phòng họp này yêu cầu mật khẩu. Vui lòng nhập mật khẩu để tham gia.');
-          setJoiningMeeting(false);
           return;
         }
         if (detail?.status === 'ENDED') {
@@ -1879,10 +1899,16 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         if (detail?.isMuteForced) {
           setIsMuteForced(true);
         }
-        await teamsService.joinMeeting(realMeetingUuid).catch(() => {});
+        try {
+          await teamsService.joinMeeting(realMeetingUuid);
+        } catch (err: any) {
+          showTeamsToast(
+            'error',
+            err?.response?.data?.message || 'Không thể tham gia phòng họp. Vui lòng thử lại.'
+          );
+          return;
+        }
       }
-      setIsJoined(true);
-    } catch {
       setIsJoined(true);
     } finally {
       setJoiningMeeting(false);

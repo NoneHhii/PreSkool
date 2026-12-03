@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { academicService, type Class } from '../../../services/academic.service';
+import { teacherService } from '../../../services/teacher.service';
 import {
   lmsService,
   type LmsModuleData,
@@ -93,8 +94,21 @@ export default function LmsTab({ user }: { user: any }) {
 
   const fetchClasses = async () => {
     try {
-      const res = await academicService.getClasses();
-      const rawList = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+      // GV chỉ tải các lớp được phân công (tránh kéo toàn bộ 101 lớp + PII sinh viên).
+      const res = isTeacher
+        ? await teacherService.getAssignedClasses()
+        : await academicService.getClasses();
+      const rawList = isTeacher
+        ? Array.isArray((res as any)?.data?.data)
+          ? (res as any).data.data
+          : Array.isArray((res as any)?.data)
+          ? (res as any).data
+          : []
+        : Array.isArray(res?.data)
+        ? res.data
+        : Array.isArray(res)
+        ? res
+        : [];
 
       let roleFilteredList: Class[] = [];
       if (isAdmin) {
@@ -175,6 +189,24 @@ export default function LmsTab({ user }: { user: any }) {
     const targetClass = clsObj || classes.find((c) => c.id === classId);
     if (!targetClass) return;
 
+    // Lớp GV được phân công không kèm danh sách SV; tải roster riêng khi cần.
+    if (isTeacher && !(targetClass.students && targetClass.students.length > 0)) {
+      try {
+        const rosterRes = await teacherService.getClassRoster(classId);
+        const roster =
+          (rosterRes as any)?.data?.data ??
+          (rosterRes as any)?.data ??
+          [];
+        if (Array.isArray(roster) && roster.length > 0) {
+          setClasses((prev) =>
+            prev.map((c) => (c.id === classId ? { ...c, students: roster as any } : c))
+          );
+        }
+      } catch {
+        // Không chặn load LMS nếu roster lỗi
+      }
+    }
+
     const seq = ++loadSeqRef.current;
     const cachePrefix = user?.id ? `${user.id}_` : '';
 
@@ -253,6 +285,16 @@ export default function LmsTab({ user }: { user: any }) {
       localStorage.setItem(`lms_assignments_${cachePrefix}${selectedClassId}`, JSON.stringify(updatedAssignments));
     }
   };
+
+  // Số liệu giám sát thật theo từng lớp (BE supervision-summary)
+  const supervisionByClass = useMemo(() => {
+    const map = new Map<string, any>();
+    const list = Array.isArray(supervisionSummary?.classes) ? supervisionSummary.classes : [];
+    list.forEach((item: any) => {
+      if (item?.classId) map.set(String(item.classId), item);
+    });
+    return map;
+  }, [supervisionSummary]);
 
   // Filtered classes for Admin Matrix
   const filteredClasses = useMemo(() => {
@@ -434,12 +476,25 @@ export default function LmsTab({ user }: { user: any }) {
                     </td>
                   </tr>
                 ) : (
-                  filteredClasses.slice(0, 15).map((cls) => {
+                  filteredClasses.map((cls) => {
+                    const sup = supervisionByClass.get(String(cls.id));
                     const teacherName =
+                      sup?.teacherName ||
                       cls.teacher?.user?.profile?.fullName ||
                       cls.teacher?.user?.username ||
                       cls.teacher?.teacherCode ||
-                      'Giảng viên khoa';
+                      'Chưa phân công';
+                    const status = String(sup?.assignmentStatus || cls.assignmentStatus || 'UNASSIGNED');
+                    const statusMeta =
+                      status === 'APPROVED'
+                        ? { label: 'Đã Thẩm Định', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+                        : status === 'PENDING_DEAN'
+                        ? { label: 'Chờ Trưởng Khoa Duyệt', cls: 'bg-amber-50 text-amber-700 border-amber-200' }
+                        : status === 'REJECTED'
+                        ? { label: 'Bị Từ Chối', cls: 'bg-rose-50 text-rose-700 border-rose-200' }
+                        : status === 'DRAFT'
+                        ? { label: 'Bản Nháp', cls: 'bg-gray-50 text-gray-600 border-gray-200' }
+                        : { label: 'Chưa Phân Công', cls: 'bg-gray-50 text-gray-600 border-gray-200' };
                     return (
                       <tr key={cls.id} className="hover:bg-blue-50/30 transition">
                         <td className="py-3.5 px-4">
@@ -460,18 +515,22 @@ export default function LmsTab({ user }: { user: any }) {
                           </div>
                         </td>
                         <td className="py-3.5 px-4 text-center">
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200">
-                            <CheckCircle className="h-3 w-3 text-emerald-600" />
-                            Đã Thẩm Định
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${statusMeta.cls}`}
+                          >
+                            <CheckCircle className="h-3 w-3" />
+                            {statusMeta.label}
                           </span>
                         </td>
                         <td className="py-3.5 px-4 text-center font-bold text-gray-800">
-                          2 Tuần (4 Học liệu)
+                          {Number(sup?.modulesCount ?? 0)} Tuần
                         </td>
-                        <td className="py-3.5 px-4 text-center font-bold text-gray-800">1 Bài tập lớn</td>
+                        <td className="py-3.5 px-4 text-center font-bold text-gray-800">
+                          {Number(sup?.assignmentsCount ?? 0)} Bài tập
+                        </td>
                         <td className="py-3.5 px-4 text-center">
                           <span className="inline-flex items-center rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700">
-                            {cls.students?.length || 35} SV
+                            {Number(sup?.enrolledStudents ?? cls.students?.length ?? 0)} SV
                           </span>
                         </td>
                         <td className="py-3.5 px-4 text-center">
@@ -615,7 +674,8 @@ export default function LmsTab({ user }: { user: any }) {
             <select
               value={selectedClassId}
               onChange={(e) => handleSelectClass(e.target.value)}
-              className="rounded-xl border border-gray-200 bg-gray-50/60 px-3 py-2 text-xs font-medium text-gray-800 outline-none transition focus:border-blue-500 focus:bg-white"
+              disabled={classes.length === 0}
+              className="rounded-xl border border-gray-200 bg-gray-50/60 px-3 py-2 text-xs font-medium text-gray-800 outline-none transition focus:border-blue-500 focus:bg-white disabled:cursor-not-allowed disabled:text-gray-400"
             >
               {classes.length > 0 ? (
                 classes.map((cls) => (
@@ -624,7 +684,7 @@ export default function LmsTab({ user }: { user: any }) {
                   </option>
                 ))
               ) : (
-                <option value="class-demo">SE101.N11 - Lập trình RESTful API</option>
+                <option value="">Chưa có lớp học phần</option>
               )}
             </select>
           </div>
@@ -708,7 +768,19 @@ export default function LmsTab({ user }: { user: any }) {
 
       {/* 2. Sub-tab Content Rendering */}
       <div>
-        {activeSubTab === 'space' && (
+        {!selectedClassId ? (
+          <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-10 text-center">
+            <School className="mx-auto h-8 w-8 text-gray-300" />
+            <p className="mt-3 text-sm font-semibold text-gray-700">
+              Chưa có lớp học phần để hiển thị
+            </p>
+            <p className="mt-1 text-xs text-gray-500">
+              Tài khoản của bạn chưa được phân công hoặc ghi danh vào lớp học phần nào trong học kỳ này.
+            </p>
+          </div>
+        ) : null}
+
+        {selectedClassId && activeSubTab === 'space' && (
           <LmsCourseSpace
             key={selectedClassId}
             classId={selectedClassId}
@@ -723,7 +795,7 @@ export default function LmsTab({ user }: { user: any }) {
           />
         )}
 
-        {activeSubTab === 'assignments' && (
+        {selectedClassId && activeSubTab === 'assignments' && (
           <LmsAssignments
             key={selectedClassId}
             classId={selectedClassId}
@@ -736,7 +808,7 @@ export default function LmsTab({ user }: { user: any }) {
           />
         )}
 
-        {activeSubTab === 'quizzes' && (
+        {selectedClassId && activeSubTab === 'quizzes' && (
           <LmsQuizzes
             key={selectedClassId}
             classId={selectedClassId}
@@ -746,11 +818,11 @@ export default function LmsTab({ user }: { user: any }) {
           />
         )}
 
-        {activeSubTab === 'discussions' && (
+        {selectedClassId && activeSubTab === 'discussions' && (
           <LmsDiscussions key={selectedClassId} classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
         )}
 
-        {activeSubTab === 'gradebook' && (
+        {selectedClassId && activeSubTab === 'gradebook' && (
           <LmsGradebook
             key={selectedClassId}
             classId={selectedClassId}
@@ -760,7 +832,7 @@ export default function LmsTab({ user }: { user: any }) {
           />
         )}
 
-        {activeSubTab === 'calendar' && (
+        {selectedClassId && activeSubTab === 'calendar' && (
           <LmsCalendarAnnouncements key={selectedClassId} classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
         )}
       </div>

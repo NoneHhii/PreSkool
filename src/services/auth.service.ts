@@ -1,4 +1,4 @@
-import api from './api';
+import api, { invalidateAuthSession } from './api';
 import { disconnectSocket } from './socket';
 import { clearScopedAppStorage } from '../utils/authStorage';
 
@@ -45,6 +45,7 @@ export const authService = {
     const accessToken = localStorage.getItem('token');
 
     // Clear auth state & socket synchronously so route guards immediately treat user as logged out
+    invalidateAuthSession();
     disconnectSocket();
     clearScopedAppStorage();
 

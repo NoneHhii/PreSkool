@@ -692,7 +692,14 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
                       </span>
                     ) : (
                       <button
-                        onClick={() =>
+                        onClick={() => {
+                          // Phòng Zoom/Jitsi/LiveKit bên ngoài: mở đúng link nhà cung cấp.
+                          const externalUrl =
+                            room.platform !== 'TEAMS' ? getSafeHref(room.meetingUrl) : null;
+                          if (externalUrl) {
+                            window.open(externalUrl, '_blank', 'noopener,noreferrer');
+                            return;
+                          }
                           handleVerifyAndJoin({
                             id: room.teamMeetingId || roomCode,
                             title: room.title,
@@ -703,8 +710,8 @@ export const TeamsMeetingsHub: React.FC<TeamsMeetingsHubProps> = ({
                             isLive: true,
                             hostName: 'Giảng viên',
                             passcode: room.roomPassword || undefined,
-                          })
-                        }
+                          });
+                        }}
                         className="flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 px-3.5 py-1.5 text-xs font-bold text-white transition shadow-2xs cursor-pointer"
                       >
                         <Play className="h-3.5 w-3.5" />

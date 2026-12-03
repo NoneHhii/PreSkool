@@ -7,6 +7,7 @@ import {
 import { academicService, type Major } from '../../../services/academic.service';
 import { studentService } from '../../../services/student.service';
 import { getApiErrorMessage } from '../../../utils/apiError';
+import { toLocalDateInputValue } from '../../../utils/date';
 import { SearchableSelect } from '../../../components/common/SearchableSelect';
 import {
   Banknote,
@@ -84,7 +85,7 @@ export default function TuitionTab({ user }: TuitionTabProps) {
     studentId: '',
     academicYear: '2026-2027',
     semester: 1,
-    dueDate: new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
+    dueDate: toLocalDateInputValue(new Date(Date.now() + 30 * 86400000)),
     cohort: '',
     majorId: '',
     extraFeeName: '',
@@ -96,6 +97,7 @@ export default function TuitionTab({ user }: TuitionTabProps) {
   // Detail & Payment Modals
   const [detailInvoice, setDetailInvoice] = useState<any>(null);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [confirmPaymentTarget, setConfirmPaymentTarget] = useState<any | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<any>(null);
   const [paymentForm, setPaymentForm] = useState<PaymentData>({
     invoiceId: '',
@@ -1261,7 +1263,7 @@ export default function TuitionTab({ user }: TuitionTabProps) {
                                   <button
                                     type="button"
                                     disabled={reconcilingId === p.id}
-                                    onClick={() => handleConfirmPayment(p.id)}
+                                    onClick={() => setConfirmPaymentTarget(p)}
                                     className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-50 cursor-pointer"
                                   >
                                     Xác Nhận Thu
@@ -1950,6 +1952,40 @@ export default function TuitionTab({ user }: TuitionTabProps) {
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
               >
                 <Printer className="w-4 h-4" /> In Biên Lai
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal xác nhận gạch nợ (in-page, tránh thao tác nhầm) */}
+      {confirmPaymentTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-gray-100 space-y-4">
+            <h3 className="text-base font-bold text-gray-900">Xác Nhận Gạch Nợ Học Phí</h3>
+            <p className="text-xs text-gray-600 leading-relaxed">
+              Xác nhận đã nhận được giao dịch{' '}
+              <strong>{formatCurrency(confirmPaymentTarget.amount)}</strong> và gạch nợ hóa đơn liên quan?
+              Thao tác này không thể hoàn tác.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmPaymentTarget(null)}
+                className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmPaymentTarget;
+                  setConfirmPaymentTarget(null);
+                  if (target?.id) void handleConfirmPayment(target.id);
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Xác Nhận Gạch Nợ
               </button>
             </div>
           </div>

@@ -3,7 +3,6 @@ import { academicService, type Major, type Faculty } from '../../../services/aca
 import { GraduationCap, AlertCircle, CheckCircle, X, Edit2, Trash2 } from 'lucide-react';
 import PageHeader from '../../../components/common/PageHeader';
 import DataTable, { type Column } from '../../../components/common/DataTable';
-import StatusBadge from '../../../components/common/StatusBadge';
 import Button from '../../../components/common/Button';
 import { SearchableSelect } from '../../../components/common/SearchableSelect';
 import { getApiErrorMessage } from '../../../utils/apiError';
@@ -163,7 +162,7 @@ export default function MajorsTab() {
     {
       key: 'status',
       header: 'Trạng Thái',
-      render: () => <StatusBadge status="Active" label="Đang tuyển sinh" />,
+      render: () => <span className="text-xs text-gray-400">—</span>,
     },
     {
       key: 'actions',

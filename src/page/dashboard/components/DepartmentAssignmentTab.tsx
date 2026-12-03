@@ -135,13 +135,13 @@ export default function DepartmentAssignmentTab({ user }: DepartmentAssignmentTa
   }, [currentUser, departments]);
 
   const deptTeachers = useMemo(() => {
-    if (!myDepartment) return teachers;
-    const matched = teachers.filter(
+    // Không fallback sang toàn trường: HOD chỉ được thấy giảng viên bộ môn mình.
+    if (!myDepartment) return [];
+    return teachers.filter(
       (t) =>
         t.departmentId === myDepartment.id ||
         (typeof t.department === 'object' && t.department?.id === myDepartment.id)
     );
-    return matched.length > 0 ? matched : teachers;
   }, [teachers, myDepartment]);
 
   const teacherHoursMap = useMemo(() => {
@@ -171,9 +171,10 @@ export default function DepartmentAssignmentTab({ user }: DepartmentAssignmentTa
   );
 
   const deptCourses = useMemo(() => {
-    if (!myDepartment) return courses;
-    const matched = courses.filter((c) => c.departmentId === myDepartment.id || c.department?.id === myDepartment.id);
-    return matched.length > 0 ? matched : courses;
+    if (!myDepartment) return [];
+    return courses.filter(
+      (c) => c.departmentId === myDepartment.id || c.department?.id === myDepartment.id
+    );
   }, [courses, myDepartment]);
 
   const toggleSelectClass = (id: string) => {

@@ -14,7 +14,9 @@ export interface UnifiedNotificationItem {
 
 export interface UnifiedNotificationsResponse {
   unreadCount: number;
-  items: UnifiedNotificationItem[];
+  // BE trả về `notifications`; giữ `items` để tương thích các phiên bản cũ.
+  notifications?: UnifiedNotificationItem[];
+  items?: UnifiedNotificationItem[];
 }
 
 export const notificationService = {

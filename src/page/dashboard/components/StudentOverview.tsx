@@ -80,7 +80,7 @@ export const StudentOverview: React.FC<StudentOverviewProps> = ({ onNavigateTab,
       setLoading(true);
       const [schedRes, examsRes, gradesRes, curRes, reqRes, standingRes] = await Promise.allSettled([
         academicService.getStudentMySchedule(),
-        examinationService.getExams(),
+        examinationService.getMyExams(),
         examinationService.getMyGrades(),
         academicService.getMyCurriculum(),
         affairsService.getRequests(),
@@ -127,7 +127,8 @@ export const StudentOverview: React.FC<StudentOverviewProps> = ({ onNavigateTab,
         }
         setPassedCourseIds(Array.isArray(payload?.passedCourseIds) ? payload.passedCourseIds : []);
         if (payload?.student) {
-          setApiStudent(payload.student);
+          // Curriculum payload không có status; giữ status từ user.student đăng nhập.
+          setApiStudent({ ...(user?.student || {}), ...payload.student });
         }
       }
       if (reqRes.status === 'fulfilled') {
@@ -137,7 +138,14 @@ export const StudentOverview: React.FC<StudentOverviewProps> = ({ onNavigateTab,
       }
       if (standingRes.status === 'fulfilled') {
         const raw = (standingRes.value as any)?.data?.data ?? (standingRes.value as any)?.data;
-        setAcademicStandings(Array.isArray(raw) ? raw : []);
+        const myStudentId = String(user?.student?.id || '');
+        const list = Array.isArray(raw) ? raw : [];
+        // Chỉ giữ kết quả học vụ của chính sinh viên đang đăng nhập.
+        setAcademicStandings(
+          myStudentId
+            ? list.filter((rec: any) => String(rec.studentId || rec.student?.id || '') === myStudentId)
+            : []
+        );
       }
 
       setLoading(false);
@@ -147,7 +155,7 @@ export const StudentOverview: React.FC<StudentOverviewProps> = ({ onNavigateTab,
     return () => {
       active = false;
     };
-  }, [user?.student?.majorId, user?.student?.major?.id]);
+  }, [user?.student?.id, user?.student?.majorId, user?.student?.major?.id]);
 
   // Weekly schedules & upcoming exams count
   const { weekSchedulesCount, weekExamsCount } = useMemo(() => {

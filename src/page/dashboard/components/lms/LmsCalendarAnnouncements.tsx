@@ -14,6 +14,7 @@ import {
   Timer,
 } from 'lucide-react';
 import { LmsToast, LmsSubmitButton, useEscapeKey, useLmsToast } from './LmsFeedback';
+import { getApiErrorMessage } from '../../../../utils/apiError';
 
 interface LmsCalendarAnnouncementsProps {
   classId: string;
@@ -143,27 +144,29 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
 
     setSubmitting(true);
     try {
-      const newAnn = {
-        id: `ann-${Date.now()}`,
+      const res = await lmsService.createAnnouncement(classId, {
         title: annTitle,
         content: annContent,
-        authorName: user?.fullName || 'Giảng viên phụ trách',
+      });
+      const saved = res?.data?.data ?? res?.data ?? {};
+      const newAnn = {
+        id: saved.id || `ann-${Date.now()}`,
+        title: saved.title || annTitle,
+        content: saved.content || annContent,
+        authorName:
+          saved.authorName || user?.profile?.fullName || user?.fullName || 'Giảng viên phụ trách',
         authorRole: user?.role === 'TEACHER' ? 'Giảng viên' : 'Quản trị viên',
-        createdAt: new Date().toISOString(),
-        isPinned: true,
+        createdAt: saved.createdAt || new Date().toISOString(),
+        isPinned: Boolean(saved.isPinned ?? true),
       };
-
-      try {
-        await lmsService.createAnnouncement(classId, { title: annTitle, content: annContent });
-      } catch {
-        // fallback
-      }
 
       setAnnouncements((prev) => [newAnn, ...prev]);
       setAnnTitle('');
       setAnnContent('');
       setShowAnnounceModal(false);
       showToast('Đã gửi thông báo thành công! Toàn bộ sinh viên trong lớp đã nhận được In-app Notification.');
+    } catch (err: any) {
+      showToast(getApiErrorMessage(err, 'Không thể gửi thông báo cho lớp.'), 'error');
     } finally {
       setSubmitting(false);
     }

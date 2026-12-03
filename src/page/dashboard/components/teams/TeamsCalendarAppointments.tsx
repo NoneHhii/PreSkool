@@ -80,13 +80,16 @@ export const TeamsCalendarAppointments: React.FC<TeamsCalendarAppointmentsProps>
       if (schRes.data && Array.isArray(schRes.data)) {
         schRes.data.forEach((sch: Schedule) => {
           const matchedClass = classes.find((c) => c.id === sch.classId);
+          // Bỏ qua lịch của lớp ngoài phạm vi người dùng.
+          if (!matchedClass) return;
+          const timeMatch = String(sch.shift || '').match(/(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})/);
           events.push({
             id: `sch-${sch.id}`,
-            title: `Lịch học ERP: Ca ${sch.shift} (Phòng ${sch.room})`,
+            title: `Lịch học ERP: ${sch.shift} (Phòng ${sch.room})`,
             type: 'ERP_SCHEDULE',
             date: sch.date,
-            startTime: sch.shift === '1' ? '07:30' : sch.shift === '2' ? '09:30' : sch.shift === '3' ? '13:00' : '15:00',
-            endTime: sch.shift === '1' ? '09:20' : sch.shift === '2' ? '11:20' : sch.shift === '3' ? '14:50' : '16:50',
+            startTime: timeMatch?.[1] || '',
+            endTime: timeMatch?.[2] || '',
             courseName: matchedClass?.course?.name || matchedClass?.code || 'Học phần',
             room: `Phòng ${sch.room}`,
             isLive: false,

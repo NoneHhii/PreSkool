@@ -63,30 +63,15 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     onConfirm: () => void;
   }>({ open: false, title: '', message: '', onConfirm: () => { } });
 
-  // Fallback syllabus if none provided
-  const [syllabus, setSyllabus] = useState<SyllabusData>(
-    initialSyllabus || {
-      objectives:
-        'Trang bị kiến thức phát triển hệ thống phần mềm phân tán, RESTful API chuẩn hóa, kiến trúc Clean Architecture và tối ưu hóa truy vấn CSDL quan hệ.',
-      clos: [
-        'CLO1: Phân tích và thiết kế RESTful API theo chuẩn OpenAPI 3.0',
-        'CLO2: Xây dựng cơ sở dữ liệu quan hệ tối ưu, áp dụng Indexing và Transaction',
-        'CLO3: Đóng gói và triển khai ứng dụng bằng Docker & CI/CD pipeline',
-      ],
-      gradeWeights: {
-        quiz: 0.2,
-        assignment: 0.3,
-        midterm: 0.2,
-        final: 0.3,
-      },
-      textbooks: [
-        'Giáo trình Lập trình Hướng dịch vụ - NXB ĐHQG (2024)',
-        'Clean Architecture: A Craftsman\'s Guide to Software Structure - Robert C. Martin',
-        'Designing Data-Intensive Applications - Martin Kleppmann',
-      ],
-      description: 'Học phần chuyên ngành cốt lõi dành cho sinh viên năm 3 ngành Công nghệ Thông tin & Kỹ thuật Phần mềm.',
-    }
-  );
+  // Không bịa đề cương mẫu: nếu BE chưa có syllabus thì hiển thị trạng thái rỗng thật.
+  const emptySyllabus: SyllabusData = {
+    objectives: '',
+    clos: [],
+    gradeWeights: { quiz: 0, assignment: 0, midterm: 0, final: 0 },
+    textbooks: [],
+    description: '',
+  };
+  const [syllabus, setSyllabus] = useState<SyllabusData>(initialSyllabus || emptySyllabus);
 
   const [modules, setModules] = useState<LmsModuleData[]>(initialModules);
   const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({
@@ -423,21 +408,19 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         url: materialForm.url.trim(),
         moduleId: selectedModuleId,
       };
-      const res = await lmsService.createMaterial(selectedModuleId, payload);
+      let res;
+      try {
+        res = await lmsService.createMaterial(selectedModuleId, payload);
+      } catch (err: any) {
+        showToast(err?.response?.data?.message || 'Không thể lưu học liệu lên máy chủ.', 'error');
+        return;
+      }
       const newMat: MaterialData = res?.data?.data || res?.data || {
         ...payload,
         id: `mat-${Date.now()}`,
         isCompleted: false,
         progressPercent: 0,
       };
-
-      try {
-        const res = await lmsService.createMaterial(selectedModuleId, newMat);
-        if (res?.data?.id) newMat.id = res.data.id;
-      } catch (err: any) {
-        showToast(err?.response?.data?.message || 'Không thể lưu học liệu lên máy chủ.', 'error');
-        return;
-      }
 
       updateModulesState((prev) =>
         prev.map((m) => {
@@ -507,7 +490,9 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
               </span>
               <h2 className="text-xl font-bold text-gray-900">{classNameTitle}</h2>
             </div>
-            <p className="text-xs text-gray-500 max-w-2xl">{syllabus.description}</p>
+            <p className="text-xs text-gray-500 max-w-2xl">
+              {syllabus.description || 'Lớp học phần này chưa được cập nhật đề cương chi tiết.'}
+            </p>
           </div>
 
           {/* Action buttons */}
@@ -515,7 +500,9 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
             {isAdminAuditor ? (
               <span className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-2xs">
                 <Shield className="h-4 w-4 text-indigo-600" />
-                <span>Đề cương đã thẩm định (Auditor Mode)</span>
+                <span>
+                  {syllabus.description ? 'Đề cương đã thẩm định (Auditor Mode)' : 'Chưa có đề cương (Auditor Mode)'}
+                </span>
               </span>
             ) : isTeacher ? (
               <>

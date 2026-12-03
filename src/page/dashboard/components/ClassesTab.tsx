@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { academicService, type Class, type Course, type HomeroomClass, type Major, type Department } from '../../../services/academic.service';
 import { teacherService } from '../../../services/teacher.service';
 import { getApiErrorMessage } from '../../../utils/apiError';
+import { useAcademicTerm } from '../../../contexts/AcademicTermContext';
+import { LmsConfirmModal } from './lms/LmsFeedback';
 import {
   Layers,
   AlertCircle,
@@ -72,6 +74,8 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
   });
   const [submitLoading, setSubmitLoading] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const { selectedAcademicYear, selectedSemester } = useAcademicTerm();
+  const [cancelLowConfirm, setCancelLowConfirm] = useState({ open: false, message: '' });
 
   // Assign Student Modal
   const [showAssignModal, setShowAssignModal] = useState<string | null>(null);
@@ -127,6 +131,19 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
   // Auto Assign Filters
   const [filterCohort, setFilterCohort] = useState('');
   const [filterMajorId, setFilterMajorId] = useState('');
+
+  // Đổi bộ lọc/học kỳ/môn thì danh sách SV chưa xếp lớp đã kiểm tra trước đó phải bị huỷ.
+  useEffect(() => {
+    setUnassignedCount(null);
+    setUnassignedStudentIds([]);
+  }, [
+    filterCohort,
+    filterMajorId,
+    autoAssignData.courseId,
+    autoAssignData.academicYear,
+    autoAssignData.semester,
+    autoAssignData.numberOfClasses,
+  ]);
 
   useEffect(() => {
     fetchData();
@@ -227,7 +244,11 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
       t.email ||
       'Giảng viên';
     const code = t.teacherCode ? ` [${t.teacherCode}]` : '';
-    const dept = t.department ? ` - ${t.department}` : '';
+    const deptName =
+      typeof t.department === 'string'
+        ? t.department
+        : t.department?.name || t.department?.code || '';
+    const dept = deptName ? ` - ${deptName}` : '';
     return `${name}${code}${dept}`;
   };
 
@@ -439,9 +460,6 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
 
     setAssignTeacherLoading(true);
     setMessage(null);
-    const assignedTeacher = teachers.find((t) => t.id === selectedTeacherId);
-    const targetIds = new Set(targetList.map((c) => c.id));
-
     try {
       await Promise.all(
         targetList.map((cls) =>
@@ -468,17 +486,7 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
           'Lỗi khi phân công giảng viên. Vui lòng thử lại.',
       });
     } finally {
-      setClasses((prev) =>
-        prev.map((c) =>
-          targetIds.has(c.id)
-            ? {
-                ...c,
-                teacherId: selectedTeacherId,
-                teacher: assignedTeacher || { id: selectedTeacherId },
-              }
-            : c
-        )
-      );
+      // Không cập nhật lạc quan ở finally: chỉ fetchData() sau khi API thành công mới phản ánh đúng.
       setAssignTeacherLoading(false);
       setSelectedClassForTeacher(null);
       setBulkClassesForTeacher([]);
@@ -569,18 +577,44 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
   };
 
   const handleCancelLowEnrollment = async () => {
-    if (
-      !window.confirm(
-        'Kiểm tra và hủy các lớp học phần không đạt sĩ số tối thiểu (minCapacity) trong kỳ 2026-2027 HK1?'
-      )
-    ) {
-      return;
+    setMessage(null);
+    try {
+      // Bước 1: chạy dry-run theo đúng học kỳ đang chọn để biết trước số lớp bị ảnh hưởng.
+      const preview = await academicService.cancelLowEnrollmentClasses({
+        academicYear: selectedAcademicYear,
+        semester: selectedSemester,
+        dryRun: true,
+      });
+      const previewData: any = (preview as any)?.data ?? preview;
+      const count = Number(
+        previewData?.cancelledClassesCount ?? previewData?.count ?? previewData?.total ?? 0
+      );
+      if (count <= 0) {
+        setMessage({
+          type: 'success',
+          text: `Không có lớp nào dưới sĩ số tối thiểu trong ${selectedAcademicYear} HK${selectedSemester}.`,
+        });
+        return;
+      }
+      setCancelLowConfirm({
+        open: true,
+        message: `Có ${count} lớp học phần dưới sĩ số tối thiểu trong ${selectedAcademicYear} HK${selectedSemester}. Hủy các lớp này? Thao tác không thể hoàn tác.`,
+      });
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: err?.response?.data?.message || 'Không thể kiểm tra lớp thiếu sĩ số.',
+      });
     }
+  };
+
+  const handleConfirmCancelLowEnrollment = async () => {
+    setCancelLowConfirm({ open: false, message: '' });
     setMessage(null);
     try {
       const res = await academicService.cancelLowEnrollmentClasses({
-        academicYear: '2026-2027',
-        semester: 1,
+        academicYear: selectedAcademicYear,
+        semester: selectedSemester,
       });
       setMessage({
         type: 'success',
@@ -593,6 +627,23 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
         text: err?.response?.data?.message || 'Không thể hủy lớp thiếu sĩ số.',
       });
     }
+  };
+
+  const resetAssignModalState = () => {
+    setAssignMode('HOMEROOM');
+    setSelectedManualStudentIds([]);
+    setManualStudentSearch('');
+    setSelectedHomeroomId('');
+  };
+
+  const openAssignModal = (classId: string) => {
+    resetAssignModalState();
+    setShowAssignModal(classId);
+  };
+
+  const closeAssignModal = () => {
+    resetAssignModalState();
+    setShowAssignModal(null);
   };
 
   const handleAssignSubmit = async (e: React.FormEvent) => {
@@ -921,7 +972,7 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
               </button>
               <button
                 type="button"
-                onClick={() => setShowAssignModal(row.id)}
+                onClick={() => openAssignModal(row.id)}
                 className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 hover:border-blue-200 transition cursor-pointer"
                 title="Gán sinh viên hoặc lớp sinh hoạt vào lớp học phần"
               >
@@ -1684,7 +1735,7 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
                 <h3 className="text-base font-bold text-gray-900">Gán Sinh Viên Vào Lớp Học Phần</h3>
               </div>
               <button
-                onClick={() => setShowAssignModal(null)}
+                onClick={closeAssignModal}
                 className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 cursor-pointer"
               >
                 <X className="h-5 w-5" />
@@ -1797,7 +1848,7 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
               )}
 
               <div className="flex items-center justify-end gap-2 border-t border-gray-100 pt-4">
-                <Button type="button" variant="outline" onClick={() => setShowAssignModal(null)}>
+                <Button type="button" variant="outline" onClick={closeAssignModal}>
                   Hủy
                 </Button>
                 <Button type="submit" isLoading={assignLoading}>
@@ -2012,6 +2063,16 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
             ? 'Bạn chưa được phân công lớp học phần nào. Vui lòng chuyển sang tab "Toàn Bộ Lớp Học Phần Trường" để xem tất cả.'
             : 'Chưa có lớp học phần nào trong hệ thống.'
         }
+      />
+
+      <LmsConfirmModal
+        open={cancelLowConfirm.open}
+        title="Hủy Lớp Thiếu Sĩ Số"
+        message={cancelLowConfirm.message}
+        confirmText="Hủy Các Lớp Này"
+        danger
+        onConfirm={handleConfirmCancelLowEnrollment}
+        onCancel={() => setCancelLowConfirm({ open: false, message: '' })}
       />
     </div>
   );

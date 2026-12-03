@@ -117,21 +117,23 @@ export default function FacultyApprovalTab({ user }: FacultyApprovalTabProps = {
   // Resolve current Dean/Vice Dean's Faculty
   const myFaculty = useMemo(() => {
     const teacherObj = currentUser?.teacher;
-    if (teacherObj?.facultyId) {
-      return faculties.find((f) => f.id === teacherObj.facultyId) || teacherObj.faculty;
-    }
     const myTeacherId = teacherObj?.id;
+    // Ưu tiên khoa mà người dùng được phân làm Trưởng/Phó khoa (quan hệ điều hành thực tế),
+    // trước khi dùng facultyId trong hồ sơ giảng viên.
     if (myTeacherId) {
       const byLeader = faculties.find(
         (f) => f.deanId === myTeacherId || f.viceDeanId === myTeacherId
       );
       if (byLeader) return byLeader;
     }
-    return faculties[0];
+    if (teacherObj?.facultyId) {
+      return faculties.find((f) => f.id === teacherObj.facultyId) || teacherObj.faculty;
+    }
+    return undefined;
   }, [currentUser, faculties]);
 
   const facultyDepartments = useMemo(() => {
-    if (!myFaculty) return departments;
+    if (!myFaculty) return [];
     return departments.filter((d) => d.facultyId === myFaculty.id);
   }, [departments, myFaculty]);
 
