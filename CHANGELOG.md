@@ -29,8 +29,12 @@ Ghi nhận các đợt cập nhật và nâng cấp hệ thống cho phân hệ 
   - *Vấn đề:* Một số hàm ghi (`handleSubmitAssignment`, `handleGradeSubmit` ở `LmsAssignments.tsx`; `handleCreateMaterial` ở `LmsCourseSpace.tsx`; `handleSyncToErp` ở `LmsGradebook.tsx`) dùng `catch { // fallback }` khiến lỗi từ BE (quá hạn nộp, 403/500) bị nuốt và báo thành công giả.
   - *Xử lý:* Bắt lỗi trả về `err?.response?.data?.message` qua `showToast(..., 'error')` và dừng cập nhật giả; gắn prefix `user.id` cho cache `lms_groups` và `lms_submissions`.
 
-### Trạng thái đồng bộ Backend (`PreSkool-BE` `origin/main` `0f36dee`)
-- **Đã khớp 57/57 API LMS** giữa `lms.service.ts` và BE (`0f36dee` đã bổ sung đủ 4 route Sửa/Xóa Quiz & Question Bank, `requireNotAuditor`, `"ADMIN"` cho `/my-calendar`, và upload Cloudinary).
+### Trạng thái đồng bộ Backend (`PreSkool-BE` `origin/main` `0f36dee`) & Kết quả rà soát toàn diện LMS
+- **Đã khớp 57/57 API LMS** giữa `lms.service.ts` và BE (`0f36dee` đã bổ sung đủ 4 route Sửa/Xóa Quiz & Question Bank, `requireNotAuditor`, `"ADMIN"` cho `/my-calendar`, `getSupervisionSummary`, `sendAtRiskReminders`, và upload Cloudinary).
+- **Đã hoàn tất xử lý trọn bộ 3 cụm sửa lỗi P0/P1/P2 trên nhánh `HHieu`:**
+  - *Cụm 1 (`6e73ffc` — Contract BE & Sổ điểm):* Bổ sung `classId`/`reason`/`studentIds` trong `lms.service.ts`; thêm `getGradeWeights`, `sendAtRiskReminders`, `getSupervisionSummary`; sửa `LmsGradebook` map đúng `weightConfig`/`avgQuiz`/`avgAssign`/`myGrade`, bỏ fallback `rosterGrades[0]`, nối `getAnalytics` & `sendAtRiskReminders`.
+  - *Cụm 2 (`4013a6b`, `fad84a7`, `79b082f` — Thi Online, Bài tập & Điều hướng lớp):* `LmsQuizzes` lấy `attemptId` & câu hỏi thật từ `startQuiz`, nộp lấy điểm thật từ `submitQuiz`, bổ sung `openTime`/`closeTime`/`questionMatrix`, dropdown giám sát & sửa timer; `LmsAssignments` sửa nút Thanh tra Auditor + khóa input, map `res.data.data` & ISO dates, hiển thị điểm/nhận xét cho SV, chặn nộp rỗng & fix nhóm; `LmsTab` giữ nguyên lớp đang chọn sau refresh, xử lý `0` lớp & nối `getSupervisionSummary`.
+  - *Cụm 3 (`a43e6d8`, `40b6acb` & `LmsCourseSpace.tsx` — Diễn đàn, Lịch & Học liệu):* Xóa toàn bộ dữ liệu demo cứng ở `LmsDiscussions` & `LmsCalendarAnnouncements`, gọi `getForumThreadDetail`, gọi `getMyCalendar` cho cả 3 vai trò, khóa Auditor (nút Ghim & tick Lịch); sửa lỗi Enter xuống dòng ở CLOs/Textbooks, bỏ Syllabus mẫu cứng, validate 100% tỷ trọng, và bỏ nuốt lỗi `catch {}` ở `LmsCourseSpace`.
 - **Kiểm tra đạo văn (Plagiarism):** chưa triển khai ở cả BE và FE.
 
 ---
