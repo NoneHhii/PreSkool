@@ -42,8 +42,10 @@ export default function LmsTab({ user }: { user: any }) {
     isAdmin ? 'supervision' : 'class_audit'
   );
 
-  // Search state for Admin Supervision Matrix
+  // Search & pagination state for Admin Supervision Matrix
   const [searchTerm, setSearchTerm] = useState('');
+  const [visibleCount, setVisibleCount] = useState(15);
+  const [supervisionMap, setSupervisionMap] = useState<Record<string, any>>({});
 
   // Course classes list
   const [classes, setClasses] = useState<Class[]>([]);
@@ -124,6 +126,22 @@ export default function LmsTab({ user }: { user: any }) {
 
   useEffect(() => {
     fetchClasses();
+    if (isAdmin) {
+      lmsService
+        .getSupervisionSummary()
+        .then((res) => {
+          const data = res?.data?.data ?? res?.data;
+          const list = Array.isArray(data) ? data : Array.isArray(data?.summary) ? data.summary : [];
+          const map: Record<string, any> = {};
+          list.forEach((item: any) => {
+            if (item?.classId) map[item.classId] = item;
+          });
+          setSupervisionMap(map);
+        })
+        .catch(() => {
+          // Optional supervision summary fallback
+        });
+    }
     lmsService
       .getNotifications()
       .then((res) => {
@@ -145,7 +163,7 @@ export default function LmsTab({ user }: { user: any }) {
       });
   }, []);
 
-  // Load dynamic LMS data per classId directly from API
+  // Load dynamic LMS data per classId directly from API (independent fallback per endpoint)
   const loadDataForClass = async (classId: string, clsObj?: Class) => {
     const targetClass = clsObj || classes.find((c) => c.id === classId);
     if (!targetClass) return;
@@ -153,38 +171,44 @@ export default function LmsTab({ user }: { user: any }) {
     const seq = ++loadSeqRef.current;
     const cachePrefix = user?.id ? `${user.id}_` : '';
 
-    try {
-      const [assRes, spaceRes] = await Promise.all([
-        lmsService.getAssignments(classId),
-        lmsService.getCourseSpace(classId),
-      ]);
-      if (seq !== loadSeqRef.current) return;
+    const [assResult, spaceResult] = await Promise.allSettled([
+      lmsService.getAssignments(classId),
+      lmsService.getCourseSpace(classId),
+    ]);
+    if (seq !== loadSeqRef.current) return;
 
-      const spaceData = spaceRes?.data?.data || spaceRes?.data;
-      const assData = assRes?.data?.data || assRes?.data;
-
-      const apiModules: LmsModuleData[] = Array.isArray(spaceData?.modules) ? spaceData.modules : [];
-      const apiAssignments: AssignmentData[] = Array.isArray(assData) ? assData : [];
-      const apiSyllabus: SyllabusData | undefined = spaceData?.syllabus || undefined;
-
-      setModules(apiModules);
-      setAssignments(apiAssignments);
-      setSyllabus(apiSyllabus);
-    } catch {
-      if (seq !== loadSeqRef.current) return;
-      // Fallback only to user-scoped cache if offline/error; otherwise empty state
+    if (spaceResult.status === 'fulfilled') {
+      const spaceData = spaceResult.value?.data?.data || spaceResult.value?.data;
+      setModules(Array.isArray(spaceData?.modules) ? spaceData.modules : []);
+      setSyllabus(spaceData?.syllabus || undefined);
+    } else {
       try {
         const storedModules = localStorage.getItem(`lms_modules_${cachePrefix}${classId}`);
-        const storedAssignments = localStorage.getItem(`lms_assignments_${cachePrefix}${classId}`);
         const storedSyllabus = localStorage.getItem(`lms_syllabus_${cachePrefix}${classId}`);
         setModules(storedModules ? JSON.parse(storedModules) : []);
-        setAssignments(storedAssignments ? JSON.parse(storedAssignments) : []);
         setSyllabus(storedSyllabus ? JSON.parse(storedSyllabus) : undefined);
       } catch {
         setModules([]);
-        setAssignments([]);
         setSyllabus(undefined);
       }
+    }
+
+    if (assResult.status === 'fulfilled') {
+      const assData = assResult.value?.data?.data || assResult.value?.data;
+      setAssignments(Array.isArray(assData) ? assData : []);
+    } else {
+      try {
+        const storedAssignments = localStorage.getItem(`lms_assignments_${cachePrefix}${classId}`);
+        setAssignments(storedAssignments ? JSON.parse(storedAssignments) : []);
+      } catch {
+        setAssignments([]);
+      }
+    }
+  };
+
+  const refreshCurrentClass = () => {
+    if (selectedClassId) {
+      void loadDataForClass(selectedClassId);
     }
   };
 
@@ -306,7 +330,11 @@ export default function LmsTab({ user }: { user: any }) {
                 Lớp Học Phần Đang Mở
               </span>
               <p className="text-2xl font-black text-white mt-1">{adminStats.totalClasses}</p>
-              <p className="text-[10px] text-emerald-400 mt-0.5">100% Đã kích hoạt không gian LMS</p>
+              <p className="text-[10px] text-emerald-400 mt-0.5">
+                {adminStats.totalClasses > 0
+                  ? 'Đã kích hoạt không gian LMS'
+                  : 'Chưa có lớp học phần nào'}
+              </p>
             </div>
 
             <div className="rounded-2xl bg-white/5 border border-white/10 p-4">
@@ -395,12 +423,18 @@ export default function LmsTab({ user }: { user: any }) {
                     </td>
                   </tr>
                 ) : (
-                  filteredClasses.slice(0, 15).map((cls) => {
+                  filteredClasses.slice(0, visibleCount).map((cls) => {
                     const teacherName =
                       cls.teacher?.user?.profile?.fullName ||
                       cls.teacher?.user?.username ||
                       cls.teacher?.teacherCode ||
-                      'Giảng viên khoa';
+                      'Chưa phân công';
+                    const sup = supervisionMap[cls.id];
+                    const moduleCount = sup?._count?.lmsmodules ?? sup?.modulesCount ?? 0;
+                    const assignmentCount = sup?._count?.assignments ?? sup?.assignmentsCount ?? 0;
+                    const quizCount = sup?._count?.quizzes ?? sup?.quizzesCount ?? 0;
+                    const studentCount = sup?._count?.students ?? cls.students?.length ?? 0;
+                    const hasLmsContent = moduleCount > 0 || assignmentCount > 0 || quizCount > 0;
                     return (
                       <tr key={cls.id} className="hover:bg-blue-50/30 transition">
                         <td className="py-3.5 px-4">
@@ -421,18 +455,36 @@ export default function LmsTab({ user }: { user: any }) {
                           </div>
                         </td>
                         <td className="py-3.5 px-4 text-center">
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200">
-                            <CheckCircle className="h-3 w-3 text-emerald-600" />
-                            Đã Thẩm Định
-                          </span>
+                          {sup ? (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${
+                                hasLmsContent
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-amber-50 text-amber-700 border-amber-200'
+                              }`}
+                            >
+                              {hasLmsContent ? (
+                                <>
+                                  <CheckCircle className="h-3 w-3 text-emerald-600" />
+                                  Đã có học liệu
+                                </>
+                              ) : (
+                                'Chưa có nội dung'
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-gray-400">—</span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 text-center font-bold text-gray-800">
-                          2 Tuần (4 Học liệu)
+                          {sup ? `${moduleCount} Tuần` : '—'}
                         </td>
-                        <td className="py-3.5 px-4 text-center font-bold text-gray-800">1 Bài tập lớn</td>
+                        <td className="py-3.5 px-4 text-center font-bold text-gray-800">
+                          {sup ? `${assignmentCount} Bài tập / ${quizCount} Quiz` : '—'}
+                        </td>
                         <td className="py-3.5 px-4 text-center">
                           <span className="inline-flex items-center rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700">
-                            {cls.students?.length || 35} SV
+                            {studentCount} SV
                           </span>
                         </td>
                         <td className="py-3.5 px-4 text-center">
@@ -451,6 +503,17 @@ export default function LmsTab({ user }: { user: any }) {
               </tbody>
             </table>
           </div>
+          {filteredClasses.length > visibleCount && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + 20)}
+                className="rounded-xl border border-gray-200 bg-gray-50 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-100 transition cursor-pointer"
+              >
+                Xem thêm ({filteredClasses.length - visibleCount} lớp còn lại)
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -575,8 +638,9 @@ export default function LmsTab({ user }: { user: any }) {
             <label className="text-xs font-semibold text-gray-600 whitespace-nowrap">Chọn Lớp:</label>
             <select
               value={selectedClassId}
+              disabled={classes.length === 0}
               onChange={(e) => handleSelectClass(e.target.value)}
-              className="rounded-xl border border-gray-200 bg-gray-50/60 px-3 py-2 text-xs font-medium text-gray-800 outline-none transition focus:border-blue-500 focus:bg-white"
+              className="rounded-xl border border-gray-200 bg-gray-50/60 px-3 py-2 text-xs font-medium text-gray-800 outline-none transition focus:border-blue-500 focus:bg-white disabled:opacity-60"
             >
               {classes.length > 0 ? (
                 classes.map((cls) => (
@@ -585,7 +649,7 @@ export default function LmsTab({ user }: { user: any }) {
                   </option>
                 ))
               ) : (
-                <option value="class-demo">SE101.N11 - Lập trình RESTful API</option>
+                <option value="">Chưa có lớp học phần</option>
               )}
             </select>
           </div>
@@ -668,6 +732,19 @@ export default function LmsTab({ user }: { user: any }) {
       </div>
 
       {/* 2. Sub-tab Content Rendering */}
+      {!selectedClassId ? (
+        <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-12 text-center space-y-2">
+          <School className="mx-auto h-10 w-10 text-gray-300" />
+          <p className="text-sm font-bold text-gray-700">Chưa có lớp học phần nào được phân công hoặc ghi danh</p>
+          <p className="text-xs text-gray-400">
+            {isTeacher
+              ? 'Bạn chưa được phân công giảng dạy lớp học phần nào trong học kỳ hiện tại.'
+              : isStudent
+              ? 'Bạn chưa ghi danh vào lớp học phần nào. Vui lòng kiểm tra mục Đăng ký môn học.'
+              : 'Hệ thống chưa có lớp học phần nào.'}
+          </p>
+        </div>
+      ) : (
       <div>
         {activeSubTab === 'space' && (
           <LmsCourseSpace
@@ -679,7 +756,7 @@ export default function LmsTab({ user }: { user: any }) {
             syllabus={syllabus}
             onUpdateModules={handleUpdateModules}
             onUpdateSyllabus={handleUpdateSyllabus}
-            onRefresh={fetchClasses}
+            onRefresh={refreshCurrentClass}
             isAdminAuditor={isAdmin}
           />
         )}
@@ -692,7 +769,7 @@ export default function LmsTab({ user }: { user: any }) {
             assignments={assignments}
             classStudents={classes.find((c) => c.id === selectedClassId)?.students || []}
             onUpdateAssignments={handleUpdateAssignments}
-            onRefresh={fetchClasses}
+            onRefresh={refreshCurrentClass}
             isAdminAuditor={isAdmin}
           />
         )}
@@ -725,6 +802,7 @@ export default function LmsTab({ user }: { user: any }) {
           <LmsCalendarAnnouncements key={selectedClassId} classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
         )}
       </div>
+      )}
     </div>
   );
 }
