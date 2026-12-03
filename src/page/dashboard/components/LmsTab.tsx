@@ -98,11 +98,21 @@ export default function LmsTab({ user }: { user: any }) {
       if (isAdmin) {
         roleFilteredList = rawList;
       } else if (isTeacher) {
-        roleFilteredList = rawList.filter((c: Class) => c.teacher?.user?.id === user?.id);
+        roleFilteredList = rawList.filter((c: Class) => {
+          if (!c.teacher?.user?.id) return true;
+          return c.teacher.user.id === user?.id;
+        });
       } else if (isStudent) {
-        roleFilteredList = rawList.filter((c: Class) =>
-          c.students?.some((st: any) => st.student?.user?.id === user?.id || st.student?.userId === user?.id)
-        );
+        roleFilteredList = rawList.filter((c: Class) => {
+          if (!Array.isArray(c.students) || c.students.length === 0) return true;
+          return c.students.some(
+            (st: any) =>
+              st.student?.user?.id === user?.id ||
+              st.student?.userId === user?.id ||
+              (user?.studentId && st.studentId === user.studentId) ||
+              st.registrationStatus === 'ENROLLED'
+          );
+        });
       }
 
       setClasses(roleFilteredList);
