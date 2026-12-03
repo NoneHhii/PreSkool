@@ -17,8 +17,28 @@ import {
   Timer,
   Edit2,
   Trash2,
+  RefreshCw,
 } from 'lucide-react';
 import { LmsConfirmModal, LmsToast, useEscapeKey, useLmsToast } from './LmsFeedback';
+
+const toLocalDatetimeInput = (raw?: string): string => {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+const normalizeMonitoringRow = (m: any, idx: number) => ({
+  ...m,
+  studentId: m.studentId || m.student?.id || m.id || `st-${idx}`,
+  studentCode: m.student?.studentCode || m.studentCode || '—',
+  fullName: m.student?.user?.profile?.fullName || m.fullName || 'Thí sinh',
+  startTime: m.startTime ? new Date(m.startTime).toLocaleTimeString('vi-VN') : '—',
+  progress: m.progress || (m.status === 'SUBMITTED' ? 'Đã nộp bài' : 'Đang làm bài'),
+  tabSwitchCount: Number(m.tabSwitchCount ?? 0),
+  status: m.status || 'IN_PROGRESS',
+});
 
 interface LmsQuizzesProps {
   classId: string;
@@ -57,24 +77,34 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
   const lastCheatAtRef = useRef<number>(0);
 
   const updateQuizzesState = (updater: (prev: QuizData[]) => QuizData[]) => {
-    setQuizzes((prev) => {
-      const next = updater(prev);
-      if (classId) {
-        localStorage.setItem(`lms_quizzes_${classId}`, JSON.stringify(next));
-      }
-      return next;
-    });
+    setQuizzes(updater);
   };
 
   const updateQuestionsState = (updater: (prev: QuestionBankData[]) => QuestionBankData[]) => {
-    setQuestions((prev) => {
-      const next = updater(prev);
-      if (classId) {
-        localStorage.setItem(`lms_questions_${classId}`, JSON.stringify(next));
-      }
-      return next;
-    });
+    setQuestions(updater);
   };
+
+  const [loadingMonitoring, setLoadingMonitoring] = useState(false);
+  const fetchMonitoring = useCallback(async (quizId: string) => {
+    if (!quizId) {
+      setMonitoringList([]);
+      return;
+    }
+    setLoadingMonitoring(true);
+    try {
+      const res = await lmsService.getQuizMonitoring(quizId);
+      const list = Array.isArray(res?.data)
+        ? res.data
+        : Array.isArray(res?.data?.data)
+        ? res.data.data
+        : [];
+      setMonitoringList(list.map(normalizeMonitoringRow));
+    } catch {
+      setMonitoringList([]);
+    } finally {
+      setLoadingMonitoring(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!classId) {
@@ -133,29 +163,15 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
     if (subTab !== 'monitoring' || !monitorQuizId || (!isAdmin && !isTeacher)) {
       return;
     }
-    let cancelled = false;
-    lmsService
-      .getQuizMonitoring(monitorQuizId)
-      .then((res) => {
-        if (cancelled) return;
-        const list = Array.isArray(res?.data)
-          ? res.data
-          : Array.isArray(res?.data?.data)
-          ? res.data.data
-          : [];
-        setMonitoringList(list);
-      })
-      .catch(() => {
-        if (!cancelled) setMonitoringList([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [subTab, monitorQuizId, isAdmin, isTeacher]);
+    void fetchMonitoring(monitorQuizId);
+  }, [subTab, monitorQuizId, isAdmin, isTeacher, fetchMonitoring]);
 
-  // ACTIVE EXAM STATE (STUDENT)
+  // ACTIVE EXAM STATE (STUDENT & TEACHER PREVIEW)
   const [activeQuiz, setActiveQuiz] = useState<QuizData | null>(null);
   const [examAttemptId, setExamAttemptId] = useState<string>('');
+  const [examQuestions, setExamQuestions] = useState<QuestionBankData[]>([]);
+  const [isPreviewMode, setIsPreviewMode] = useState(false);
+  const [startingQuiz, setStartingQuiz] = useState(false);
   const [quizPasswordInput, setQuizPasswordInput] = useState('');
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [isExamRunning, setIsExamRunning] = useState(false);
@@ -173,19 +189,24 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
   const [showAddQuestionModal, setShowAddQuestionModal] = useState(false);
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
 
-  const defaultQuizForm = (): QuizData => ({
-    classId,
-    title: '',
-    description: '',
-    durationMinutes: 15,
-    openTime: '',
-    closeTime: '',
-    password: '',
-    maxAttempts: 1,
-    passingScore: 5.0,
-    shuffleQuestions: true,
-    shuffleOptions: true,
-  });
+  const defaultQuizForm = (): QuizData => {
+    const now = new Date();
+    const nextWeek = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    return {
+      classId,
+      title: '',
+      description: '',
+      durationMinutes: 15,
+      openTime: toLocalDatetimeInput(now.toISOString()),
+      closeTime: toLocalDatetimeInput(nextWeek.toISOString()),
+      password: '',
+      maxAttempts: 1,
+      passingScore: 5.0,
+      shuffleQuestions: true,
+      shuffleOptions: true,
+      questionMatrix: { difficulty: { EASY: 0, MEDIUM: 0, HARD: 0 } },
+    };
+  };
 
   const defaultQuestionForm = (): QuestionBankData => ({
     courseId: courseId || '',
@@ -219,31 +240,47 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
   const executeSubmitExam = useCallback(async () => {
     setIsExamRunning(false);
 
-    try {
-      if (examAttemptId) {
-        await lmsService.submitQuiz(examAttemptId);
+    if (!isPreviewMode && examAttemptId) {
+      try {
+        const res = await lmsService.submitQuiz(examAttemptId);
+        const attempt = res?.data?.data || res?.data;
+        const score = Number(attempt?.score ?? 0);
+        const tabSwitches = Number(attempt?.tabSwitchCount ?? tabSwitchAlert.count);
+        setExamResult({
+          score,
+          totalQuestions: examQuestions.length,
+          passed: score >= (activeQuiz?.passingScore || 5.0),
+          tabSwitches,
+          isServerGraded: true,
+        });
+        showToast(`Đã nộp bài thi thành công! Điểm số: ${score}/10.`);
+      } catch (err: any) {
+        showToast(
+          err?.response?.data?.message || 'Không thể nộp bài thi lên máy chủ. Vui lòng thử lại.',
+          'error'
+        );
       }
-    } catch {
-      // fallback
+      return;
     }
 
     let correctCount = 0;
-    questions.forEach((q) => {
-      if (studentAnswers[q.id!] === q.answer) {
+    examQuestions.forEach((q) => {
+      if (q.answer && studentAnswers[q.id!] === q.answer) {
         correctCount++;
       }
     });
 
-    const score = questions.length > 0 ? Math.round((correctCount / questions.length) * 100) / 10 : 0;
+    const score = examQuestions.length > 0 ? Math.round((correctCount / examQuestions.length) * 100) / 10 : 0;
     setExamResult({
       score,
-      totalQuestions: questions.length,
+      totalQuestions: examQuestions.length,
       correctCount,
       passed: score >= (activeQuiz?.passingScore || 5.0),
       tabSwitches: tabSwitchAlert.count,
+      isServerGraded: false,
     });
-    showToast(`Đã nộp bài thi thành công! Điểm số: ${score}/10.`);
-  }, [examAttemptId, questions, studentAnswers, activeQuiz, tabSwitchAlert.count, showToast]);
+    showToast(`Hoàn tất xem trước đề thi! Điểm số: ${score}/10.`);
+  }, [isPreviewMode, examAttemptId, examQuestions, studentAnswers, activeQuiz, tabSwitchAlert.count, showToast]);
 
   const handleSubmitExam = useCallback(
     (isTimeOut = false) => {
@@ -266,21 +303,24 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
     [executeSubmitExam]
   );
 
-  // Countdown timer effect
+  const submitExamRef = useRef(handleSubmitExam);
+  submitExamRef.current = handleSubmitExam;
+
+  // Countdown timer effect (only depends on isExamRunning to avoid resetting interval per answer)
   useEffect(() => {
     if (!isExamRunning) return;
     const timer = setInterval(() => {
       setTimeLeftSeconds((prev) => {
         if (prev <= 1) {
           clearInterval(timer);
-          handleSubmitExam(true);
+          setTimeout(() => submitExamRef.current(true), 0);
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [isExamRunning, handleSubmitExam]);
+  }, [isExamRunning]);
 
   const handleTriggerCheatingLog = useCallback(
     async (details: string) => {
@@ -336,33 +376,62 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
       setQuizPasswordInput('');
       setShowPasswordModal(true);
     } else {
-      startExamDirectly(quiz);
+      void startExamDirectly(quiz);
     }
   };
 
   const handleConfirmPassword = () => {
-    if (activeQuiz?.password && quizPasswordInput !== activeQuiz.password) {
-      showToast('Mật khẩu ca thi không chính xác! Vui lòng kiểm tra lại với giám thị.', 'error');
-      return;
-    }
-    setShowPasswordModal(false);
-    startExamDirectly(activeQuiz!);
+    void startExamDirectly(activeQuiz!, quizPasswordInput);
   };
 
-  const startExamDirectly = async (quiz: QuizData) => {
-    const attemptId = `att-${Date.now()}`;
-    setExamAttemptId(attemptId);
-    setTimeLeftSeconds(quiz.durationMinutes * 60);
-    setStudentAnswers({});
-    setCurrentQuestionIdx(0);
-    setTabSwitchAlert({ show: false, count: 0 });
-    setExamResult(null);
-    setIsExamRunning(true);
+  const startExamDirectly = async (quiz: QuizData, enteredPassword?: string) => {
+    if (startingQuiz) return;
 
+    if (!isStudent) {
+      if (questions.length === 0) {
+        showToast('Ngân hàng câu hỏi của môn học đang trống. Hãy thêm câu hỏi trước khi xem trước.', 'error');
+        return;
+      }
+      setShowPasswordModal(false);
+      setIsPreviewMode(true);
+      setExamAttemptId('');
+      setExamQuestions(questions);
+      setTimeLeftSeconds((quiz.durationMinutes || 15) * 60);
+      setStudentAnswers({});
+      setCurrentQuestionIdx(0);
+      setTabSwitchAlert({ show: false, count: 0 });
+      setExamResult(null);
+      setIsExamRunning(true);
+      return;
+    }
+
+    setStartingQuiz(true);
     try {
-      await lmsService.startQuiz(quiz.id!, quizPasswordInput);
-    } catch {
-      // fallback
+      const res = await lmsService.startQuiz(quiz.id!, enteredPassword);
+      const data = res?.data?.data || res?.data;
+      const attemptId = data?.attemptId || data?.id || '';
+      const startedQuestions: QuestionBankData[] = Array.isArray(data?.questions) ? data.questions : [];
+      if (!attemptId || startedQuestions.length === 0) {
+        showToast('Bài kiểm tra chưa có câu hỏi hoặc không thể khởi tạo lượt thi.', 'error');
+        return;
+      }
+      setShowPasswordModal(false);
+      setIsPreviewMode(false);
+      setExamAttemptId(attemptId);
+      setExamQuestions(startedQuestions);
+      setTimeLeftSeconds((data?.durationMinutes || quiz.durationMinutes || 15) * 60);
+      setStudentAnswers({});
+      setCurrentQuestionIdx(0);
+      setTabSwitchAlert({ show: false, count: 0 });
+      setExamResult(null);
+      setIsExamRunning(true);
+    } catch (err: any) {
+      showToast(
+        err?.response?.data?.message || 'Không thể bắt đầu bài thi. Vui lòng kiểm tra mật khẩu hoặc thời gian mở đề.',
+        'error'
+      );
+    } finally {
+      setStartingQuiz(false);
     }
   };
 
@@ -385,15 +454,23 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
   };
 
   const handleReopenAttempt = async (studentId: string) => {
-    try {
-      await lmsService.reopenQuizAttempt(quizzes[0]?.id || 'quiz-01', studentId);
-    } catch {
-      // fallback
+    const targetQuizId = monitorQuizId || quizzes[0]?.id;
+    if (!targetQuizId) {
+      showToast('Vui lòng chọn bài thi cần mở lại lượt thi.', 'error');
+      return;
     }
-    setMonitoringList((prev) =>
-      prev.map((s) => (s.studentId === studentId ? { ...s, status: 'REOPENED', tabSwitchCount: 0 } : s))
-    );
-    showToast('Đã mở lại lượt thi thành công cho sinh viên!');
+    try {
+      await lmsService.reopenQuizAttempt(targetQuizId, studentId, 'Giảng viên mở lại lượt thi');
+      setMonitoringList((prev) =>
+        prev.map((s) => (s.studentId === studentId ? { ...s, status: 'REOPENED', tabSwitchCount: 0 } : s))
+      );
+      showToast('Đã mở lại lượt thi thành công cho sinh viên!');
+    } catch (err: any) {
+      showToast(
+        err?.response?.data?.message || 'Không thể mở lại lượt thi. Vui lòng thử lại.',
+        'error'
+      );
+    }
   };
 
   const handleOpenCreateQuizModal = () => {
@@ -409,13 +486,14 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
       title: quiz.title || '',
       description: quiz.description || '',
       durationMinutes: quiz.durationMinutes || 15,
-      openTime: quiz.openTime || '',
-      closeTime: quiz.closeTime || '',
+      openTime: toLocalDatetimeInput(quiz.openTime),
+      closeTime: toLocalDatetimeInput(quiz.closeTime),
       password: quiz.password || '',
       maxAttempts: quiz.maxAttempts || 1,
       passingScore: quiz.passingScore || 5.0,
       shuffleQuestions: quiz.shuffleQuestions ?? true,
       shuffleOptions: quiz.shuffleOptions ?? true,
+      questionMatrix: quiz.questionMatrix || { difficulty: { EASY: 0, MEDIUM: 0, HARD: 0 } },
     });
     setShowCreateQuizModal(true);
   };
@@ -432,11 +510,12 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
         setConfirmState((prev) => ({ ...prev, open: false }));
         try {
           await lmsService.deleteQuiz(quizId);
-        } catch {
-          // fallback
+          updateQuizzesState((prev) => prev.filter((q) => q.id !== quizId));
+          if (monitorQuizId === quizId) setMonitorQuizId('');
+          showToast('Đã xóa đề thi thành công.');
+        } catch (err: any) {
+          showToast(err?.response?.data?.message || 'Không thể xóa đề thi trên máy chủ.', 'error');
         }
-        updateQuizzesState((prev) => prev.filter((q) => q.id !== quizId));
-        showToast('Đã xóa đề thi thành công.');
       },
     });
   };
@@ -444,16 +523,32 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
   const handleCreateQuizSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
+    if (!newQuizForm.openTime || !newQuizForm.closeTime) {
+      showToast('Vui lòng chọn thời gian mở và đóng đề thi.', 'error');
+      return;
+    }
+    const openDate = new Date(newQuizForm.openTime);
+    const closeDate = new Date(newQuizForm.closeTime);
+    if (Number.isNaN(openDate.getTime()) || Number.isNaN(closeDate.getTime()) || closeDate <= openDate) {
+      showToast('Thời gian đóng đề phải sau thời gian mở đề.', 'error');
+      return;
+    }
+
+    const payload: QuizData = {
+      ...newQuizForm,
+      classId,
+      openTime: openDate.toISOString(),
+      closeTime: closeDate.toISOString(),
+      password: newQuizForm.password?.trim() || undefined,
+    };
+
     setSubmitting(true);
     try {
       if (editingQuizId) {
-        try {
-          await lmsService.updateQuiz(editingQuizId, newQuizForm);
-        } catch {
-          // fallback
-        }
+        const res = await lmsService.updateQuiz(editingQuizId, payload);
+        const updated = res?.data?.data || res?.data;
         updateQuizzesState((prev) =>
-          prev.map((q) => (q.id === editingQuizId ? { ...q, ...newQuizForm, classId } : q))
+          prev.map((q) => (q.id === editingQuizId ? { ...q, ...payload, ...(updated || {}), classId } : q))
         );
         setEditingQuizId(null);
         setNewQuizForm(defaultQuizForm());
@@ -462,27 +557,30 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
         return;
       }
 
+      const res = await lmsService.createQuiz(payload);
+      const createdData = res?.data?.data || res?.data;
       const created: QuizData = {
-        ...newQuizForm,
-        classId,
-        id: `quiz-${Date.now()}`,
+        ...payload,
+        ...(createdData || {}),
+        id: createdData?.id || `quiz-${Date.now()}`,
       };
-      try {
-        const res = await lmsService.createQuiz(created);
-        if (res?.data?.id) created.id = res.data.id;
-      } catch {
-        // fallback
-      }
       updateQuizzesState((prev) => [created, ...prev]);
+      if (!monitorQuizId && created.id) setMonitorQuizId(created.id);
       setNewQuizForm(defaultQuizForm());
       setShowCreateQuizModal(false);
       showToast('Đã tạo đề thi mới thành công.');
+    } catch (err: any) {
+      showToast(err?.response?.data?.message || 'Không thể lưu đề thi lên máy chủ.', 'error');
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleOpenAddQuestionModal = () => {
+    if (!courseId) {
+      showToast('Lớp học phần chưa có thông tin môn học (courseId) để thêm câu hỏi.', 'error');
+      return;
+    }
     setEditingQuestionId(null);
     setNewQuestionForm(defaultQuestionForm());
     setCorrectOptionIdx(0);
@@ -518,11 +616,11 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
         setConfirmState((prev) => ({ ...prev, open: false }));
         try {
           await lmsService.deleteQuestionBank(questionId);
-        } catch {
-          // fallback
+          updateQuestionsState((prev) => prev.filter((q) => q.id !== questionId));
+          showToast('Đã xóa câu hỏi khỏi ngân hàng.');
+        } catch (err: any) {
+          showToast(err?.response?.data?.message || 'Không thể xóa câu hỏi trên máy chủ.', 'error');
         }
-        updateQuestionsState((prev) => prev.filter((q) => q.id !== questionId));
-        showToast('Đã xóa câu hỏi khỏi ngân hàng.');
       },
     });
   };
@@ -530,25 +628,29 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
   const handleAddQuestionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
+    const targetCourseId = newQuestionForm.courseId || courseId || '';
+    if (!targetCourseId) {
+      showToast('Thiếu mã môn học (courseId) để lưu câu hỏi.', 'error');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const opts = newQuestionForm.options || ['', '', '', ''];
       const selectedAnswer = opts[correctOptionIdx]?.trim() || newQuestionForm.answer.trim();
       const payload: QuestionBankData = {
         ...newQuestionForm,
+        courseId: targetCourseId,
         title: newQuestionForm.title || newQuestionForm.content.slice(0, 40),
         options: opts,
         answer: selectedAnswer,
       };
 
       if (editingQuestionId) {
-        try {
-          await lmsService.updateQuestionBank(editingQuestionId, payload);
-        } catch {
-          // fallback
-        }
+        const res = await lmsService.updateQuestionBank(editingQuestionId, payload);
+        const updated = res?.data?.data || res?.data;
         updateQuestionsState((prev) =>
-          prev.map((q) => (q.id === editingQuestionId ? { ...q, ...payload } : q))
+          prev.map((q) => (q.id === editingQuestionId ? { ...q, ...payload, ...(updated || {}) } : q))
         );
         setEditingQuestionId(null);
         setNewQuestionForm(defaultQuestionForm());
@@ -558,21 +660,20 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
         return;
       }
 
+      const res = await lmsService.addQuestionBank(payload);
+      const createdData = res?.data?.data || res?.data;
       const created: QuestionBankData = {
         ...payload,
-        id: `qb-${Date.now()}`,
+        ...(createdData || {}),
+        id: createdData?.id || `qb-${Date.now()}`,
       };
-      try {
-        const res = await lmsService.addQuestionBank(created);
-        if (res?.data?.id) created.id = res.data.id;
-      } catch {
-        // fallback
-      }
       updateQuestionsState((prev) => [...prev, created]);
       setNewQuestionForm(defaultQuestionForm());
       setCorrectOptionIdx(0);
       setShowAddQuestionModal(false);
       showToast('Đã thêm câu hỏi mới vào ngân hàng.');
+    } catch (err: any) {
+      showToast(err?.response?.data?.message || 'Không thể lưu câu hỏi lên máy chủ.', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -629,29 +730,29 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
           <div className="flex-1 flex overflow-hidden">
             {/* Left Question Area */}
             <main className="flex-1 overflow-y-auto p-6 md:p-10 max-w-4xl mx-auto w-full">
-              {questions[currentQuestionIdx] && (
+              {examQuestions[currentQuestionIdx] && (
                 <div className="rounded-2xl border border-gray-200 bg-white p-8 shadow-sm space-y-6">
                   <div className="flex items-center justify-between border-b border-gray-100 pb-4">
                     <span className="text-xs font-bold text-blue-600 uppercase tracking-wider">
-                      Câu Hỏi {currentQuestionIdx + 1} / {questions.length}
+                      Câu Hỏi {currentQuestionIdx + 1} / {examQuestions.length}
                     </span>
                     <span className="rounded bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-600">
-                      Độ khó: {questions[currentQuestionIdx].difficulty}
+                      Độ khó: {examQuestions[currentQuestionIdx].difficulty || 'MEDIUM'}
                     </span>
                   </div>
 
                   <h4 className="text-base font-bold text-gray-900 leading-relaxed">
-                    {questions[currentQuestionIdx].content}
+                    {examQuestions[currentQuestionIdx].content}
                   </h4>
 
                   {/* Options */}
                   <div className="space-y-3 pt-2">
-                    {questions[currentQuestionIdx].options?.map((opt, oIdx) => {
-                      const isSelected = studentAnswers[questions[currentQuestionIdx].id!] === opt;
+                    {examQuestions[currentQuestionIdx].options?.map((opt, oIdx) => {
+                      const isSelected = studentAnswers[examQuestions[currentQuestionIdx].id!] === opt;
                       return (
                         <div
                           key={oIdx}
-                          onClick={() => handleSelectAnswer(questions[currentQuestionIdx].id!, opt)}
+                          onClick={() => handleSelectAnswer(examQuestions[currentQuestionIdx].id!, opt)}
                           className={`flex items-center gap-3 rounded-xl border p-4 cursor-pointer transition ${
                             isSelected
                               ? 'border-blue-500 bg-blue-50/60 text-blue-900 font-semibold shadow-xs'
@@ -681,7 +782,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
                       ← Câu Trước
                     </button>
                     <button
-                      disabled={currentQuestionIdx === questions.length - 1}
+                      disabled={currentQuestionIdx === examQuestions.length - 1}
                       onClick={() => setCurrentQuestionIdx((p) => p + 1)}
                       className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-40 cursor-pointer"
                     >
@@ -696,7 +797,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
             <aside className="w-72 border-l border-gray-200 bg-white p-6 hidden lg:block overflow-y-auto">
               <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider mb-4">Danh Sách Câu Hỏi</h4>
               <div className="grid grid-cols-4 gap-2">
-                {questions.map((q, idx) => {
+                {examQuestions.map((q, idx) => {
                   const isAnswered = Boolean(studentAnswers[q.id!]);
                   const isCurrent = currentQuestionIdx === idx;
                   return (
@@ -783,9 +884,13 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
                 <p className="text-3xl font-extrabold text-blue-600 font-mono mt-0.5">{examResult.score}/10</p>
               </div>
               <div>
-                <span className="text-[11px] text-gray-400 uppercase font-semibold">Số Câu Đúng</span>
+                <span className="text-[11px] text-gray-400 uppercase font-semibold">
+                  {examResult.isServerGraded ? 'Tổng Số Câu' : 'Số Câu Đúng'}
+                </span>
                 <p className="text-3xl font-extrabold text-emerald-600 font-mono mt-0.5">
-                  {examResult.correctCount}/{examResult.totalQuestions}
+                  {examResult.isServerGraded
+                    ? `${examResult.totalQuestions} câu`
+                    : `${examResult.correctCount}/${examResult.totalQuestions}`}
                 </p>
               </div>
             </div>
@@ -804,9 +909,9 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
               )}
             </div>
 
-            {showAnswerReview && (
+            {showAnswerReview && !examResult.isServerGraded && (
               <div className="my-4 text-left space-y-2.5 max-h-72 overflow-y-auto border-t border-b border-gray-100 py-3">
-                {questions.map((q, idx) => {
+                {examQuestions.map((q, idx) => {
                   const chosen = studentAnswers[q.id!] || '';
                   const isCorrect = chosen === q.answer;
                   return (
@@ -850,13 +955,15 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
             )}
 
             <div className="flex flex-col sm:flex-row gap-2">
-              <button
-                type="button"
-                onClick={() => setShowAnswerReview((prev) => !prev)}
-                className="flex-1 rounded-xl border border-blue-200 bg-blue-50 py-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 transition cursor-pointer"
-              >
-                {showAnswerReview ? 'Ẩn Chi Tiết Đáp Án' : 'Xem Chi Tiết Đáp Án'}
-              </button>
+              {!examResult.isServerGraded && (
+                <button
+                  type="button"
+                  onClick={() => setShowAnswerReview((prev) => !prev)}
+                  className="flex-1 rounded-xl border border-blue-200 bg-blue-50 py-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 transition cursor-pointer"
+                >
+                  {showAnswerReview ? 'Ẩn Chi Tiết Đáp Án' : 'Xem Chi Tiết Đáp Án'}
+                </button>
+              )}
               <button
                 onClick={() => {
                   setExamResult(null);
@@ -988,7 +1095,16 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
               </div>
 
               <div className="flex items-center justify-between gap-2 pt-1">
-                <span className="text-[11px] text-gray-400">Đảo đề ngẫu nhiên ✓</span>
+                <div className="text-[11px] text-gray-500">
+                  {quiz.openTime && quiz.closeTime ? (
+                    <span>
+                      Mở: {new Date(quiz.openTime).toLocaleDateString('vi-VN')} →{' '}
+                      {new Date(quiz.closeTime).toLocaleDateString('vi-VN')}
+                    </span>
+                  ) : (
+                    <span>{quiz.shuffleQuestions ? 'Đảo đề ngẫu nhiên ✓' : 'Đề cố định'}</span>
+                  )}
+                </div>
 
                 <div className="flex items-center gap-2">
                   {isTeacher && (
@@ -1031,7 +1147,18 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
       {/* 2. QUESTION BANK */}
       {subTab === 'question_bank' && (
         <div className="space-y-4">
-          {questions.map((q, idx) => (
+          {questions.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-10 text-center">
+              <FileQuestion className="mx-auto h-8 w-8 text-gray-300 mb-2" />
+              <p className="text-sm font-semibold text-gray-700">Ngân hàng câu hỏi chưa có dữ liệu</p>
+              <p className="text-xs text-gray-400 mt-1">
+                {isTeacher
+                  ? 'Bấm "+ Thêm Câu Hỏi" để xây dựng ngân hàng câu hỏi cho môn học này.'
+                  : 'Chưa có câu hỏi nào trong ngân hàng môn học.'}
+              </p>
+            </div>
+          ) : (
+            questions.map((q, idx) => (
             <div key={q.id || idx} className="rounded-xl border border-gray-100 bg-white p-5 shadow-xs space-y-3">
               <div className="flex items-center justify-between border-b border-gray-100 pb-2">
                 <div className="flex items-center gap-2">
@@ -1091,21 +1218,43 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
                 ))}
               </div>
             </div>
-          ))}
+          ))
+          )}
         </div>
       )}
 
       {/* 3. REAL-TIME MONITORING */}
       {subTab === 'monitoring' && (
         <div className="rounded-2xl border border-gray-100 bg-white shadow-xs overflow-hidden">
-          <div className="p-4 bg-gray-50/70 border-b border-gray-100 flex items-center justify-between">
+          <div className="p-4 bg-gray-50/70 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h4 className="text-xs font-bold text-gray-900">Danh Sách Thí Sinh Trong Phòng Thi</h4>
-              <p className="text-[11px] text-gray-500">Giám sát hành vi vi phạm & thời gian thực</p>
+              <p className="text-[11px] text-gray-500">Giám sát hành vi vi phạm & lượt làm bài theo đề thi</p>
             </div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800 animate-pulse">
-              ● Đang truyền tín hiệu trực tiếp
-            </span>
+            <div className="flex items-center gap-2">
+              {quizzes.length > 0 && (
+                <select
+                  value={monitorQuizId}
+                  onChange={(e) => setMonitorQuizId(e.target.value)}
+                  className="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 outline-none focus:border-blue-500 max-w-xs"
+                >
+                  {quizzes.map((q) => (
+                    <option key={q.id} value={q.id}>
+                      {q.title}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                disabled={!monitorQuizId || loadingMonitoring}
+                onClick={() => void fetchMonitoring(monitorQuizId)}
+                className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-100 transition cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingMonitoring ? 'animate-spin' : ''}`} />
+                <span>Làm mới</span>
+              </button>
+            </div>
           </div>
 
           <table className="w-full text-left text-xs">
@@ -1300,6 +1449,121 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
                 </div>
               </div>
 
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-gray-700 block mb-1">Thời gian mở đề</label>
+                  <input
+                    type="datetime-local"
+                    value={newQuizForm.openTime}
+                    onChange={(e) => setNewQuizForm({ ...newQuizForm, openTime: e.target.value })}
+                    className="w-full rounded-lg border border-gray-200 p-2 outline-none focus:border-blue-500"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-gray-700 block mb-1">Thời gian đóng đề</label>
+                  <input
+                    type="datetime-local"
+                    value={newQuizForm.closeTime}
+                    onChange={(e) => setNewQuizForm({ ...newQuizForm, closeTime: e.target.value })}
+                    className="w-full rounded-lg border border-gray-200 p-2 outline-none focus:border-blue-500"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-semibold text-gray-700 block mb-1">
+                  Ma trận câu hỏi lấy từ Ngân hàng (Tùy chọn)
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <span className="text-[10px] text-gray-500 block mb-0.5">Số câu Dễ</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={newQuizForm.questionMatrix?.difficulty?.EASY || 0}
+                      onChange={(e) =>
+                        setNewQuizForm({
+                          ...newQuizForm,
+                          questionMatrix: {
+                            ...newQuizForm.questionMatrix,
+                            difficulty: {
+                              ...newQuizForm.questionMatrix?.difficulty,
+                              EASY: Math.max(0, parseInt(e.target.value) || 0),
+                            },
+                          },
+                        })
+                      }
+                      className="w-full rounded-lg border border-gray-200 p-2 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-gray-500 block mb-0.5">Số câu Trung bình</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={newQuizForm.questionMatrix?.difficulty?.MEDIUM || 0}
+                      onChange={(e) =>
+                        setNewQuizForm({
+                          ...newQuizForm,
+                          questionMatrix: {
+                            ...newQuizForm.questionMatrix,
+                            difficulty: {
+                              ...newQuizForm.questionMatrix?.difficulty,
+                              MEDIUM: Math.max(0, parseInt(e.target.value) || 0),
+                            },
+                          },
+                        })
+                      }
+                      className="w-full rounded-lg border border-gray-200 p-2 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-gray-500 block mb-0.5">Số câu Khó</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={newQuizForm.questionMatrix?.difficulty?.HARD || 0}
+                      onChange={(e) =>
+                        setNewQuizForm({
+                          ...newQuizForm,
+                          questionMatrix: {
+                            ...newQuizForm.questionMatrix,
+                            difficulty: {
+                              ...newQuizForm.questionMatrix?.difficulty,
+                              HARD: Math.max(0, parseInt(e.target.value) || 0),
+                            },
+                          },
+                        })
+                      }
+                      className="w-full rounded-lg border border-gray-200 p-2 outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                <label className="flex items-center gap-2 cursor-pointer text-gray-700 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(newQuizForm.shuffleQuestions)}
+                    onChange={(e) => setNewQuizForm({ ...newQuizForm, shuffleQuestions: e.target.checked })}
+                    className="rounded border-gray-300"
+                  />
+                  <span>Đảo thứ tự câu hỏi</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer text-gray-700 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(newQuizForm.shuffleOptions)}
+                    onChange={(e) => setNewQuizForm({ ...newQuizForm, shuffleOptions: e.target.checked })}
+                    className="rounded border-gray-300"
+                  />
+                  <span>Đảo đáp án A/B/C/D</span>
+                </label>
+              </div>
+
               <div>
                 <label className="font-semibold text-gray-700 block mb-1">Mật khẩu ca thi (Để trống nếu không khóa)</label>
                 <input
@@ -1388,6 +1652,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
                     <option value="EASY">Dễ (EASY)</option>
                     <option value="MEDIUM">Trung bình (MEDIUM)</option>
                     <option value="HARD">Khó (HARD)</option>
+                    <option value="VERY_HARD">Rất khó (VERY_HARD)</option>
                   </select>
                 </div>
               </div>
