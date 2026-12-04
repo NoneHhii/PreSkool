@@ -52,10 +52,32 @@ export default function LmsTab({ user }: { user: any }) {
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [selectedClassName, setSelectedClassName] = useState<string>('Lớp Học Phần');
 
-  // Active Sub-tab in LMS Class view
+  const subTabStorageKey = `lms_subtab_${user?.id || 'anon'}`;
+  const classStorageKey = `lms_class_${user?.id || 'anon'}`;
+  const validSubTabs = ['space', 'assignments', 'quizzes', 'discussions', 'gradebook', 'calendar'] as const;
+
+  // Active Sub-tab in LMS Class view (persisted across F5 per user session)
   const [activeSubTab, setActiveSubTab] = useState<
     'space' | 'assignments' | 'quizzes' | 'discussions' | 'gradebook' | 'calendar'
-  >('space');
+  >(() => {
+    try {
+      const saved = sessionStorage.getItem(`lms_subtab_${user?.id || 'anon'}`);
+      if (saved && (validSubTabs as readonly string[]).includes(saved)) {
+        return saved as 'space' | 'assignments' | 'quizzes' | 'discussions' | 'gradebook' | 'calendar';
+      }
+    } catch {
+      // ignore storage error
+    }
+    return 'space';
+  });
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(subTabStorageKey, activeSubTab);
+    } catch {
+      // ignore storage error
+    }
+  }, [activeSubTab, subTabStorageKey]);
 
   // Dynamic Class LMS Data
   const [modules, setModules] = useState<LmsModuleData[]>([]);
@@ -117,7 +139,15 @@ export default function LmsTab({ user }: { user: any }) {
 
       setClasses(roleFilteredList);
 
-      const defaultClass = roleFilteredList[0];
+      let savedClassId = '';
+      try {
+        savedClassId = sessionStorage.getItem(classStorageKey) || '';
+      } catch {
+        // ignore storage error
+      }
+      const defaultClass =
+        (savedClassId ? roleFilteredList.find((c) => c.id === savedClassId) : undefined) ||
+        roleFilteredList[0];
       if (defaultClass) {
         setSelectedClassId(defaultClass.id);
         setSelectedClassName(`${defaultClass.code} - ${defaultClass.course?.name || 'Lớp Học Phần'}`);
@@ -233,6 +263,11 @@ export default function LmsTab({ user }: { user: any }) {
 
   const handleSelectClass = (cId: string) => {
     setSelectedClassId(cId);
+    try {
+      sessionStorage.setItem(classStorageKey, cId);
+    } catch {
+      // ignore storage error
+    }
     const found = classes.find((c) => c.id === cId);
     if (found) {
       setSelectedClassName(`${found.code} - ${found.course?.name || 'Lớp Học Phần'}`);
@@ -242,6 +277,11 @@ export default function LmsTab({ user }: { user: any }) {
 
   const handleEnterClassAudit = (cls: Class) => {
     setSelectedClassId(cls.id);
+    try {
+      sessionStorage.setItem(classStorageKey, cls.id);
+    } catch {
+      // ignore storage error
+    }
     setSelectedClassName(`${cls.code} - ${cls.course?.name || 'Lớp Học Phần'}`);
     loadDataForClass(cls.id, cls);
     setAdminViewMode('class_audit');

@@ -235,7 +235,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
         ...prev,
         fileUrl: uploadedUrl,
       }));
-      showToast('Đã tải tệp bài nộp lên máy chủ thành công.');
+      showToast('Đã tải tệp lên máy chủ. Hãy bấm "Xác Nhận Nộp Bài" để hoàn tất.');
     } catch (err: any) {
       setUploadedSubmissionFileName('');
       showToast(
