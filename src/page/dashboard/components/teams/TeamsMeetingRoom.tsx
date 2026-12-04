@@ -827,16 +827,17 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     const iceServers: RTCIceServer[] = [
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
-      { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:openrelay.metered.ca:80' },
       // Public TURN relay (UDP/TCP/TLS 443) hỗ trợ kết nối giữa 2 máy khác mạng / Symmetric NAT
       {
         urls: [
           'turn:openrelay.metered.ca:80',
           'turn:openrelay.metered.ca:80?transport=tcp',
           'turn:openrelay.metered.ca:443',
-          'turns:openrelay.metered.ca:443?transport=tcp',
+          'turn:openrelay.metered.ca:443?transport=tcp',
+          'turns:openrelay.metered.ca:443',
         ],
-        username: 'openrelayproject',
+        username: 'openrelayproject@gmail.com',
         credential: 'openrelayproject',
       },
     ];
@@ -878,13 +879,22 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         });
       }
 
-      // Send local ICE candidates to target user
+      // Send local ICE candidates to target user (serialize to plain JSON tránh DataCloneError)
       pc.onicecandidate = (event) => {
         if (event.candidate) {
+          const serializedCandidate =
+            typeof event.candidate.toJSON === 'function'
+              ? event.candidate.toJSON()
+              : {
+                  candidate: event.candidate.candidate,
+                  sdpMid: event.candidate.sdpMid,
+                  sdpMLineIndex: event.candidate.sdpMLineIndex,
+                  usernameFragment: event.candidate.usernameFragment,
+                };
           socketService.emit('webrtc_ice_candidate', {
             meetingId: meetingKey,
             targetUserId,
-            candidate: event.candidate,
+            candidate: serializedCandidate,
           });
         }
       };
@@ -892,6 +902,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       // Theo dõi trạng thái ICE / Connection & tự động restartIce nếu rớt giữa chừng
       const handleStateChange = async () => {
         const state = pc.iceConnectionState || pc.connectionState;
+        console.log(`[WebRTC] Peer ${targetUserId} ICE=${pc.iceConnectionState} Conn=${pc.connectionState}`);
         setRemotePeers((prev) => {
           const existing = prev.get(targetUserId);
           if (!existing) return prev;
@@ -908,10 +919,11 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
             if (pc.signalingState === 'stable') {
               const offer = await pc.createOffer({ iceRestart: true });
               await pc.setLocalDescription(offer);
+              const localDesc = pc.localDescription || offer;
               socketService.emit('webrtc_offer', {
                 meetingId: meetingKey,
                 targetUserId,
-                sdp: offer,
+                sdp: { type: localDesc.type, sdp: localDesc.sdp },
               });
             }
           } catch (err) {
@@ -1037,10 +1049,11 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
 
+        const localDesc = pc.localDescription || offer;
         socketService.emit('webrtc_offer', {
           meetingId: meetingKey,
           targetUserId: remoteUserId,
-          sdp: pc.localDescription || offer,
+          sdp: { type: localDesc.type, sdp: localDesc.sdp },
         });
       } catch (err) {
         console.warn('Error creating WebRTC offer:', err);
@@ -1098,10 +1111,11 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
 
+        const localDesc = pc.localDescription || answer;
         socketService.emit('webrtc_answer', {
           meetingId: meetingKey,
           targetUserId: fromUserId,
-          sdp: pc.localDescription || answer,
+          sdp: { type: localDesc.type, sdp: localDesc.sdp },
         });
       } catch (err) {
         console.warn('Error handling WebRTC offer:', err);
@@ -1507,10 +1521,11 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         try {
           const offer = await pc.createOffer();
           await pc.setLocalDescription(offer);
+          const localDesc = pc.localDescription || offer;
           socketService.emit('webrtc_offer', {
             meetingId: meetingKey,
             targetUserId,
-            sdp: pc.localDescription || offer,
+            sdp: { type: localDesc.type, sdp: localDesc.sdp },
           });
         } catch (err) {
           console.warn('[WebRTC] Late localStream renegotiation error:', err);

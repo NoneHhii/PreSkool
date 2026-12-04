@@ -215,8 +215,15 @@ class SocketService {
     }
 
     // 2. BroadcastChannel:
-    // KHÔNG phát trùng sự kiện chat/message khi Socket.IO đang kết nối hoạt động
-    if (isSocketLive && (event === 'channel_message' || event === 'direct_message')) {
+    // KHÔNG phát trùng sự kiện chat/message hoặc WebRTC signaling khi Socket.IO đang kết nối hoạt động
+    if (
+      isSocketLive &&
+      (event === 'channel_message' ||
+        event === 'direct_message' ||
+        event === 'webrtc_offer' ||
+        event === 'webrtc_answer' ||
+        event === 'webrtc_ice_candidate')
+    ) {
       return;
     }
 
