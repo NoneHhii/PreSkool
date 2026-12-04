@@ -6,7 +6,6 @@ import {
   type SubmissionData,
   type GradeSubmissionData,
 } from '../../../../services/lms.service';
-import { getApiErrorMessage } from '../../../../utils/apiError';
 import {
   FileText,
   Clock,
@@ -35,6 +34,57 @@ interface LmsAssignmentsProps {
   isAdminAuditor?: boolean;
 }
 
+const normalizeSubmission = (s: any) => ({
+  ...s,
+  studentName:
+    s?.student?.user?.profile?.fullName ||
+    s?.studentName ||
+    s?.group?.name ||
+    'Sinh viên',
+  studentCode: s?.student?.studentCode || s?.studentCode || '',
+});
+
+const normalizeGroup = (g: any): AssignmentGroup => ({
+  ...g,
+  members: Array.isArray(g?.members)
+    ? g.members.map((m: any, idx: number) => ({
+        id: m?.student?.id || m?.studentId || m?.id || `mem-${idx}`,
+        studentCode: m?.student?.studentCode || m?.studentCode || '',
+        fullName:
+          m?.student?.user?.profile?.fullName ||
+          m?.fullName ||
+          'Thành viên',
+      }))
+    : [],
+});
+
+const toIsoOrUndefined = (localStr?: string): string | undefined => {
+  if (!localStr || !localStr.trim()) return undefined;
+  const d = new Date(localStr);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+};
+
+const getAssignmentStatusBadge = (ass: AssignmentData) => {
+  const now = Date.now();
+  const openAt = ass.openDate ? new Date(ass.openDate).getTime() : NaN;
+  const deadlineAt = ass.deadline ? new Date(ass.deadline).getTime() : NaN;
+  const cutOffAt = ass.cutOffDate ? new Date(ass.cutOffDate).getTime() : NaN;
+
+  if (!Number.isNaN(openAt) && now < openAt) {
+    return { label: 'Chưa mở', className: 'bg-gray-100 text-gray-600', isLocked: true };
+  }
+  if (!Number.isNaN(cutOffAt) && now > cutOffAt) {
+    return { label: 'Đã khóa nộp', className: 'bg-rose-100 text-rose-700', isLocked: true };
+  }
+  if (!Number.isNaN(deadlineAt) && now > deadlineAt) {
+    if (ass.allowLate) {
+      return { label: 'Quá hạn (Nộp trễ)', className: 'bg-amber-100 text-amber-800', isLocked: false };
+    }
+    return { label: 'Hết hạn nộp', className: 'bg-rose-100 text-rose-700', isLocked: true };
+  }
+  return { label: 'Đang mở', className: 'bg-emerald-50 text-emerald-700', isLocked: false };
+};
+
 export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   classId,
   user,
@@ -59,7 +109,6 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   const [assignments, setAssignments] = useState<AssignmentData[]>(initialAssignments);
 
   useEffect(() => {
-    // API danh sách trả về mySubmission thay vì isSubmitted; chuẩn hoá để nút Nộp/Đã nộp đúng.
     setAssignments(
       (initialAssignments || []).map((ass: any) => ({
         ...ass,
@@ -70,11 +119,9 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   }, [initialAssignments, classId]);
 
   const updateAssignmentsState = (updater: (prev: AssignmentData[]) => AssignmentData[]) => {
-    setAssignments((prev) => {
-      const next = updater(prev);
-      onUpdateAssignments?.(next);
-      return next;
-    });
+    const next = updater(assignments);
+    setAssignments(next);
+    onUpdateAssignments?.(next);
   };
 
   // Groups state (loaded from API or localStorage per classId, no hardcoded demo)
@@ -111,22 +158,53 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
       .getAssignmentGroups(classId)
       .then((res) => {
         if (!active) return;
-        const list = Array.isArray(res?.data?.data)
-          ? res.data.data
-          : Array.isArray(res?.data)
-          ? res.data
-          : [];
-        setGroups(list);
-        localStorage.setItem(`lms_groups_${cachePrefix}${classId}`, JSON.stringify(list));
+        const raw = res?.data?.data ?? res?.data;
+        if (Array.isArray(raw)) {
+          const normalized = raw.map(normalizeGroup);
+          setGroups(normalized);
+          localStorage.setItem(`lms_groups_${cachePrefix}${classId}`, JSON.stringify(normalized));
+        }
       })
       .catch(() => {
-        // Fallback to localStorage / empty state
+        // Keep cached groups on network error
       });
 
     return () => {
       active = false;
     };
-  }, [classId]);
+  }, [classId, cachePrefix]);
+
+  // Load Student's own submissions (score, feedback, status) from BE
+  const [mySubmissionsByAssignment, setMySubmissionsByAssignment] = useState<Record<string, any>>({});
+  useEffect(() => {
+    if (!isStudent || assignments.length === 0) {
+      setMySubmissionsByAssignment({});
+      return;
+    }
+    let active = true;
+    Promise.allSettled(
+      assignments
+        .filter((a) => Boolean(a.id))
+        .map(async (a) => {
+          const res = await lmsService.getSubmissions(a.id!);
+          const raw = res?.data?.data ?? res?.data;
+          const list = Array.isArray(raw) ? raw.map(normalizeSubmission) : [];
+          return { assignmentId: a.id!, sub: list[0] || null };
+        })
+    ).then((results) => {
+      if (!active) return;
+      const map: Record<string, any> = {};
+      results.forEach((r) => {
+        if (r.status === 'fulfilled' && r.value.sub) {
+          map[r.value.assignmentId] = r.value.sub;
+        }
+      });
+      setMySubmissionsByAssignment(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isStudent, assignments]);
 
   // Submission Modal
   const [selectedAssignment, setSelectedAssignment] = useState<AssignmentData | null>(null);
@@ -144,8 +222,8 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   const handleSelectSubmissionFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 4.5 * 1024 * 1024) {
-      showToast('Dung lượng tệp vượt quá giới hạn tối đa 4.5MB.', 'error');
+    if (file.size > 4 * 1024 * 1024) {
+      showToast('Dung lượng tệp vượt quá giới hạn tối đa 4MB.', 'error');
       e.target.value = '';
       return;
     }
@@ -163,7 +241,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
         ...prev,
         fileUrl: uploadedUrl,
       }));
-      showToast('Đã tải tệp bài nộp lên máy chủ thành công.');
+      showToast('Đã tải tệp lên máy chủ. Hãy bấm "Xác Nhận Nộp Bài" để hoàn tất.');
     } catch (err: any) {
       setUploadedSubmissionFileName('');
       showToast(
@@ -238,34 +316,23 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
 
   const handleOpenSubmit = (ass: AssignmentData) => {
     setSelectedAssignment(ass);
+    setUploadedSubmissionFileName('');
+    const prevSub = ass.id ? mySubmissionsByAssignment[ass.id] : undefined;
     setSubmitForm({
-      fileUrl: '',
-      onlineText: '',
-      linkUrl: '',
-      submissionType: 'HYBRID',
-      comments: '',
+      fileUrl: prevSub?.fileUrl || '',
+      onlineText: prevSub?.onlineText || '',
+      linkUrl: prevSub?.linkUrl || '',
+      submissionType: prevSub?.submissionType || 'HYBRID',
+      comments: prevSub?.comments || '',
     });
     setShowSubmitModal(true);
   };
 
   const handleOpenGrading = async (ass: AssignmentData) => {
-    // Danh sách lớp không trả rubric/maxScore; lấy chi tiết bài tập trước khi chấm.
-    let assignment = ass;
-    if (ass.id) {
-      try {
-        const res = await lmsService.getAssignmentDetail(ass.id);
-        const detail = res?.data?.data ?? res?.data;
-        if (detail && typeof detail === 'object') {
-          assignment = { ...ass, ...detail, maxScore: Number(detail.maxScore) || ass.maxScore || 10 };
-        }
-      } catch {
-        // giữ dữ liệu từ danh sách nếu không tải được chi tiết
-      }
-    }
-    setSelectedAssignment(assignment);
+    setSelectedAssignment(ass);
     const initialRubricScores: Record<string, number> = {};
-    if (assignment.rubric && assignment.rubric.length > 0) {
-      assignment.rubric.forEach((_, idx) => {
+    if (ass.rubric && ass.rubric.length > 0) {
+      ass.rubric.forEach((_, idx) => {
         initialRubricScores[idx.toString()] = 0;
       });
     }
@@ -275,16 +342,10 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
       if (ass.id) {
         const res = await lmsService.getSubmissions(ass.id);
         const list = Array.isArray(res?.data) ? res.data : Array.isArray(res?.data?.data) ? res.data.data : [];
-        if (list.length > 0) {
-          loadedSubmissions = list;
-        }
+        loadedSubmissions = list.map(normalizeSubmission);
       }
     } catch {
-      // Fallback to local session submissions if backend has none
-    }
-
-    if (loadedSubmissions.length === 0) {
-      loadedSubmissions = getLocalSubmissions(ass.id);
+      loadedSubmissions = getLocalSubmissions(ass.id).map(normalizeSubmission);
     }
 
     setSubmissionsList(loadedSubmissions);
@@ -303,18 +364,58 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
     e.preventDefault();
     if (!selectedAssignment || submitting) return;
 
+    const hasContent =
+      Boolean(submitForm.fileUrl?.trim()) ||
+      Boolean(submitForm.linkUrl?.trim()) ||
+      Boolean(submitForm.onlineText?.trim());
+    if (!hasContent) {
+      showToast('Vui lòng đính kèm tệp, đường dẫn hoặc nội dung bài làm trước khi nộp.', 'error');
+      return;
+    }
+
     setSubmitting(true);
     try {
-      await lmsService.submitAssignment(selectedAssignment.id!, submitForm);
+      let createdSub: any = null;
+      try {
+        const res = await lmsService.submitAssignment(selectedAssignment.id!, submitForm);
+        createdSub = res?.data?.data || res?.data;
+      } catch (err: any) {
+        showToast(
+          err?.response?.data?.message || 'Không thể nộp bài tập. Vui lòng kiểm tra thời hạn hoặc thử lại.',
+          'error'
+        );
+        return;
+      }
+
+      if (selectedAssignment.id) {
+        const existing = getLocalSubmissions(selectedAssignment.id);
+        const studentCode = user?.student?.studentCode || user?.studentCode || user?.code || user?.username || 'SV';
+        const studentName = user?.profile?.fullName || user?.fullName || user?.username || 'Sinh viên';
+        const newSub = normalizeSubmission({
+          ...(createdSub || {}),
+          id: createdSub?.id || `sub-${user?.id || Date.now()}`,
+          studentName,
+          studentCode,
+          submittedAt: createdSub?.submittedAt || new Date().toISOString(),
+          fileUrl: submitForm.fileUrl,
+          linkUrl: submitForm.linkUrl,
+          onlineText: submitForm.onlineText,
+          comments: submitForm.comments,
+          score: createdSub?.score ?? null,
+        });
+        const updatedSubs = [newSub, ...existing.filter((s) => s.id !== newSub.id)];
+        localStorage.setItem(`lms_submissions_${cachePrefix}${selectedAssignment.id}`, JSON.stringify(updatedSubs));
+        setMySubmissionsByAssignment((prev) => ({
+          ...prev,
+          [selectedAssignment.id!]: newSub,
+        }));
+      }
 
       updateAssignmentsState((prev) =>
         prev.map((a) => (a.id === selectedAssignment.id ? { ...a, isSubmitted: true } : a))
       );
       showToast('Nộp bài tập thành công! Hệ thống đã ghi nhận bài nộp và cập nhật trạng thái.');
       setShowSubmitModal(false);
-      onRefresh?.();
-    } catch (err: any) {
-      showToast(getApiErrorMessage(err, 'Không thể nộp bài tập.'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -322,20 +423,26 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
 
   const handleGradeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSubmissionId || submitting) return;
+    if (!selectedSubmissionId || submitting || isAdminAuditor) return;
     setSubmitting(true);
     try {
-      await lmsService.gradeSubmission(selectedSubmissionId, gradingForm);
+      try {
+        await lmsService.gradeSubmission(selectedSubmissionId, gradingForm);
+      } catch (err: any) {
+        showToast(err?.response?.data?.message || 'Không thể lưu điểm chấm bài. Vui lòng thử lại.', 'error');
+        return;
+      }
       const updatedSubs = submissionsList.map((s) =>
         s.id === selectedSubmissionId
           ? { ...s, score: gradingForm.score, feedback: gradingForm.feedback, rubricScores: gradingForm.rubricScores }
           : s
       );
       setSubmissionsList(updatedSubs);
+      if (selectedAssignment?.id) {
+        localStorage.setItem(`lms_submissions_${cachePrefix}${selectedAssignment.id}`, JSON.stringify(updatedSubs));
+      }
       showToast(`Đã lưu điểm thành công: ${gradingForm.score}/${selectedAssignment?.maxScore || 10}!`);
       setShowGradingModal(false);
-    } catch (err: any) {
-      showToast(getApiErrorMessage(err, 'Không thể chấm điểm bài nộp.'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -382,7 +489,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
           updateAssignmentsState((prev) => prev.filter((a) => a.id !== assId));
           showToast('Đã xóa bài tập thành công.');
         } catch (err: any) {
-          showToast(getApiErrorMessage(err, 'Không thể xóa bài tập.'), 'error');
+          showToast(err?.response?.data?.message || 'Không thể xóa bài tập trên máy chủ.', 'error');
         }
       },
     });
@@ -391,12 +498,28 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
   const handleSaveAssignment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
+
+    const deadlineIso = toIsoOrUndefined(createForm.deadline);
+    if (!deadlineIso) {
+      showToast('Vui lòng chọn hạn nộp bài tập hợp lệ.', 'error');
+      return;
+    }
+
+    const payload: AssignmentData = {
+      ...createForm,
+      classId,
+      openDate: toIsoOrUndefined(createForm.openDate),
+      deadline: deadlineIso,
+      cutOffDate: toIsoOrUndefined(createForm.cutOffDate),
+    };
+
     setSubmitting(true);
     try {
       if (editingAssignmentId) {
-        await lmsService.updateAssignment(editingAssignmentId, createForm);
+        const res = await lmsService.updateAssignment(editingAssignmentId, payload);
+        const updated = res?.data?.data || res?.data;
         updateAssignmentsState((prev) =>
-          prev.map((a) => (a.id === editingAssignmentId ? { ...a, ...createForm, classId } : a))
+          prev.map((a) => (a.id === editingAssignmentId ? { ...a, ...payload, ...(updated || {}), classId } : a))
         );
         setEditingAssignmentId(null);
         setCreateForm(defaultCreateForm());
@@ -406,20 +529,21 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
         return;
       }
 
-      const res = await lmsService.createAssignment({ ...createForm, classId });
-      const created: AssignmentData = res?.data?.data || res?.data || {
-        ...createForm,
-        classId,
-        id: `ass-${Date.now()}`,
+      const res = await lmsService.createAssignment(payload);
+      const created = res?.data?.data || res?.data;
+      const newAss: AssignmentData = {
+        ...payload,
+        ...(created || {}),
+        id: created?.id || `ass-${Date.now()}`,
         isSubmitted: false,
       };
-      updateAssignmentsState((prev) => [created, ...prev]);
+      updateAssignmentsState((prev) => [newAss, ...prev]);
       setCreateForm(defaultCreateForm());
       setShowCreateModal(false);
       showToast('Đã giao bài tập mới thành công.');
       onRefresh?.();
     } catch (err: any) {
-      showToast(getApiErrorMessage(err, 'Không thể lưu bài tập.'), 'error');
+      showToast(err?.response?.data?.message || 'Không thể lưu bài tập lên máy chủ.', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -436,52 +560,93 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
           groupSize: splitSize,
           prefix: splitPrefix,
         });
-        const list = Array.isArray(res?.data?.data)
-          ? res.data.data
-          : Array.isArray(res?.data)
-          ? res.data
-          : [];
-        if (list.length === 0) {
-          showToast('Máy chủ không trả về nhóm nào. Vui lòng kiểm tra sĩ số lớp.', 'error');
+        const rawGroups = res?.data?.data ?? res?.data;
+        if (Array.isArray(rawGroups) && rawGroups.length > 0) {
+          const normalized = rawGroups.map(normalizeGroup);
+          updateGroupsState(() => normalized);
+          setShowAutoSplitModal(false);
+          showToast(`Đã tự động chia thành ${normalized.length} nhóm thành công!`);
           return;
         }
-        updateGroupsState(() => list);
-        setShowAutoSplitModal(false);
-        showToast(`Đã tự động chia thành ${list.length} nhóm thành công!`);
       } catch (err: any) {
-        showToast(getApiErrorMessage(err, 'Không thể tự động chia nhóm.'), 'error');
+        if (err?.response) {
+          showToast(err.response?.data?.message || 'Không thể chia nhóm tự động trên máy chủ.', 'error');
+          return;
+        }
       }
+
+      if (!classStudents || classStudents.length === 0) {
+        showToast('Lớp học phần này chưa có sinh viên đăng ký để chia nhóm.', 'error');
+        return;
+      }
+
+      const mappedStudents = classStudents.map((item: any, idx: number) => {
+        const s = item?.student || item;
+        return {
+          id: s?.id || item?.studentId || `st-${idx + 1}`,
+          studentCode: s?.studentCode || s?.code || `SV${String(idx + 1).padStart(3, '0')}`,
+          fullName: s?.user?.profile?.fullName || s?.profile?.fullName || s?.fullName || `Sinh viên ${idx + 1}`,
+          email: s?.user?.email || s?.email || '',
+        };
+      });
+
+      const size = Math.max(1, splitSize);
+      const newGroups: AssignmentGroup[] = [];
+      for (let i = 0; i < mappedStudents.length; i += size) {
+        const groupIdx = Math.floor(i / size) + 1;
+        newGroups.push({
+          id: `grp-${Date.now()}-${groupIdx}`,
+          name: `${splitPrefix} ${String(groupIdx).padStart(2, '0')}`,
+          classId,
+          members: mappedStudents.slice(i, i + size),
+        });
+      }
+
+      updateGroupsState(() => newGroups);
+      setShowAutoSplitModal(false);
+      showToast(`Đã tự động chia ${mappedStudents.length} sinh viên thành ${newGroups.length} nhóm!`);
     } finally {
       setSubmitting(false);
     }
   };
 
+  const myStudentCode = user?.student?.studentCode || user?.studentCode || user?.code || user?.username || '';
+  const myStudentId = user?.student?.id || user?.studentId || '';
+  const myGroup = groups.find((g) =>
+    g.members.some(
+      (m) => (myStudentId && m.id === myStudentId) || (myStudentCode && m.studentCode === myStudentCode)
+    )
+  );
+
   const handleJoinGroup = async (groupId: string) => {
-    try {
-      await lmsService.joinGroup(groupId);
-    } catch (err: any) {
-      showToast(getApiErrorMessage(err, 'Không thể tham gia nhóm.'), 'error');
+    if (myGroup) {
+      showToast(`Bạn đã thuộc ${myGroup.name} trong lớp này rồi.`, 'error');
       return;
     }
-    const myCode = user?.studentCode || user?.code || user?.username || 'SV';
-    const myName = user?.profile?.fullName || user?.fullName || user?.username || 'Sinh viên hiện tại';
-    updateGroupsState((prev) =>
-      prev.map((g) => {
-        if (g.id === groupId) {
-          const already = g.members.some((m) => m.studentCode === myCode);
-          if (already) return g;
-          return {
-            ...g,
-            members: [
-              ...g.members,
-              { id: `st-${Date.now()}`, studentCode: myCode, fullName: myName },
-            ],
-          };
-        }
-        return g;
-      })
-    );
-    showToast('Đã tham gia nhóm thành công!');
+    try {
+      await lmsService.joinGroup(groupId);
+      const myCode = myStudentCode || 'SV';
+      const myName = user?.profile?.fullName || user?.fullName || user?.username || 'Sinh viên hiện tại';
+      updateGroupsState((prev) =>
+        prev.map((g) => {
+          if (g.id === groupId) {
+            const already = g.members.some((m) => m.studentCode === myCode);
+            if (already) return g;
+            return {
+              ...g,
+              members: [
+                ...g.members,
+                { id: myStudentId || `st-${Date.now()}`, studentCode: myCode, fullName: myName },
+              ],
+            };
+          }
+          return g;
+        })
+      );
+      showToast('Đã tham gia nhóm thành công!');
+    } catch (err: any) {
+      showToast(err?.response?.data?.message || 'Không thể tham gia nhóm. Vui lòng thử lại.', 'error');
+    }
   };
 
   const currentSubmission = submissionsList.find((s) => s.id === selectedSubmissionId) || submissionsList[0];
@@ -543,7 +708,24 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
       {/* 1. ASSIGNMENTS TAB */}
       {activeTab === 'assignments' && (
         <div className="space-y-4">
-          {assignments.map((ass) => (
+          {assignments.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-10 text-center text-xs text-gray-500">
+              <FileText className="mx-auto h-8 w-8 text-gray-300 mb-2" />
+              <p className="text-sm font-semibold text-gray-700">Lớp học phần chưa có bài tập / đồ án nào</p>
+              <p className="mt-1 text-gray-400">
+                {isTeacher
+                  ? 'Bấm "+ Giao Bài Tập Mới" để tạo bài tập cho sinh viên.'
+                  : 'Giảng viên chưa giao bài tập cho lớp này.'}
+              </p>
+            </div>
+          ) : (
+            assignments.map((ass) => {
+              const statusInfo = getAssignmentStatusBadge(ass);
+              const mySub = ass.id ? mySubmissionsByAssignment[ass.id] : undefined;
+              const isSubmitted = Boolean(ass.isSubmitted || mySub);
+              const isGraded = mySub?.score !== undefined && mySub?.score !== null;
+              const isSubmitDisabled = statusInfo.isLocked || isGraded;
+              return (
             <div
               key={ass.id}
               className="rounded-2xl border border-gray-100 bg-white p-5 shadow-xs transition hover:border-gray-200"
@@ -558,8 +740,11 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                     >
                       {ass.isGroup ? 'Đồ Án Nhóm' : 'Cá Nhân'}
                     </span>
+                    <span className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${statusInfo.className}`}>
+                      {statusInfo.label}
+                    </span>
                     <h4 className="text-sm font-bold text-gray-900">{ass.title}</h4>
-                    {ass.isSubmitted && (
+                    {isSubmitted && (
                       <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
                         <CheckCircle className="h-3 w-3" /> Đã nộp bài
                       </span>
@@ -567,6 +752,30 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                   </div>
 
                   <p className="text-xs text-gray-600 leading-relaxed">{ass.description}</p>
+
+                  {isStudent && mySub && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 text-xs space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-emerald-900">
+                          Bài nộp của bạn ({mySub.submittedAt ? new Date(mySub.submittedAt).toLocaleString('vi-VN') : 'Đã ghi nhận'})
+                        </span>
+                        {mySub.score !== null && mySub.score !== undefined ? (
+                          <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white">
+                            Điểm: {mySub.score}/{ass.maxScore || 10}
+                          </span>
+                        ) : (
+                          <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                            Chờ giảng viên chấm điểm
+                          </span>
+                        )}
+                      </div>
+                      {mySub.feedback && (
+                        <p className="text-gray-700">
+                          <strong>Nhận xét GV:</strong> {mySub.feedback}
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   {/* Rubric preview */}
                   {ass.rubric && ass.rubric.length > 0 && (
@@ -593,12 +802,17 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                   <div className="flex flex-wrap items-center gap-4 text-xs text-gray-500 pt-1">
                     <span className="flex items-center gap-1">
                       <Calendar className="h-3.5 w-3.5 text-gray-400" />
-                      Hạn nộp: <strong className="text-gray-800">{new Date(ass.deadline).toLocaleDateString('vi-VN')}</strong>
+                      Hạn nộp:{' '}
+                      <strong className="text-gray-800">
+                        {ass.deadline && !Number.isNaN(new Date(ass.deadline).getTime())
+                          ? new Date(ass.deadline).toLocaleString('vi-VN')
+                          : 'Chưa thiết lập'}
+                      </strong>
                     </span>
-                    {ass.cutOffDate && (
+                    {ass.cutOffDate && !Number.isNaN(new Date(ass.cutOffDate).getTime()) && (
                       <span className="flex items-center gap-1 text-rose-600">
                         <Clock className="h-3.5 w-3.5" />
-                        Khóa hoàn toàn: {new Date(ass.cutOffDate).toLocaleDateString('vi-VN')}
+                        Khóa hoàn toàn: {new Date(ass.cutOffDate).toLocaleString('vi-VN')}
                       </span>
                     )}
                     {ass.allowLate && (
@@ -613,13 +827,26 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                 <div className="flex flex-row lg:flex-col gap-2 shrink-0 self-end lg:self-center">
                   {isStudent && (
                     <button
+                      disabled={isSubmitDisabled}
                       onClick={() => handleOpenSubmit(ass)}
-                      className={`flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white transition shadow-xs cursor-pointer ${
-                        ass.isSubmitted ? 'bg-amber-600 hover:bg-amber-700' : 'bg-blue-600 hover:bg-blue-700'
+                      className={`flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white transition shadow-xs ${
+                        isSubmitDisabled
+                          ? 'bg-gray-300 cursor-not-allowed'
+                          : isSubmitted
+                          ? 'bg-amber-600 hover:bg-amber-700 cursor-pointer'
+                          : 'bg-blue-600 hover:bg-blue-700 cursor-pointer'
                       }`}
                     >
                       <UploadCloud className="h-4 w-4" />
-                      <span>{ass.isSubmitted ? 'Nộp Lại (Resubmit)' : 'Nộp Bài Tập'}</span>
+                      <span>
+                        {isGraded
+                          ? 'Đã chấm điểm'
+                          : statusInfo.isLocked
+                          ? statusInfo.label
+                          : isSubmitted
+                          ? 'Nộp Lại (Resubmit)'
+                          : 'Nộp Bài Tập'}
+                      </span>
                     </button>
                   )}
 
@@ -661,7 +888,9 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                 </div>
               </div>
             </div>
-          ))}
+            );
+          })
+          )}
         </div>
       )}
 
@@ -673,7 +902,9 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
             <p>
               {classStudents.length === 0
                 ? 'Lớp học phần hiện chưa có sinh viên đăng ký.'
-                : `Hiện có ${classStudents.length} sinh viên trong lớp — giảng viên có thể bấm "Tự Động Chia Nhóm (Auto-split)".`}
+                : isTeacher
+                ? `Hiện có ${classStudents.length} sinh viên trong lớp — giảng viên có thể bấm "Tự Động Chia Nhóm (Auto-split)".`
+                : 'Giảng viên chưa chia nhóm đồ án cho lớp học phần này.'}
             </p>
           </div>
         ) : (
@@ -692,12 +923,23 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                 </div>
 
                 {isStudent && (
-                  <button
-                    onClick={() => handleJoinGroup(grp.id)}
-                    className="rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
-                  >
-                    Tham gia nhóm
-                  </button>
+                  myGroup?.id === grp.id ? (
+                    <span className="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
+                      Nhóm của bạn
+                    </span>
+                  ) : (
+                    <button
+                      disabled={Boolean(myGroup)}
+                      onClick={() => handleJoinGroup(grp.id)}
+                      className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                        myGroup
+                          ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                          : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 cursor-pointer'
+                      }`}
+                    >
+                      {myGroup ? 'Đã có nhóm' : 'Tham gia nhóm'}
+                    </button>
+                  )
                 )}
               </div>
 
@@ -746,7 +988,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
             <form onSubmit={handleSubmitAssignment} className="mt-4 space-y-4 text-xs">
               <div>
                 <label className="font-semibold text-gray-700 block mb-1">
-                  Tải Tệp Bài Nộp Từ Thiết Bị (Tối đa 4.5MB)
+                  Tải Tệp Bài Nộp Từ Thiết Bị (Tối đa 4MB)
                 </label>
                 <label className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-gray-300 bg-gray-50/70 px-3 py-2.5 cursor-pointer hover:border-blue-400 hover:bg-blue-50/40 transition mb-2">
                   <div className="flex items-center gap-2 text-gray-600 truncate">
@@ -754,7 +996,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                     <span className="truncate">
                       {uploadingSubmissionFile
                         ? 'Đang tải tệp lên máy chủ...'
-                        : uploadedSubmissionFileName || 'Chọn file PDF, DOCX, PPTX, ZIP, Video từ máy...'}
+                        : uploadedSubmissionFileName || 'Chọn file PDF, Office, Ảnh, Video/Audio, ZIP/RAR từ máy...'}
                     </span>
                   </div>
                   <span className="rounded-lg bg-white border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-700 shrink-0">
@@ -762,7 +1004,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                   </span>
                   <input
                     type="file"
-                    accept=".pdf,.doc,.docx,.ppt,.pptx,.mp4,.webm,.zip,.txt,image/*,audio/*"
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.csv,.md,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mp3,.json"
                     disabled={uploadingSubmissionFile}
                     onChange={handleSelectSubmissionFile}
                     className="hidden"
@@ -887,12 +1129,15 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                     setSelectedSubmissionId(nextId);
                     const found = submissionsList.find((s) => s.id === nextId);
                     if (found) {
-                      setGradingForm((prev) => ({
-                        ...prev,
+                      const emptyRubric: Record<string, number> = {};
+                      selectedAssignment.rubric?.forEach((_, rIdx) => {
+                        emptyRubric[rIdx.toString()] = 0;
+                      });
+                      setGradingForm({
                         score: typeof found.score === 'number' ? found.score : 0,
                         feedback: found.feedback || '',
-                        rubricScores: found.rubricScores || prev.rubricScores,
-                      }));
+                        rubricScores: found.rubricScores || emptyRubric,
+                      });
                     }
                   }}
                   className="w-full rounded-lg border border-gray-200 bg-gray-50/70 p-2.5 outline-none focus:border-blue-500 font-medium"
@@ -944,11 +1189,12 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                   step="0.1"
                   min="0"
                   max={selectedAssignment.maxScore || 10}
+                  disabled={isAdminAuditor}
                   value={gradingForm.score}
                   onChange={(e) =>
                     setGradingForm((prev) => ({ ...prev, score: parseFloat(e.target.value) || 0 }))
                   }
-                  className="w-24 rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-right text-base font-bold text-blue-700 font-mono outline-none"
+                  className="w-24 rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-right text-base font-bold text-blue-700 font-mono outline-none disabled:bg-gray-100 disabled:text-gray-500"
                 />
               </div>
 
@@ -967,6 +1213,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                         step="0.25"
                         min="0"
                         max={rub.maxPoints}
+                        disabled={isAdminAuditor}
                         value={gradingForm.rubricScores?.[rIdx.toString()] ?? 0}
                         onChange={(e) => {
                           const val = Math.min(rub.maxPoints, Math.max(0, parseFloat(e.target.value) || 0));
@@ -980,7 +1227,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                             };
                           });
                         }}
-                        className="w-full rounded-md border border-gray-200 bg-white p-2 outline-none focus:border-blue-500"
+                        className="w-full rounded-md border border-gray-200 bg-white p-2 outline-none focus:border-blue-500 disabled:bg-gray-100 disabled:text-gray-500"
                       />
                     </div>
                   ))}
@@ -991,9 +1238,10 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                 <label className="font-semibold text-gray-700 block mb-1">Nhận xét chi tiết & Phản hồi</label>
                 <textarea
                   rows={3}
+                  readOnly={isAdminAuditor}
                   value={gradingForm.feedback}
                   onChange={(e) => setGradingForm({ ...gradingForm, feedback: e.target.value })}
-                  className="w-full rounded-lg border border-gray-200 p-2.5 outline-none focus:border-blue-500"
+                  className="w-full rounded-lg border border-gray-200 p-2.5 outline-none focus:border-blue-500 read-only:bg-gray-50 read-only:text-gray-600"
                 />
               </div>
 

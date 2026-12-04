@@ -5,7 +5,6 @@ import {
   type LmsModuleData,
   type MaterialData,
 } from '../../../../services/lms.service';
-import { getApiErrorMessage } from '../../../../utils/apiError';
 import {
   BookOpen,
   FileText,
@@ -61,47 +60,69 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     title: string;
     message: string;
     onConfirm: () => void;
-  }>({ open: false, title: '', message: '', onConfirm: () => { } });
+  }>({ open: false, title: '', message: '', onConfirm: () => {} });
 
-  // Không bịa đề cương mẫu: nếu BE chưa có syllabus thì hiển thị trạng thái rỗng thật.
-  const emptySyllabus: SyllabusData = {
+  const emptySyllabus = (): SyllabusData => ({
     objectives: '',
     clos: [],
-    gradeWeights: { quiz: 0, assignment: 0, midterm: 0, final: 0 },
+    gradeWeights: {
+      quiz: 0.2,
+      assignment: 0.3,
+      midterm: 0.2,
+      final: 0.3,
+    },
     textbooks: [],
     description: '',
-  };
-  const [syllabus, setSyllabus] = useState<SyllabusData>(initialSyllabus || emptySyllabus);
-
-  const [modules, setModules] = useState<LmsModuleData[]>(initialModules);
-  const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({
-    'mod-1': true,
-    'mod-2': true,
   });
+
+  const [syllabus, setSyllabus] = useState<SyllabusData>(() => initialSyllabus || emptySyllabus());
+  const [modules, setModules] = useState<LmsModuleData[]>(initialModules);
+  const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>(() =>
+    initialModules[0]?.id ? { [initialModules[0].id]: true } : {}
+  );
 
   // Sync state when props change
   useEffect(() => {
     setModules(initialModules);
+    if (initialModules.length > 0 && initialModules[0]?.id) {
+      setExpandedModules((prev) =>
+        Object.keys(prev).length === 0 ? { [initialModules[0].id!]: true } : prev
+      );
+    }
   }, [initialModules, classId]);
 
   useEffect(() => {
-    if (initialSyllabus) {
-      setSyllabus(initialSyllabus);
-      setSyllabusForm(initialSyllabus);
-    }
+    const next = initialSyllabus || emptySyllabus();
+    setSyllabus(next);
+    setSyllabusForm(next);
   }, [initialSyllabus, classId]);
 
   const updateModulesState = (updater: (prev: LmsModuleData[]) => LmsModuleData[]) => {
-    setModules((prev) => {
-      const next = updater(prev);
-      onUpdateModules?.(next);
-      return next;
-    });
+    const next = updater(modules);
+    setModules(next);
+    onUpdateModules?.(next);
   };
 
   // Syllabus Modal
   const [showSyllabusModal, setShowSyllabusModal] = useState(false);
   const [syllabusForm, setSyllabusForm] = useState<SyllabusData>(syllabus);
+  const [closText, setClosText] = useState('');
+  const [textbooksText, setTextbooksText] = useState('');
+
+  const handleOpenSyllabusModal = () => {
+    const base = {
+      ...emptySyllabus(),
+      ...syllabus,
+      gradeWeights: {
+        ...emptySyllabus().gradeWeights,
+        ...(syllabus.gradeWeights || {}),
+      },
+    };
+    setSyllabusForm(base);
+    setClosText((base.clos || []).join('\n'));
+    setTextbooksText((base.textbooks || []).join('\n'));
+    setShowSyllabusModal(true);
+  };
 
   // Create / Edit Module Modal
   const [showModuleModal, setShowModuleModal] = useState(false);
@@ -167,7 +188,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       );
       showToast('Đã đánh dấu hoàn thành học liệu.');
     } catch (err: any) {
-      showToast(getApiErrorMessage(err, 'Không thể cập nhật tiến độ học liệu.'), 'error');
+      showToast(err?.response?.data?.message || 'Không thể cập nhật tiến độ học tập.', 'error');
     }
   };
 
@@ -193,7 +214,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
           );
           showToast('Đã xóa học liệu thành công.');
         } catch (err: any) {
-          showToast(getApiErrorMessage(err, 'Không thể xóa học liệu.'), 'error');
+          showToast(err?.response?.data?.message || 'Không thể xóa học liệu trên máy chủ.', 'error');
         }
       },
     });
@@ -202,15 +223,36 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
   const handleSaveSyllabus = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
+
+    const gw = syllabusForm.gradeWeights || emptySyllabus().gradeWeights;
+    const totalPct = Math.round(((gw.quiz || 0) + (gw.assignment || 0) + (gw.midterm || 0) + (gw.final || 0)) * 100);
+    if (totalPct !== 100) {
+      showToast(`Tổng tỷ trọng điểm phải bằng 100% (hiện tại: ${totalPct}%).`, 'error');
+      return;
+    }
+
+    const payload: SyllabusData = {
+      ...syllabusForm,
+      clos: closText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean),
+      textbooks: textbooksText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean),
+      gradeWeights: gw,
+    };
+
     setSubmitting(true);
     try {
-      await lmsService.updateSyllabus(classId, syllabusForm);
-      setSyllabus(syllabusForm);
-      onUpdateSyllabus?.(syllabusForm);
+      await lmsService.updateSyllabus(classId, payload);
+      setSyllabus(payload);
+      onUpdateSyllabus?.(payload);
       setShowSyllabusModal(false);
       showToast('Đã cập nhật đề cương chi tiết học phần.');
     } catch (err: any) {
-      showToast(getApiErrorMessage(err, 'Không thể cập nhật đề cương chi tiết.'), 'error');
+      showToast(err?.response?.data?.message || 'Không thể lưu đề cương chi tiết lên máy chủ.', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -245,26 +287,23 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
           title: moduleTitle.trim(),
           description: moduleDesc.trim(),
         };
-        await lmsService.updateModule(editingModuleId, payload);
-        updateModulesState((prev) =>
-          prev.map((m) => (m.id === editingModuleId ? { ...m, ...payload } : m))
-        );
-        setEditingModuleId(null);
-        setModuleTitle('');
-        setModuleDesc('');
-        setShowModuleModal(false);
-        showToast('Đã cập nhật tuần học thành công.');
+        try {
+          await lmsService.updateModule(editingModuleId, payload);
+          updateModulesState((prev) =>
+            prev.map((m) => (m.id === editingModuleId ? { ...m, ...payload } : m))
+          );
+          setEditingModuleId(null);
+          setModuleTitle('');
+          setModuleDesc('');
+          setShowModuleModal(false);
+          showToast('Đã cập nhật tuần học thành công.');
+        } catch (err: any) {
+          showToast(err?.response?.data?.message || 'Không thể cập nhật tuần học trên máy chủ.', 'error');
+        }
         return;
       }
 
-      const res = await lmsService.createModule({
-        classId,
-        title: moduleTitle.trim(),
-        description: moduleDesc.trim(),
-        week: modules.length + 1,
-        materials: [],
-      });
-      const newMod: LmsModuleData = res?.data?.data || res?.data || {
+      const newMod: LmsModuleData = {
         id: `mod-${Date.now()}`,
         classId,
         title: moduleTitle.trim(),
@@ -273,6 +312,15 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         materials: [],
       };
 
+      try {
+        const res = await lmsService.createModule(newMod);
+        const created = res?.data?.data || res?.data;
+        if (created?.id) newMod.id = created.id;
+      } catch (err: any) {
+        showToast(err?.response?.data?.message || 'Không thể tạo tuần học mới trên máy chủ.', 'error');
+        return;
+      }
+
       updateModulesState((prev) => [...prev, newMod]);
       setExpandedModules((prev) => ({ ...prev, [newMod.id!]: true }));
       setModuleTitle('');
@@ -280,8 +328,6 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       setShowModuleModal(false);
       showToast('Đã thêm tuần học mới thành công.');
       onRefresh?.();
-    } catch (err: any) {
-      showToast(getApiErrorMessage(err, 'Không thể lưu tuần học.'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -295,6 +341,20 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     setShowMaterialModal(true);
   };
 
+  const toLocalDatetimeInput = (iso?: string | null) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const toIsoOrNull = (val?: string | null) => {
+    if (!val || !val.trim()) return null;
+    const d = new Date(val);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  };
+
   const handleOpenEditMaterial = (moduleId: string, mat: MaterialData) => {
     setSelectedModuleId(moduleId);
     setEditingMaterialId(mat.id || null);
@@ -304,7 +364,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       type: mat.type || 'PDF',
       url: mat.url || '',
       description: mat.description || '',
-      unlockAt: mat.unlockAt || '',
+      unlockAt: toLocalDatetimeInput(mat.unlockAt),
     });
     setShowMaterialModal(true);
   };
@@ -313,8 +373,8 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 4.5 * 1024 * 1024) {
-      showToast('Dung lượng tệp vượt quá giới hạn tối đa 4.5MB.', 'error');
+    if (file.size > 4 * 1024 * 1024) {
+      showToast('Dung lượng tệp vượt quá giới hạn tối đa 4MB.', 'error');
       e.target.value = '';
       return;
     }
@@ -326,10 +386,10 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       ext === 'PPTX' || ext === 'PPT'
         ? 'PPTX'
         : ext === 'DOCX' || ext === 'DOC'
-          ? 'DOCX'
-          : ext === 'MP4' || ext === 'MOV' || ext === 'WEBM'
-            ? 'VIDEO'
-            : 'PDF';
+        ? 'DOCX'
+        : ext === 'MP4' || ext === 'MOV' || ext === 'WEBM'
+        ? 'VIDEO'
+        : 'PDF';
 
     const baseTitle = file.name.replace(/\.[^/.]+$/, '');
     setUploadingFile(true);
@@ -350,7 +410,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
     } catch (err: any) {
       setSelectedFileName('');
       showToast(
-        getApiErrorMessage(err, 'Không thể tải tệp lên máy chủ. Vui lòng thử lại hoặc dán URL.'),
+        err?.response?.data?.message || 'Không thể tải tệp lên máy chủ. Vui lòng thử lại hoặc dán URL.',
         'error'
       );
     } finally {
@@ -369,14 +429,20 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
 
     setSubmitting(true);
     try {
+      const unlockAtIso = toIsoOrNull(materialForm.unlockAt);
       if (editingMaterialId) {
         const payload: Partial<MaterialData> = {
           ...materialForm,
           title: materialForm.title.trim(),
           url: materialForm.url.trim(),
+          unlockAt: unlockAtIso || undefined,
+        };
+        const apiPayload = {
+          ...payload,
+          unlockAt: unlockAtIso,
         };
         try {
-          await lmsService.updateMaterial(editingMaterialId, payload);
+          await lmsService.updateMaterial(editingMaterialId, apiPayload as Partial<MaterialData>);
         } catch (err: any) {
           showToast(err?.response?.data?.message || 'Không thể cập nhật học liệu trên máy chủ.', 'error');
           return;
@@ -387,7 +453,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
               return {
                 ...m,
                 materials: (m.materials || []).map((mat) =>
-                  mat.id === editingMaterialId ? { ...mat, ...payload } : mat
+                  mat.id === editingMaterialId ? { ...mat, ...payload, unlockAt: unlockAtIso || undefined } : mat
                 ),
               };
             }
@@ -402,25 +468,32 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
         return;
       }
 
-      const payload: MaterialData = {
+      const newMat: MaterialData = {
         ...materialForm,
         title: materialForm.title.trim(),
         url: materialForm.url.trim(),
+        unlockAt: unlockAtIso || undefined,
+        id: `mat-${Date.now()}`,
         moduleId: selectedModuleId,
+        isCompleted: false,
+        progressPercent: 0,
       };
-      let res;
+
       try {
-        res = await lmsService.createMaterial(selectedModuleId, payload);
+        const createPayload = {
+          title: newMat.title,
+          type: newMat.type,
+          url: newMat.url,
+          description: newMat.description,
+          unlockAt: unlockAtIso,
+        };
+        const res = await lmsService.createMaterial(selectedModuleId, createPayload as MaterialData);
+        const created = res?.data?.data || res?.data;
+        if (created?.id) newMat.id = created.id;
       } catch (err: any) {
         showToast(err?.response?.data?.message || 'Không thể lưu học liệu lên máy chủ.', 'error');
         return;
       }
-      const newMat: MaterialData = res?.data?.data || res?.data || {
-        ...payload,
-        id: `mat-${Date.now()}`,
-        isCompleted: false,
-        progressPercent: 0,
-      };
 
       updateModulesState((prev) =>
         prev.map((m) => {
@@ -438,8 +511,6 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
       setMaterialForm(defaultMaterialForm());
       setShowMaterialModal(false);
       showToast('Đã thêm học liệu mới thành công.');
-    } catch (err: any) {
-      showToast(getApiErrorMessage(err, 'Không thể lưu học liệu.'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -457,7 +528,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
           updateModulesState((prev) => prev.filter((m) => m.id !== moduleId));
           showToast('Đã xóa tuần học thành công.');
         } catch (err: any) {
-          showToast(getApiErrorMessage(err, 'Không thể xóa tuần học.'), 'error');
+          showToast(err?.response?.data?.message || 'Không thể xóa tuần học trên máy chủ.', 'error');
         }
       },
     });
@@ -491,7 +562,7 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
               <h2 className="text-xl font-bold text-gray-900">{classNameTitle}</h2>
             </div>
             <p className="text-xs text-gray-500 max-w-2xl">
-              {syllabus.description || 'Lớp học phần này chưa được cập nhật đề cương chi tiết.'}
+              {syllabus?.description || 'Không gian học liệu, đề cương chi tiết và bài giảng theo tuần học.'}
             </p>
           </div>
 
@@ -501,16 +572,18 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
               <span className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-2xs">
                 <Shield className="h-4 w-4 text-indigo-600" />
                 <span>
-                  {syllabus.description ? 'Đề cương đã thẩm định (Auditor Mode)' : 'Chưa có đề cương (Auditor Mode)'}
+                  {syllabus?.objectives?.trim() ||
+                  syllabus?.description?.trim() ||
+                  (syllabus?.clos?.length || 0) > 0 ||
+                  (syllabus?.textbooks?.length || 0) > 0
+                    ? 'Đề cương đã thẩm định (Auditor Mode)'
+                    : 'Chế độ Thanh tra (Auditor Mode)'}
                 </span>
               </span>
             ) : isTeacher ? (
               <>
                 <button
-                  onClick={() => {
-                    setSyllabusForm(syllabus);
-                    setShowSyllabusModal(true);
-                  }}
+                  onClick={handleOpenSyllabusModal}
                   className="flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition cursor-pointer"
                 >
                   <Edit3 className="h-3.5 w-3.5 text-blue-600" />
@@ -528,22 +601,24 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
           </div>
         </div>
 
-        {/* Progress bar */}
-        <div className="mt-6 pt-5 border-t border-gray-100">
-          <div className="flex items-center justify-between text-xs mb-2">
-            <span className="font-semibold text-gray-700 flex items-center gap-1.5">
-              <Sparkles className="h-4 w-4 text-amber-500" />
-              Tiến độ học tập tổng thể ({completedMaterials}/{totalMaterials} học liệu)
-            </span>
-            <span className="font-bold text-blue-600">{progressPercent}% Hoàn thành</span>
+        {/* Progress bar (Student only) */}
+        {isStudent && (
+          <div className="mt-6 pt-5 border-t border-gray-100">
+            <div className="flex items-center justify-between text-xs mb-2">
+              <span className="font-semibold text-gray-700 flex items-center gap-1.5">
+                <Sparkles className="h-4 w-4 text-amber-500" />
+                Tiến độ học tập tổng thể ({completedMaterials}/{totalMaterials} học liệu)
+              </span>
+              <span className="font-bold text-blue-600">{progressPercent}% Hoàn thành</span>
+            </div>
+            <div className="h-2.5 w-full rounded-full bg-gray-100 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-linear-to-r from-blue-500 to-indigo-600 transition-all duration-500"
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
           </div>
-          <div className="h-2.5 w-full rounded-full bg-gray-100 overflow-hidden">
-            <div
-              className="h-full rounded-full bg-linear-to-r from-blue-500 to-indigo-600 transition-all duration-500"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
-        </div>
+        )}
       </div>
 
       {/* 2. Syllabus Accordion Card */}
@@ -553,33 +628,56 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
           Đề Cương Chi Tiết & Chuẩn Đầu Ra (Syllabus)
         </h3>
 
+        {!(
+          syllabus?.objectives?.trim() ||
+          syllabus?.description?.trim() ||
+          (syllabus?.clos?.length || 0) > 0 ||
+          (syllabus?.textbooks?.length || 0) > 0
+        ) ? (
+          <div className="rounded-xl border border-dashed border-gray-200 bg-gray-50/50 p-6 text-center text-xs text-gray-500">
+            <p className="font-semibold text-gray-700">Lớp học phần chưa có đề cương chi tiết</p>
+            <p className="mt-1 text-gray-400">
+              {isTeacher
+                ? 'Bấm "Sửa Đề Cương" ở phía trên để thiết lập mục tiêu, CLOs, giáo trình và tỷ trọng điểm.'
+                : 'Giảng viên chưa cập nhật đề cương chi tiết cho lớp học phần này.'}
+            </p>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
           <div className="rounded-lg bg-gray-50/70 p-3.5 border border-gray-100">
             <p className="font-bold text-gray-800 mb-1">Mục Tiêu Môn Học:</p>
-            <p className="text-gray-600 leading-relaxed">{syllabus.objectives}</p>
+            <p className="text-gray-600 leading-relaxed">{syllabus?.objectives || 'Chưa cập nhật mục tiêu.'}</p>
           </div>
 
           <div className="rounded-lg bg-gray-50/70 p-3.5 border border-gray-100">
             <p className="font-bold text-gray-800 mb-1">Chuẩn Đầu Ra (CLOs):</p>
             <ul className="space-y-1 text-gray-600">
-              {syllabus.clos.map((clo, idx) => (
-                <li key={idx} className="flex items-start gap-1.5">
-                  <span className="text-blue-500 font-bold">•</span>
-                  <span>{clo}</span>
-                </li>
-              ))}
+              {(syllabus?.clos || []).length === 0 ? (
+                <li className="text-gray-400 italic">Chưa có dữ liệu CLO</li>
+              ) : (
+                (syllabus?.clos || []).map((clo, idx) => (
+                  <li key={idx} className="flex items-start gap-1.5">
+                    <span className="text-blue-500 font-bold">•</span>
+                    <span>{clo}</span>
+                  </li>
+                ))
+              )}
             </ul>
           </div>
 
           <div className="rounded-lg bg-gray-50/70 p-3.5 border border-gray-100">
             <p className="font-bold text-gray-800 mb-1">Tài Liệu & Giáo Trình:</p>
             <ul className="space-y-1 text-gray-600">
-              {syllabus.textbooks.map((tb, idx) => (
-                <li key={idx} className="flex items-start gap-1.5">
-                  <span className="text-indigo-500 font-bold">•</span>
-                  <span>{tb}</span>
-                </li>
-              ))}
+              {(syllabus?.textbooks || []).length === 0 ? (
+                <li className="text-gray-400 italic">Chưa có giáo trình</li>
+              ) : (
+                (syllabus?.textbooks || []).map((tb, idx) => (
+                  <li key={idx} className="flex items-start gap-1.5">
+                    <span className="text-indigo-500 font-bold">•</span>
+                    <span>{tb}</span>
+                  </li>
+                ))
+              )}
             </ul>
           </div>
 
@@ -587,20 +685,21 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
             <p className="font-bold text-gray-800 mb-1">Tỷ Trọng Điểm Đánh Giá:</p>
             <div className="grid grid-cols-2 gap-2 mt-2">
               <span className="rounded bg-blue-50 p-1.5 text-center font-semibold text-blue-700">
-                Quiz: {Math.round(syllabus.gradeWeights.quiz * 100)}%
+                Quiz: {Math.round((syllabus?.gradeWeights?.quiz ?? 0) * 100)}%
               </span>
               <span className="rounded bg-indigo-50 p-1.5 text-center font-semibold text-indigo-700">
-                Bài tập: {Math.round(syllabus.gradeWeights.assignment * 100)}%
+                Bài tập: {Math.round((syllabus?.gradeWeights?.assignment ?? 0) * 100)}%
               </span>
               <span className="rounded bg-amber-50 p-1.5 text-center font-semibold text-amber-700">
-                Giữa kỳ: {Math.round(syllabus.gradeWeights.midterm * 100)}%
+                Giữa kỳ: {Math.round((syllabus?.gradeWeights?.midterm ?? 0) * 100)}%
               </span>
               <span className="rounded bg-emerald-50 p-1.5 text-center font-semibold text-emerald-700">
-                Cuối kỳ: {Math.round(syllabus.gradeWeights.final * 100)}%
+                Cuối kỳ: {Math.round((syllabus?.gradeWeights?.final ?? 0) * 100)}%
               </span>
             </div>
           </div>
         </div>
+        )}
       </div>
 
       {/* 3. Modules and Materials List */}
@@ -612,7 +711,18 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
           </h3>
         </div>
 
-        {modules.map((mod, idx) => {
+        {modules.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-10 text-center text-xs text-gray-500">
+            <Layers className="mx-auto h-8 w-8 text-gray-300 mb-2" />
+            <p className="text-sm font-semibold text-gray-700">Chưa có tuần học và học liệu nào</p>
+            <p className="mt-1 text-gray-400">
+              {isTeacher
+                ? 'Bấm "Thêm Tuần Học" ở góc trên để bắt đầu xây dựng nội dung bài giảng.'
+                : 'Giảng viên chưa đăng tải tuần học và tài liệu cho lớp này.'}
+            </p>
+          </div>
+        ) : (
+        modules.map((mod, idx) => {
           const isExpanded = expandedModules[mod.id || `mod-${idx}`];
           return (
             <div
@@ -766,7 +876,8 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
               )}
             </div>
           );
-        })}
+        })
+        )}
       </div>
 
       {/* MODAL: Sửa Đề Cương */}
@@ -810,13 +921,9 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                 </label>
                 <textarea
                   rows={3}
-                  value={syllabusForm.clos.join('\n')}
-                  onChange={(e) =>
-                    setSyllabusForm({
-                      ...syllabusForm,
-                      clos: e.target.value.split('\n').filter((line) => line.trim() !== ''),
-                    })
-                  }
+                  placeholder="CLO1: Phân tích yêu cầu..."
+                  value={closText}
+                  onChange={(e) => setClosText(e.target.value)}
                   className="w-full rounded-lg border border-gray-200 p-2.5 outline-none focus:border-blue-500"
                 />
               </div>
@@ -827,13 +934,9 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                 </label>
                 <textarea
                   rows={3}
-                  value={syllabusForm.textbooks.join('\n')}
-                  onChange={(e) =>
-                    setSyllabusForm({
-                      ...syllabusForm,
-                      textbooks: e.target.value.split('\n').filter((line) => line.trim() !== ''),
-                    })
-                  }
+                  placeholder="Tên sách / giáo trình tham khảo..."
+                  value={textbooksText}
+                  onChange={(e) => setTextbooksText(e.target.value)}
                   className="w-full rounded-lg border border-gray-200 p-2.5 outline-none focus:border-blue-500"
                 />
               </div>
@@ -1059,16 +1162,14 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
               </div>
 
               <div>
-                <label className="font-semibold text-gray-700 block mb-1">Hoặc Tải Tệp Từ Thiết Bị (Tối đa 4.5MB)</label>
+                <label className="font-semibold text-gray-700 block mb-1">Hoặc Tải Tệp Từ Thiết Bị (Tối đa 4MB)</label>
                 <label className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-gray-300 bg-gray-50/70 px-3 py-2.5 cursor-pointer hover:border-blue-400 hover:bg-blue-50/40 transition">
                   <div className="flex items-center gap-2 text-gray-600 truncate">
                     <Upload className="h-4 w-4 text-blue-600 shrink-0" />
                     <span className="truncate">
                       {uploadingFile
                         ? 'Đang tải tệp lên máy chủ...'
-
-                        : selectedFileName || 'Chọn file PDF, DOCX, PPTX, Video, ZIP từ máy...'}
-
+                        : selectedFileName || 'Chọn file PDF, Office, Ảnh, Video/Audio, ZIP/RAR từ máy...'}
                     </span>
                   </div>
                   <span className="rounded-lg bg-white border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-700 shrink-0">
@@ -1076,14 +1177,24 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                   </span>
                   <input
                     type="file"
-
-                    accept=".pdf,.doc,.docx,.ppt,.pptx,.mp4,.webm,.zip,.txt,image/*,audio/*"
-
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.csv,.md,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mp3,.json"
                     disabled={uploadingFile}
                     onChange={handleSelectDeviceFile}
                     className="hidden"
                   />
                 </label>
+              </div>
+
+              <div>
+                <label className="font-semibold text-gray-700 block mb-1">
+                  Hẹn Giờ Mở Khóa Học Liệu <span className="font-normal text-gray-400">(Tùy chọn)</span>
+                </label>
+                <input
+                  type="datetime-local"
+                  value={materialForm.unlockAt || ''}
+                  onChange={(e) => setMaterialForm({ ...materialForm, unlockAt: e.target.value })}
+                  className="w-full rounded-lg border border-gray-200 p-2.5 outline-none focus:border-blue-500"
+                />
               </div>
 
               <div>
@@ -1116,10 +1227,10 @@ export const LmsCourseSpace: React.FC<LmsCourseSpaceProps> = ({
                   {uploadingFile
                     ? 'Đang tải tệp...'
                     : submitting
-                      ? 'Đang lưu...'
-                      : editingMaterialId
-                        ? 'Lưu Thay Đổi'
-                        : 'Lưu Học Liệu'}
+                    ? 'Đang lưu...'
+                    : editingMaterialId
+                    ? 'Lưu Thay Đổi'
+                    : 'Lưu Học Liệu'}
                 </button>
               </div>
             </form>

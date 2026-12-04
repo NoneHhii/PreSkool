@@ -120,6 +120,7 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
 
   useEffect(() => {
     let active = true;
+    setRawRoster([]);
     setSyncMessage(null);
     setAnalyticsApi(null);
     setIsStudentViewApi(false);
@@ -671,8 +672,12 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
                 </div>
 
                 <div className="space-y-3">
-                  {atRiskRows
-                    .map((st: any) => (
+                  {atRiskRows.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-gray-200 bg-gray-50/60 p-6 text-center text-xs text-gray-500">
+                      Không có sinh viên nào thuộc nhóm nguy cơ học tập trong lớp này.
+                    </div>
+                  ) : (
+                    atRiskRows.map((st: any) => (
                       <div
                         key={st.studentId}
                         className="rounded-xl border border-rose-100 bg-rose-50/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
@@ -702,7 +707,8 @@ export const LmsGradebook: React.FC<LmsGradebookProps> = ({
                           </button>
                         )}
                       </div>
-                    ))}
+                    ))
+                  )}
                 </div>
               </div>
             </div>

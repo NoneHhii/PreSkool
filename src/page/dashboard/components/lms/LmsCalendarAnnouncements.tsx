@@ -14,7 +14,6 @@ import {
   Timer,
 } from 'lucide-react';
 import { LmsToast, LmsSubmitButton, useEscapeKey, useLmsToast } from './LmsFeedback';
-import { getApiErrorMessage } from '../../../../utils/apiError';
 
 interface LmsCalendarAnnouncementsProps {
   classId: string;
@@ -31,10 +30,25 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
   const [activeTab, setActiveTab] = useState<'calendar' | 'announcements'>('calendar');
   const [calendarFilter, setCalendarFilter] = useState<'ALL' | 'PENDING' | 'COMPLETED'>('ALL');
 
-  // Calendar To-do items (loaded from API)
-  const [calendarItems, setCalendarItems] = useState<any[]>([]);
-
-  // Announcements (loaded from API)
+  // Calendar To-do items & Announcements (fetched from BE + user-scoped personal tasks)
+  const cachePrefix = user?.id ? `${user.id}_` : '';
+  const readJsonStorage = (key: string, fallback: any) => {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const [calendarItems, setCalendarItems] = useState<any[]>(() => {
+    try {
+      const cached = sessionStorage.getItem(`lms_calendar_cache_${cachePrefix}list`);
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [visibleCalCount, setVisibleCalCount] = useState(25);
   const [announcements, setAnnouncements] = useState<any[]>([]);
 
   const formatSafeDate = (raw?: string | null) => {
@@ -44,50 +58,93 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
   };
 
   useEffect(() => {
+    let active = true;
+    setAnnouncements([]);
+
     const fetchCalendarAndAnnouncements = async () => {
-      try {
-        const [calRes, annRes] = await Promise.all([
-          lmsService.getMyCalendar().catch(() => null),
-          lmsService.getAnnouncements(classId).catch(() => null),
-        ]);
-        const calData = calRes?.data?.data || calRes?.data;
+      const [calRes, annRes] = await Promise.allSettled([
+        lmsService.getMyCalendar(),
+        lmsService.getAnnouncements(classId),
+      ]);
+      if (!active) return;
+
+      const completedIds: Record<string, boolean> = readJsonStorage(
+        `lms_completed_cal_${cachePrefix}map`,
+        {}
+      );
+      const personalTasks: any[] = readJsonStorage(
+        `lms_personal_tasks_${cachePrefix}list`,
+        []
+      );
+
+      let apiCalendar: any[] = [];
+      if (calRes.status === 'fulfilled') {
+        const calData = calRes.value?.data?.data ?? calRes.value?.data;
         if (Array.isArray(calData)) {
-          setCalendarItems(
-            calData.map((item: any, idx: number) => ({
+          apiCalendar = calData.map((item: any, idx: number) => {
+            const id = item.id || `cal-api-${idx}`;
+            return {
               ...item,
-              id: item.id || `cal-api-${idx}`,
-              title: String(item.title || item.name || item.courseName || 'Lịch học / Nhắc hạn').replace(
+              id,
+              title: String(item.title || item.name || item.course || item.courseName || 'Lịch học / Nhắc hạn').replace(
                 /\bPhòng\s+Phòng\b/gi,
                 'Phòng'
               ),
-              courseName: item.courseName || item.class?.course?.name || item.classCode || '',
-              dueDate: item.dueDate || item.deadline || item.startTime || item.date || item.createdAt || '',
-              isCompleted: Boolean(item.isCompleted),
+              courseName: item.courseName || item.course || item.class?.course?.name || item.classCode || '',
+              dueDate:
+                item.dueDate ||
+                item.deadline ||
+                item.openTime ||
+                item.startTime ||
+                item.date ||
+                item.createdAt ||
+                '',
+              isCompleted: Boolean(item.isCompleted || completedIds[id]),
               priority: item.priority || 'NORMAL',
               type: item.type || 'CLASS',
-            }))
-          );
-        } else {
-          setCalendarItems([]);
+            };
+          });
         }
-        const annData = annRes?.data?.data || annRes?.data;
+      }
+
+      const normalizedPersonal = Array.isArray(personalTasks)
+        ? personalTasks.map((t) => ({ ...t, isCompleted: Boolean(completedIds[t.id] ?? t.isCompleted) }))
+        : [];
+      if (calRes.status === 'fulfilled') {
+        const merged = [...normalizedPersonal, ...apiCalendar];
+        setCalendarItems(merged);
+        try {
+          sessionStorage.setItem(`lms_calendar_cache_${cachePrefix}list`, JSON.stringify(merged));
+        } catch {
+          // ignore storage quota
+        }
+      } else {
+        setCalendarItems((prev) => (prev.length > 0 ? prev : normalizedPersonal));
+      }
+
+      if (annRes.status === 'fulfilled') {
+        const annData = annRes.value?.data?.data ?? annRes.value?.data;
         if (Array.isArray(annData)) {
           setAnnouncements(
             annData.map((ann: any, idx: number) => ({
               ...ann,
               id: ann.id || `ann-api-${idx}`,
+              authorName:
+                ann?.author?.profile?.fullName ||
+                ann?.authorName ||
+                ann?.author?.email ||
+                'Giảng viên',
+              authorRole: ann?.authorRole || ann?.author?.role || 'Giảng viên',
             }))
           );
-        } else {
-          setAnnouncements([]);
         }
-      } catch {
-        setCalendarItems([]);
-        setAnnouncements([]);
       }
     };
     fetchCalendarAndAnnouncements();
-  }, [classId, user?.role]);
+    return () => {
+      active = false;
+    };
+  }, [classId, cachePrefix]);
 
   // Modals
   const [showAnnounceModal, setShowAnnounceModal] = useState(false);
@@ -101,36 +158,50 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
   const [taskForm, setTaskForm] = useState({
     title: '',
     type: 'ASSIGNMENT',
-    courseName: 'Lập trình RESTful API',
+    courseName: '',
     dueDate: '',
     priority: 'HIGH',
   });
 
   const handleToggleComplete = (id: string) => {
-    setCalendarItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, isCompleted: !item.isCompleted } : item))
-    );
+    if (isAdminAuditor) return;
+    setCalendarItems((prev) => {
+      const next = prev.map((item) => (item.id === id ? { ...item, isCompleted: !item.isCompleted } : item));
+      const completedMap: Record<string, boolean> = {};
+      next.forEach((item) => {
+        if (item.isCompleted) completedMap[item.id] = true;
+      });
+      localStorage.setItem(`lms_completed_cal_${cachePrefix}map`, JSON.stringify(completedMap));
+      return next;
+    });
   };
 
   const handleAddTask = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!taskForm.title.trim() || !taskForm.dueDate) return;
+    if (isAdminAuditor || !taskForm.title.trim() || !taskForm.dueDate) return;
 
     const newItem = {
-      id: `cal-${Date.now()}`,
+      id: `cal-personal-${Date.now()}`,
       type: taskForm.type,
-      title: taskForm.title,
-      courseName: taskForm.courseName,
+      title: taskForm.title.trim(),
+      courseName: taskForm.courseName.trim() || 'Nhắc hạn cá nhân',
       dueDate: taskForm.dueDate,
       isCompleted: false,
       priority: taskForm.priority,
+      isPersonal: true,
     };
+
+    const existingPersonal: any[] = readJsonStorage(`lms_personal_tasks_${cachePrefix}list`, []);
+    localStorage.setItem(
+      `lms_personal_tasks_${cachePrefix}list`,
+      JSON.stringify([newItem, ...(Array.isArray(existingPersonal) ? existingPersonal : [])])
+    );
 
     setCalendarItems((prev) => [newItem, ...prev]);
     setTaskForm({
       title: '',
       type: 'ASSIGNMENT',
-      courseName: 'Lập trình RESTful API',
+      courseName: '',
       dueDate: '',
       priority: 'HIGH',
     });
@@ -140,24 +211,28 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
 
   const handleCreateAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!annTitle.trim() || submitting) return;
+    if (!annTitle.trim() || submitting || isAdminAuditor) return;
 
     setSubmitting(true);
     try {
       const res = await lmsService.createAnnouncement(classId, {
-        title: annTitle,
-        content: annContent,
+        title: annTitle.trim(),
+        content: annContent.trim(),
       });
-      const saved = res?.data?.data ?? res?.data ?? {};
+      const created = res?.data?.data || res?.data;
       const newAnn = {
-        id: saved.id || `ann-${Date.now()}`,
-        title: saved.title || annTitle,
-        content: saved.content || annContent,
+        ...(created || {}),
+        id: created?.id || `ann-${Date.now()}`,
+        title: created?.title || annTitle.trim(),
+        content: created?.content || annContent.trim(),
         authorName:
-          saved.authorName || user?.profile?.fullName || user?.fullName || 'Giảng viên phụ trách',
-        authorRole: user?.role === 'TEACHER' ? 'Giảng viên' : 'Quản trị viên',
-        createdAt: saved.createdAt || new Date().toISOString(),
-        isPinned: Boolean(saved.isPinned ?? true),
+          created?.author?.profile?.fullName ||
+          user?.profile?.fullName ||
+          user?.fullName ||
+          'Giảng viên phụ trách',
+        authorRole: created?.author?.role || (user?.role === 'TEACHER' ? 'Giảng viên' : 'Quản trị viên'),
+        createdAt: created?.createdAt || new Date().toISOString(),
+        isPinned: Boolean(created?.isPinned ?? false),
       };
 
       setAnnouncements((prev) => [newAnn, ...prev]);
@@ -166,7 +241,7 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
       setShowAnnounceModal(false);
       showToast('Đã gửi thông báo thành công! Toàn bộ sinh viên trong lớp đã nhận được In-app Notification.');
     } catch (err: any) {
-      showToast(getApiErrorMessage(err, 'Không thể gửi thông báo cho lớp.'), 'error');
+      showToast(err?.response?.data?.message || 'Không thể gửi thông báo lớp học.', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -177,6 +252,7 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
       case 'QUIZ':
         return <Timer className="h-4 w-4 text-purple-600" />;
       case 'VIRTUAL_CLASS':
+      case 'LIVE_CLASS':
         return <Video className="h-4 w-4 text-rose-600" />;
       case 'EXAM':
         return <AlertCircle className="h-4 w-4 text-amber-600" />;
@@ -267,20 +343,32 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
           </div>
 
           <div className="divide-y divide-gray-100 rounded-2xl border border-gray-100 bg-white shadow-xs overflow-hidden">
-            {filteredCalendarItems.map((item, idx) => (
+            {filteredCalendarItems.length === 0 ? (
+              <div className="p-10 text-center text-xs text-gray-500">
+                <Calendar className="mx-auto h-8 w-8 text-gray-300 mb-2" />
+                <p className="text-sm font-semibold text-gray-700">Chưa có lịch học tập hoặc nhắc hạn nào</p>
+                <p className="mt-1 text-gray-400">
+                  Các hạn nộp bài tập, lịch thi và lịch học trực tuyến sẽ tự động hiển thị tại đây.
+                </p>
+              </div>
+            ) : (
+              filteredCalendarItems.slice(0, visibleCalCount).map((item, idx) => (
               <div
                 key={`${item.id || 'cal'}-${idx}`}
-                onClick={() => handleToggleComplete(item.id)}
-                className={`p-4 flex items-center justify-between gap-4 cursor-pointer transition ${
+                onClick={() => !isAdminAuditor && handleToggleComplete(item.id)}
+                className={`p-4 flex items-center justify-between gap-4 transition ${
+                  isAdminAuditor ? 'cursor-default' : 'cursor-pointer'
+                } ${
                   item.isCompleted ? 'bg-gray-50/60 opacity-60' : 'hover:bg-gray-50'
                 }`}
               >
                 <div className="flex items-center gap-3">
                   <input
                     type="checkbox"
+                    disabled={isAdminAuditor}
                     checked={item.isCompleted}
                     onChange={() => {}}
-                    className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                    className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:cursor-not-allowed"
                   />
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gray-100">
                     {getItemIcon(item.type)}
@@ -313,15 +401,38 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
                   </div>
                 </div>
               </div>
-            ))}
+            ))
+            )}
           </div>
+          {filteredCalendarItems.length > visibleCalCount && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => setVisibleCalCount((prev) => prev + 30)}
+                className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition cursor-pointer"
+              >
+                Xem thêm ({filteredCalendarItems.length - visibleCalCount} mục lịch còn lại)
+              </button>
+            </div>
+          )}
         </div>
       )}
 
       {/* 2. ANNOUNCEMENTS LIST */}
       {activeTab === 'announcements' && (
         <div className="space-y-4">
-          {announcements.map((ann, idx) => (
+          {announcements.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-10 text-center text-xs text-gray-500">
+              <Bell className="mx-auto h-8 w-8 text-gray-300 mb-2" />
+              <p className="text-sm font-semibold text-gray-700">Lớp học phần chưa có thông báo nào</p>
+              <p className="mt-1 text-gray-400">
+                {!isAdminAuditor && (user?.role === 'TEACHER' || user?.role === 'ADMIN')
+                  ? 'Bấm "Gửi Thông Báo Lớp" để đăng thông báo tới toàn bộ sinh viên.'
+                  : 'Giảng viên chưa đăng thông báo mới cho lớp này.'}
+              </p>
+            </div>
+          ) : (
+            announcements.map((ann, idx) => (
             <div
               key={`${ann.id || 'ann'}-${idx}`}
               className="rounded-2xl border border-gray-100 bg-white p-6 shadow-xs space-y-3 hover:border-gray-200 transition"
@@ -348,7 +459,8 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
                 <span>{new Date(ann.createdAt).toLocaleString('vi-VN')}</span>
               </div>
             </div>
-          ))}
+            ))
+          )}
         </div>
       )}
 
@@ -405,6 +517,17 @@ export const LmsCalendarAnnouncements: React.FC<LmsCalendarAnnouncementsProps> =
                     <option value="MEDIUM">Bình thường</option>
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="font-semibold text-gray-700 block mb-1">Môn học / Ghi chú lớp (Tùy chọn)</label>
+                <input
+                  type="text"
+                  placeholder="Ví dụ: Lập trình Web, Nhắc hạn cá nhân..."
+                  value={taskForm.courseName}
+                  onChange={(e) => setTaskForm({ ...taskForm, courseName: e.target.value })}
+                  className="w-full rounded-lg border border-gray-200 p-2.5 outline-none focus:border-blue-500"
+                />
               </div>
 
               <div>

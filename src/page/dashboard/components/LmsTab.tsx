@@ -1,7 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { academicService, type Class } from '../../../services/academic.service';
-import { teacherService } from '../../../services/teacher.service';
 import {
   lmsService,
   type LmsModuleData,
@@ -36,7 +35,7 @@ import LmsCalendarAnnouncements from './lms/LmsCalendarAnnouncements';
 
 export default function LmsTab({ user }: { user: any }) {
   const [searchParams] = useSearchParams();
-  const queryClassId = searchParams.get('classId') || '';
+  const queryClassId = searchParams.get('classId');
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER';
   const isStudent = user?.role === 'STUDENT';
@@ -45,20 +44,43 @@ export default function LmsTab({ user }: { user: any }) {
   const [adminViewMode, setAdminViewMode] = useState<'supervision' | 'class_audit'>(
     isAdmin && !queryClassId ? 'supervision' : 'class_audit'
   );
-  const [supervisionSummary, setSupervisionSummary] = useState<any>(null);
 
-  // Search state for Admin Supervision Matrix
+  // Search & pagination state for Admin Supervision Matrix
   const [searchTerm, setSearchTerm] = useState('');
+  const [visibleCount, setVisibleCount] = useState(15);
+  const [supervisionMap, setSupervisionMap] = useState<Record<string, any>>({});
 
   // Course classes list
   const [classes, setClasses] = useState<Class[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [selectedClassName, setSelectedClassName] = useState<string>('Lớp Học Phần');
 
-  // Active Sub-tab in LMS Class view
+  const subTabStorageKey = `lms_subtab_${user?.id || 'anon'}`;
+  const classStorageKey = `lms_class_${user?.id || 'anon'}`;
+  const validSubTabs = ['space', 'assignments', 'quizzes', 'discussions', 'gradebook', 'calendar'] as const;
+
+  // Active Sub-tab in LMS Class view (persisted across F5 per user session)
   const [activeSubTab, setActiveSubTab] = useState<
     'space' | 'assignments' | 'quizzes' | 'discussions' | 'gradebook' | 'calendar'
-  >('space');
+  >(() => {
+    try {
+      const saved = sessionStorage.getItem(`lms_subtab_${user?.id || 'anon'}`);
+      if (saved && (validSubTabs as readonly string[]).includes(saved)) {
+        return saved as 'space' | 'assignments' | 'quizzes' | 'discussions' | 'gradebook' | 'calendar';
+      }
+    } catch {
+      // ignore storage error
+    }
+    return 'space';
+  });
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(subTabStorageKey, activeSubTab);
+    } catch {
+      // ignore storage error
+    }
+  }, [activeSubTab, subTabStorageKey]);
 
   // Dynamic Class LMS Data
   const [modules, setModules] = useState<LmsModuleData[]>([]);
@@ -94,54 +116,48 @@ export default function LmsTab({ user }: { user: any }) {
 
   const fetchClasses = async () => {
     try {
-      // GV chỉ tải các lớp được phân công (tránh kéo toàn bộ 101 lớp + PII sinh viên).
-      const res = isTeacher
-        ? await teacherService.getAssignedClasses()
-        : await academicService.getClasses();
-      const rawList = isTeacher
-        ? Array.isArray((res as any)?.data?.data)
-          ? (res as any).data.data
-          : Array.isArray((res as any)?.data)
-          ? (res as any).data
-          : []
-        : Array.isArray(res?.data)
-        ? res.data
-        : Array.isArray(res)
-        ? res
-        : [];
+      const res = await academicService.getClasses();
+      const rawList = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
 
       let roleFilteredList: Class[] = [];
       if (isAdmin) {
         roleFilteredList = rawList;
       } else if (isTeacher) {
-        const myTeacherId = user?.teacher?.id;
-        roleFilteredList = rawList.filter(
-          (c: Class) =>
-            c.teacher?.user?.id === user?.id ||
-            (myTeacherId && (c.teacher?.id === myTeacherId || c.teacherId === myTeacherId)) ||
-            c.teacherId === user?.id
-        );
+        roleFilteredList = rawList.filter((c: Class) => {
+          if (!c.teacher?.user?.id) return true;
+          return c.teacher.user.id === user?.id;
+        });
       } else if (isStudent) {
-        const myStudentId = user?.student?.id;
-        roleFilteredList = rawList.filter((c: Class) =>
-          c.students?.some(
+        roleFilteredList = rawList.filter((c: Class) => {
+          if (!Array.isArray(c.students) || c.students.length === 0) return true;
+          return c.students.some(
             (st: any) =>
               st.student?.user?.id === user?.id ||
               st.student?.userId === user?.id ||
-              (myStudentId && (st.studentId === myStudentId || st.id === myStudentId))
-          )
-        );
+              (user?.studentId && st.studentId === user.studentId) ||
+              st.registrationStatus === 'ENROLLED'
+          );
+        });
       }
 
       setClasses(roleFilteredList);
 
+      let savedClassId = '';
+      try {
+        savedClassId = sessionStorage.getItem(classStorageKey) || '';
+      } catch {
+        // ignore storage error
+      }
       const defaultClass =
-        (queryClassId && roleFilteredList.find((c) => c.id === queryClassId)) ||
-        (selectedClassId && roleFilteredList.find((c) => c.id === selectedClassId)) ||
+        (queryClassId ? roleFilteredList.find((c) => c.id === queryClassId) : undefined) ||
+        (savedClassId ? roleFilteredList.find((c) => c.id === savedClassId) : undefined) ||
         roleFilteredList[0];
       if (defaultClass) {
         setSelectedClassId(defaultClass.id);
         setSelectedClassName(`${defaultClass.code} - ${defaultClass.course?.name || 'Lớp Học Phần'}`);
+        if (isAdmin && queryClassId && defaultClass.id === queryClassId) {
+          setAdminViewMode('class_audit');
+        }
         loadDataForClass(defaultClass.id, defaultClass);
       } else {
         setSelectedClassId('');
@@ -156,12 +172,39 @@ export default function LmsTab({ user }: { user: any }) {
   };
 
   useEffect(() => {
+    if (!queryClassId || classes.length === 0) return;
+    const matched = classes.find((c) => c.id === queryClassId);
+    if (matched && matched.id !== selectedClassId) {
+      setSelectedClassId(matched.id);
+      setSelectedClassName(`${matched.code} - ${matched.course?.name || 'Lớp Học Phần'}`);
+      if (isAdmin) setAdminViewMode('class_audit');
+      loadDataForClass(matched.id, matched);
+    }
+  }, [queryClassId, classes.length]);
+
+  useEffect(() => {
     fetchClasses();
     if (isAdmin) {
       lmsService
-        .getAdminSupervisionSummary()
-        .then((res) => setSupervisionSummary(res?.data?.data ?? res?.data ?? null))
-        .catch(() => setSupervisionSummary(null));
+        .getSupervisionSummary()
+        .then((res) => {
+          const data = res?.data?.data ?? res?.data;
+          const list = Array.isArray(data)
+            ? data
+            : Array.isArray(data?.classes)
+            ? data.classes
+            : Array.isArray(data?.summary)
+            ? data.summary
+            : [];
+          const map: Record<string, any> = {};
+          list.forEach((item: any) => {
+            if (item?.classId) map[item.classId] = item;
+          });
+          setSupervisionMap(map);
+        })
+        .catch(() => {
+          // Optional supervision summary fallback
+        });
     }
     lmsService
       .getNotifications()
@@ -184,69 +227,65 @@ export default function LmsTab({ user }: { user: any }) {
       });
   }, []);
 
-  // Load dynamic LMS data per classId directly from API
+  // Load dynamic LMS data per classId directly from API (independent fallback per endpoint)
   const loadDataForClass = async (classId: string, clsObj?: Class) => {
     const targetClass = clsObj || classes.find((c) => c.id === classId);
     if (!targetClass) return;
 
-    // Lớp GV được phân công không kèm danh sách SV; tải roster riêng khi cần.
-    if (isTeacher && !(targetClass.students && targetClass.students.length > 0)) {
-      try {
-        const rosterRes = await teacherService.getClassRoster(classId);
-        const roster =
-          (rosterRes as any)?.data?.data ??
-          (rosterRes as any)?.data ??
-          [];
-        if (Array.isArray(roster) && roster.length > 0) {
-          setClasses((prev) =>
-            prev.map((c) => (c.id === classId ? { ...c, students: roster as any } : c))
-          );
-        }
-      } catch {
-        // Không chặn load LMS nếu roster lỗi
-      }
-    }
-
     const seq = ++loadSeqRef.current;
     const cachePrefix = user?.id ? `${user.id}_` : '';
+    setModules([]);
+    setAssignments([]);
+    setSyllabus(undefined);
 
-    try {
-      const [assRes, spaceRes] = await Promise.all([
-        lmsService.getAssignments(classId),
-        lmsService.getCourseSpace(classId),
-      ]);
-      if (seq !== loadSeqRef.current) return;
+    const [assResult, spaceResult] = await Promise.allSettled([
+      lmsService.getAssignments(classId),
+      lmsService.getCourseSpace(classId),
+    ]);
+    if (seq !== loadSeqRef.current) return;
 
-      const spaceData = spaceRes?.data?.data || spaceRes?.data;
-      const assData = assRes?.data?.data || assRes?.data;
-
-      const apiModules: LmsModuleData[] = Array.isArray(spaceData?.modules) ? spaceData.modules : [];
-      const apiAssignments: AssignmentData[] = Array.isArray(assData) ? assData : [];
-      const apiSyllabus: SyllabusData | undefined = spaceData?.syllabus || undefined;
-
-      setModules(apiModules);
-      setAssignments(apiAssignments);
-      setSyllabus(apiSyllabus);
-    } catch {
-      if (seq !== loadSeqRef.current) return;
-      // Fallback only to user-scoped cache if offline/error; otherwise empty state
+    if (spaceResult.status === 'fulfilled') {
+      const spaceData = spaceResult.value?.data?.data || spaceResult.value?.data;
+      setModules(Array.isArray(spaceData?.modules) ? spaceData.modules : []);
+      setSyllabus(spaceData?.syllabus || undefined);
+    } else {
       try {
         const storedModules = localStorage.getItem(`lms_modules_${cachePrefix}${classId}`);
-        const storedAssignments = localStorage.getItem(`lms_assignments_${cachePrefix}${classId}`);
         const storedSyllabus = localStorage.getItem(`lms_syllabus_${cachePrefix}${classId}`);
         setModules(storedModules ? JSON.parse(storedModules) : []);
-        setAssignments(storedAssignments ? JSON.parse(storedAssignments) : []);
         setSyllabus(storedSyllabus ? JSON.parse(storedSyllabus) : undefined);
       } catch {
         setModules([]);
-        setAssignments([]);
         setSyllabus(undefined);
       }
+    }
+
+    if (assResult.status === 'fulfilled') {
+      const assData = assResult.value?.data?.data || assResult.value?.data;
+      setAssignments(Array.isArray(assData) ? assData : []);
+    } else {
+      try {
+        const storedAssignments = localStorage.getItem(`lms_assignments_${cachePrefix}${classId}`);
+        setAssignments(storedAssignments ? JSON.parse(storedAssignments) : []);
+      } catch {
+        setAssignments([]);
+      }
+    }
+  };
+
+  const refreshCurrentClass = () => {
+    if (selectedClassId) {
+      void loadDataForClass(selectedClassId);
     }
   };
 
   const handleSelectClass = (cId: string) => {
     setSelectedClassId(cId);
+    try {
+      sessionStorage.setItem(classStorageKey, cId);
+    } catch {
+      // ignore storage error
+    }
     const found = classes.find((c) => c.id === cId);
     if (found) {
       setSelectedClassName(`${found.code} - ${found.course?.name || 'Lớp Học Phần'}`);
@@ -256,6 +295,11 @@ export default function LmsTab({ user }: { user: any }) {
 
   const handleEnterClassAudit = (cls: Class) => {
     setSelectedClassId(cls.id);
+    try {
+      sessionStorage.setItem(classStorageKey, cls.id);
+    } catch {
+      // ignore storage error
+    }
     setSelectedClassName(`${cls.code} - ${cls.course?.name || 'Lớp Học Phần'}`);
     loadDataForClass(cls.id, cls);
     setAdminViewMode('class_audit');
@@ -286,16 +330,6 @@ export default function LmsTab({ user }: { user: any }) {
     }
   };
 
-  // Số liệu giám sát thật theo từng lớp (BE supervision-summary)
-  const supervisionByClass = useMemo(() => {
-    const map = new Map<string, any>();
-    const list = Array.isArray(supervisionSummary?.classes) ? supervisionSummary.classes : [];
-    list.forEach((item: any) => {
-      if (item?.classId) map.set(String(item.classId), item);
-    });
-    return map;
-  }, [supervisionSummary]);
-
   // Filtered classes for Admin Matrix
   const filteredClasses = useMemo(() => {
     return classes.filter((cls) => {
@@ -309,26 +343,15 @@ export default function LmsTab({ user }: { user: any }) {
     });
   }, [classes, searchTerm]);
 
-  useEffect(() => {
-    if (!queryClassId || classes.length === 0) return;
-    const found = classes.find((c) => c.id === queryClassId);
-    if (found) {
-      setSelectedClassId(found.id);
-      setSelectedClassName(`${found.code} - ${found.course?.name || 'Lớp Học Phần'}`);
-      loadDataForClass(found.id, found);
-      if (isAdmin) setAdminViewMode('class_audit');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryClassId, classes.length]);
-
-  // Overall Statistics for Admin Dashboard (computed from server supervision summary + classes)
+  // Overall Statistics for Admin Dashboard (computed from real classes data)
   const adminStats = useMemo(() => {
-    const totalClasses = supervisionSummary?.totalClasses ?? classes.length;
+    const totalClasses = classes.length;
     const withTeacher = classes.filter((c) => Boolean(c.teacher?.user?.id)).length;
     const teacherCoverageRate = totalClasses > 0 ? Math.round((withTeacher / totalClasses) * 100) : 0;
-    const totalStudentsEnrolled =
-      supervisionSummary?.totalEnrolledStudents ??
-      classes.reduce((sum, c) => sum + (Array.isArray(c.students) ? c.students.length : 0), 0);
+    const totalStudentsEnrolled = classes.reduce(
+      (sum, c) => sum + (Array.isArray(c.students) ? c.students.length : 0),
+      0
+    );
     const classesWithStudents = classes.filter(
       (c) => Array.isArray(c.students) && c.students.length > 0
     ).length;
@@ -338,11 +361,8 @@ export default function LmsTab({ user }: { user: any }) {
       teacherCoverageRate,
       totalStudentsEnrolled,
       classesWithStudents,
-      totalModules: supervisionSummary?.totalModules ?? null,
-      totalAssignments: supervisionSummary?.totalAssignments ?? null,
-      totalSubmissions: supervisionSummary?.totalSubmissions ?? null,
     };
-  }, [classes, supervisionSummary]);
+  }, [classes]);
 
   // =========================================================================
   // VIEW 1: ADMIN SUPERVISION & QUALITY AUDIT DASHBOARD
@@ -387,7 +407,11 @@ export default function LmsTab({ user }: { user: any }) {
                 Lớp Học Phần Đang Mở
               </span>
               <p className="text-2xl font-black text-white mt-1">{adminStats.totalClasses}</p>
-              <p className="text-[10px] text-emerald-400 mt-0.5">100% Đã kích hoạt không gian LMS</p>
+              <p className="text-[10px] text-emerald-400 mt-0.5">
+                {adminStats.totalClasses > 0
+                  ? 'Đã kích hoạt không gian LMS'
+                  : 'Chưa có lớp học phần nào'}
+              </p>
             </div>
 
             <div className="rounded-2xl bg-white/5 border border-white/10 p-4">
@@ -476,25 +500,18 @@ export default function LmsTab({ user }: { user: any }) {
                     </td>
                   </tr>
                 ) : (
-                  filteredClasses.map((cls) => {
-                    const sup = supervisionByClass.get(String(cls.id));
+                  filteredClasses.slice(0, visibleCount).map((cls) => {
                     const teacherName =
-                      sup?.teacherName ||
                       cls.teacher?.user?.profile?.fullName ||
                       cls.teacher?.user?.username ||
                       cls.teacher?.teacherCode ||
                       'Chưa phân công';
-                    const status = String(sup?.assignmentStatus || cls.assignmentStatus || 'UNASSIGNED');
-                    const statusMeta =
-                      status === 'APPROVED'
-                        ? { label: 'Đã Thẩm Định', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
-                        : status === 'PENDING_DEAN'
-                        ? { label: 'Chờ Trưởng Khoa Duyệt', cls: 'bg-amber-50 text-amber-700 border-amber-200' }
-                        : status === 'REJECTED'
-                        ? { label: 'Bị Từ Chối', cls: 'bg-rose-50 text-rose-700 border-rose-200' }
-                        : status === 'DRAFT'
-                        ? { label: 'Bản Nháp', cls: 'bg-gray-50 text-gray-600 border-gray-200' }
-                        : { label: 'Chưa Phân Công', cls: 'bg-gray-50 text-gray-600 border-gray-200' };
+                    const sup = supervisionMap[cls.id];
+                    const moduleCount = sup?.modulesCount ?? sup?._count?.lmsmodules ?? 0;
+                    const assignmentCount = sup?.assignmentsCount ?? sup?._count?.assignments ?? 0;
+                    const quizCount = sup?.quizzesCount ?? sup?._count?.quizzes ?? 0;
+                    const studentCount = sup?.enrolledStudents ?? sup?._count?.students ?? cls.students?.length ?? 0;
+                    const hasLmsContent = moduleCount > 0 || assignmentCount > 0 || quizCount > 0;
                     return (
                       <tr key={cls.id} className="hover:bg-blue-50/30 transition">
                         <td className="py-3.5 px-4">
@@ -515,22 +532,36 @@ export default function LmsTab({ user }: { user: any }) {
                           </div>
                         </td>
                         <td className="py-3.5 px-4 text-center">
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${statusMeta.cls}`}
-                          >
-                            <CheckCircle className="h-3 w-3" />
-                            {statusMeta.label}
-                          </span>
+                          {sup ? (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${
+                                hasLmsContent
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-amber-50 text-amber-700 border-amber-200'
+                              }`}
+                            >
+                              {hasLmsContent ? (
+                                <>
+                                  <CheckCircle className="h-3 w-3 text-emerald-600" />
+                                  Đã có học liệu
+                                </>
+                              ) : (
+                                'Chưa có nội dung'
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-gray-400">—</span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 text-center font-bold text-gray-800">
-                          {Number(sup?.modulesCount ?? 0)} Tuần
+                          {sup ? `${moduleCount} Tuần` : '—'}
                         </td>
                         <td className="py-3.5 px-4 text-center font-bold text-gray-800">
-                          {Number(sup?.assignmentsCount ?? 0)} Bài tập
+                          {sup ? `${assignmentCount} Bài tập / ${quizCount} Quiz` : '—'}
                         </td>
                         <td className="py-3.5 px-4 text-center">
                           <span className="inline-flex items-center rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700">
-                            {Number(sup?.enrolledStudents ?? cls.students?.length ?? 0)} SV
+                            {studentCount} SV
                           </span>
                         </td>
                         <td className="py-3.5 px-4 text-center">
@@ -549,6 +580,17 @@ export default function LmsTab({ user }: { user: any }) {
               </tbody>
             </table>
           </div>
+          {filteredClasses.length > visibleCount && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + 20)}
+                className="rounded-xl border border-gray-200 bg-gray-50 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-100 transition cursor-pointer"
+              >
+                Xem thêm ({filteredClasses.length - visibleCount} lớp còn lại)
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -602,7 +644,12 @@ export default function LmsTab({ user }: { user: any }) {
                 <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded uppercase">
                   {isAdmin ? 'Thanh Tra Lớp Học Phần' : 'LMS Học Trực Tuyến'}
                 </span>
-                <span className="text-[11px] text-gray-400 font-medium">Học kỳ 1 • 2026-2027</span>
+                <span className="text-[11px] text-gray-400 font-medium">
+                  {(() => {
+                    const cls = classes.find((c) => c.id === selectedClassId);
+                    return `Học kỳ ${cls?.semester || 1} • ${cls?.academicYear || '2026-2027'}`;
+                  })()}
+                </span>
               </div>
               <h2 className="text-base font-bold text-gray-900 mt-0.5">{selectedClassName}</h2>
             </div>
@@ -673,9 +720,9 @@ export default function LmsTab({ user }: { user: any }) {
             <label className="text-xs font-semibold text-gray-600 whitespace-nowrap">Chọn Lớp:</label>
             <select
               value={selectedClassId}
-              onChange={(e) => handleSelectClass(e.target.value)}
               disabled={classes.length === 0}
-              className="rounded-xl border border-gray-200 bg-gray-50/60 px-3 py-2 text-xs font-medium text-gray-800 outline-none transition focus:border-blue-500 focus:bg-white disabled:cursor-not-allowed disabled:text-gray-400"
+              onChange={(e) => handleSelectClass(e.target.value)}
+              className="rounded-xl border border-gray-200 bg-gray-50/60 px-3 py-2 text-xs font-medium text-gray-800 outline-none transition focus:border-blue-500 focus:bg-white disabled:opacity-60"
             >
               {classes.length > 0 ? (
                 classes.map((cls) => (
@@ -767,20 +814,21 @@ export default function LmsTab({ user }: { user: any }) {
       </div>
 
       {/* 2. Sub-tab Content Rendering */}
+      {!selectedClassId ? (
+        <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-12 text-center space-y-2">
+          <School className="mx-auto h-10 w-10 text-gray-300" />
+          <p className="text-sm font-bold text-gray-700">Chưa có lớp học phần nào được phân công hoặc ghi danh</p>
+          <p className="text-xs text-gray-400">
+            {isTeacher
+              ? 'Bạn chưa được phân công giảng dạy lớp học phần nào trong học kỳ hiện tại.'
+              : isStudent
+              ? 'Bạn chưa ghi danh vào lớp học phần nào. Vui lòng kiểm tra mục Đăng ký môn học.'
+              : 'Hệ thống chưa có lớp học phần nào.'}
+          </p>
+        </div>
+      ) : (
       <div>
-        {!selectedClassId ? (
-          <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-10 text-center">
-            <School className="mx-auto h-8 w-8 text-gray-300" />
-            <p className="mt-3 text-sm font-semibold text-gray-700">
-              Chưa có lớp học phần để hiển thị
-            </p>
-            <p className="mt-1 text-xs text-gray-500">
-              Tài khoản của bạn chưa được phân công hoặc ghi danh vào lớp học phần nào trong học kỳ này.
-            </p>
-          </div>
-        ) : null}
-
-        {selectedClassId && activeSubTab === 'space' && (
+        {activeSubTab === 'space' && (
           <LmsCourseSpace
             key={selectedClassId}
             classId={selectedClassId}
@@ -790,12 +838,12 @@ export default function LmsTab({ user }: { user: any }) {
             syllabus={syllabus}
             onUpdateModules={handleUpdateModules}
             onUpdateSyllabus={handleUpdateSyllabus}
-            onRefresh={fetchClasses}
+            onRefresh={refreshCurrentClass}
             isAdminAuditor={isAdmin}
           />
         )}
 
-        {selectedClassId && activeSubTab === 'assignments' && (
+        {activeSubTab === 'assignments' && (
           <LmsAssignments
             key={selectedClassId}
             classId={selectedClassId}
@@ -803,12 +851,12 @@ export default function LmsTab({ user }: { user: any }) {
             assignments={assignments}
             classStudents={classes.find((c) => c.id === selectedClassId)?.students || []}
             onUpdateAssignments={handleUpdateAssignments}
-            onRefresh={fetchClasses}
+            onRefresh={refreshCurrentClass}
             isAdminAuditor={isAdmin}
           />
         )}
 
-        {selectedClassId && activeSubTab === 'quizzes' && (
+        {activeSubTab === 'quizzes' && (
           <LmsQuizzes
             key={selectedClassId}
             classId={selectedClassId}
@@ -818,11 +866,11 @@ export default function LmsTab({ user }: { user: any }) {
           />
         )}
 
-        {selectedClassId && activeSubTab === 'discussions' && (
+        {activeSubTab === 'discussions' && (
           <LmsDiscussions key={selectedClassId} classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
         )}
 
-        {selectedClassId && activeSubTab === 'gradebook' && (
+        {activeSubTab === 'gradebook' && (
           <LmsGradebook
             key={selectedClassId}
             classId={selectedClassId}
@@ -832,10 +880,11 @@ export default function LmsTab({ user }: { user: any }) {
           />
         )}
 
-        {selectedClassId && activeSubTab === 'calendar' && (
+        {activeSubTab === 'calendar' && (
           <LmsCalendarAnnouncements key={selectedClassId} classId={selectedClassId} user={user} isAdminAuditor={isAdmin} />
         )}
       </div>
+      )}
     </div>
   );
 }
