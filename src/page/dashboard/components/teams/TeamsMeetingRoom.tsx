@@ -51,6 +51,8 @@ interface RemotePeer {
   userId: string;
   user?: DirectoryUser;
   stream?: MediaStream;
+  streamVersion?: number;
+  connectionState?: string;
   pc?: RTCPeerConnection;
   isSpeaking?: boolean;
 }
@@ -60,14 +62,55 @@ const RemoteVideoTile: React.FC<{ peer: RemotePeer; isPresenter?: boolean }> = (
   isPresenter,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [audioBlocked, setAudioBlocked] = useState(false);
 
+  const hasVideoTrack = Boolean(
+    peer.stream?.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled)
+  );
+  const hasAudioTrack = Boolean(
+    peer.stream?.getAudioTracks().some((t) => t.readyState === 'live' && t.enabled)
+  );
+
+  // Gắn video stream mỗi khi stream, streamVersion hoặc trạng thái hasVideoTrack thay đổi
   useEffect(() => {
-    if (videoRef.current && peer.stream) {
-      videoRef.current.srcObject = peer.stream;
+    const el = videoRef.current;
+    if (!el || !peer.stream || !hasVideoTrack) return;
+    if (el.srcObject !== peer.stream) {
+      el.srcObject = peer.stream;
     }
-  }, [peer.stream]);
+    el.play().catch(() => {
+      // Video muted nên thường được phép autoplay; bỏ qua nếu browser đang tạm dừng
+    });
+  }, [peer.stream, peer.streamVersion, hasVideoTrack]);
 
-  const hasVideoTrack = peer.stream?.getVideoTracks().some((t) => t.enabled);
+  // Luôn phát audio qua thẻ <audio> riêng để nghe được mic kể cả khi đối phương tắt cam hoặc audio-only
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el || !peer.stream) return;
+    if (el.srcObject !== peer.stream) {
+      el.srcObject = peer.stream;
+    }
+    el.play()
+      .then(() => setAudioBlocked(false))
+      .catch(() => setAudioBlocked(true));
+  }, [peer.stream, peer.streamVersion, hasAudioTrack]);
+
+  const handleUnblockAudio = () => {
+    if (audioRef.current) {
+      audioRef.current
+        .play()
+        .then(() => setAudioBlocked(false))
+        .catch(() => {});
+    }
+  };
+
+  const isConnecting =
+    peer.connectionState === 'new' ||
+    peer.connectionState === 'checking' ||
+    peer.connectionState === 'connecting';
+  const isReconnecting =
+    peer.connectionState === 'disconnected' || peer.connectionState === 'failed';
 
   return (
     <div
@@ -77,11 +120,15 @@ const RemoteVideoTile: React.FC<{ peer: RemotePeer; isPresenter?: boolean }> = (
           : 'border-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.3)] min-h-[220px]'
       }`}
     >
+      {/* Thẻ audio độc lập luôn tồn tại cho remote peer */}
+      <audio ref={audioRef} autoPlay playsInline className="hidden" />
+
       {hasVideoTrack && peer.stream ? (
         <video
           ref={videoRef}
           autoPlay
           playsInline
+          muted
           className={`w-full h-full ${isPresenter ? 'object-contain bg-black' : 'object-cover'}`}
         />
       ) : (
@@ -92,8 +139,12 @@ const RemoteVideoTile: React.FC<{ peer: RemotePeer; isPresenter?: boolean }> = (
           <span className="text-xs text-gray-300 font-semibold">
             {peer.user?.fullName || 'Người tham gia'}
           </span>
-          <span className="text-[10px] text-gray-500 font-mono mt-0.5">
-            {peer.user?.studentCode || peer.user?.teacherCode || 'Kết nối P2P'}
+          <span className="text-[10px] text-gray-400 font-mono mt-0.5">
+            {isReconnecting
+              ? 'Đang kết nối lại P2P...'
+              : isConnecting
+              ? 'Đang thiết lập WebRTC...'
+              : peer.user?.studentCode || peer.user?.teacherCode || 'Kết nối P2P'}
           </span>
         </div>
       )}
@@ -104,10 +155,28 @@ const RemoteVideoTile: React.FC<{ peer: RemotePeer; isPresenter?: boolean }> = (
           <span className="rounded-md bg-violet-600 px-2.5 py-1 text-[10px] font-bold text-white uppercase backdrop-blur-xs flex items-center gap-1 shadow-md">
             <Share2 className="h-3 w-3" /> Đang trình chiếu màn hình
           </span>
+        ) : isReconnecting ? (
+          <span className="rounded-md bg-amber-600 px-2 py-0.5 text-[10px] font-bold text-white uppercase backdrop-blur-xs">
+            Đang nối lại...
+          </span>
+        ) : isConnecting ? (
+          <span className="rounded-md bg-sky-600 px-2 py-0.5 text-[10px] font-bold text-white uppercase backdrop-blur-xs">
+            Đang kết nối...
+          </span>
         ) : (
           <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white uppercase backdrop-blur-xs">
             WebRTC Live
           </span>
+        )}
+
+        {audioBlocked && (
+          <button
+            type="button"
+            onClick={handleUnblockAudio}
+            className="rounded-md bg-rose-600 hover:bg-rose-700 px-2 py-0.5 text-[10px] font-bold text-white cursor-pointer shadow"
+          >
+            Bấm để bật tiếng
+          </button>
         )}
       </div>
 
@@ -123,8 +192,8 @@ const RemoteVideoTile: React.FC<{ peer: RemotePeer; isPresenter?: boolean }> = (
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 text-emerald-400">
-          <Mic className="h-3.5 w-3.5" />
+        <div className={`flex items-center gap-1.5 ${hasAudioTrack ? 'text-emerald-400' : 'text-gray-500'}`}>
+          {hasAudioTrack ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
         </div>
       </div>
     </div>
@@ -262,6 +331,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     });
     peerConnectionsRef.current.clear();
     pendingCandidatesRef.current.clear();
+    remoteStreamsRef.current.clear();
 
     // Dừng animation frame đo volume
     if (animFrameRef.current) {
@@ -278,8 +348,16 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
 
   // 2. WebRTC P2P Peers & Candidates Queue
   const [remotePeers, setRemotePeers] = useState<Map<string, RemotePeer>>(new Map());
+  const [isSocketOnline, setIsSocketOnline] = useState<boolean>(socketService.connected);
   const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const pendingCandidatesRef = useRef<Map<string, any[]>>(new Map());
+  const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
+  const isHostRef = useRef(isHost);
+  isHostRef.current = isHost;
+  const resolvedHostIdRef = useRef(resolvedHostId);
+  resolvedHostIdRef.current = resolvedHostId;
+  const directoryUsersRef = useRef(directoryUsers);
+  directoryUsersRef.current = directoryUsers;
 
   // Meeting duration
   const [durationSeconds, setDurationSeconds] = useState(0);
@@ -740,16 +818,49 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
   useEffect(() => {
     if (!isJoined || duplicateTabWarning) return;
 
+    // Đảm bảo Socket.IO đã được kích hoạt kết nối trước khi đăng ký phòng họp
+    if (!socketService.connected) {
+      socketService.connect();
+    }
+    setIsSocketOnline(socketService.connected);
+
+    const iceServers: RTCIceServer[] = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' },
+      // Public TURN relay (UDP/TCP/TLS 443) hỗ trợ kết nối giữa 2 máy khác mạng / Symmetric NAT
+      {
+        urls: [
+          'turn:openrelay.metered.ca:80',
+          'turn:openrelay.metered.ca:80?transport=tcp',
+          'turn:openrelay.metered.ca:443',
+          'turns:openrelay.metered.ca:443?transport=tcp',
+        ],
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      },
+    ];
+
+    if (import.meta.env.VITE_TURN_URL) {
+      iceServers.push({
+        urls: import.meta.env.VITE_TURN_URL,
+        username: import.meta.env.VITE_TURN_USERNAME || undefined,
+        credential: import.meta.env.VITE_TURN_CREDENTIAL || undefined,
+      });
+    }
+
     const rtcConfig: RTCConfiguration = {
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-      ],
+      iceServers,
+      iceCandidatePoolSize: 10,
     };
 
+    const lookupDirectoryUser = (uid: string): DirectoryUser | undefined =>
+      directoryUsersRef.current.find((u) => u.id === uid);
+
     const createPeerConnection = (targetUserId: string): RTCPeerConnection => {
-      if (peerConnectionsRef.current.has(targetUserId)) {
-        return peerConnectionsRef.current.get(targetUserId)!;
+      const existingPc = peerConnectionsRef.current.get(targetUserId);
+      if (existingPc && existingPc.connectionState !== 'closed') {
+        return existingPc;
       }
 
       const pc = new RTCPeerConnection(rtcConfig);
@@ -778,17 +889,88 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         }
       };
 
-      // Receive remote tracks
+      // Theo dõi trạng thái ICE / Connection & tự động restartIce nếu rớt giữa chừng
+      const handleStateChange = async () => {
+        const state = pc.iceConnectionState || pc.connectionState;
+        setRemotePeers((prev) => {
+          const existing = prev.get(targetUserId);
+          if (!existing) return prev;
+          const copy = new Map(prev);
+          copy.set(targetUserId, { ...existing, connectionState: state });
+          return copy;
+        });
+
+        if (pc.iceConnectionState === 'failed') {
+          try {
+            if (typeof pc.restartIce === 'function') {
+              pc.restartIce();
+            }
+            if (pc.signalingState === 'stable') {
+              const offer = await pc.createOffer({ iceRestart: true });
+              await pc.setLocalDescription(offer);
+              socketService.emit('webrtc_offer', {
+                meetingId: meetingKey,
+                targetUserId,
+                sdp: offer,
+              });
+            }
+          } catch (err) {
+            console.warn('[WebRTC] ICE restart error:', err);
+          }
+        }
+      };
+
+      pc.oniceconnectionstatechange = handleStateChange;
+      pc.onconnectionstatechange = handleStateChange;
+
+      // Receive remote tracks: gom ổn định cả audio + video và tạo stream clone mới để React chắc chắn re-bind srcObject
       pc.ontrack = (event) => {
-        const remoteStream = event.streams[0];
-        const dirUser = findUser(targetUserId);
+        let merged = remoteStreamsRef.current.get(targetUserId);
+        if (!merged) {
+          merged = new MediaStream();
+          remoteStreamsRef.current.set(targetUserId, merged);
+        }
+
+        const incomingTracks =
+          event.streams && event.streams[0]
+            ? event.streams[0].getTracks()
+            : event.track
+            ? [event.track]
+            : [];
+
+        incomingTracks.forEach((track) => {
+          const alreadyHas = merged!.getTracks().some((t) => t.id === track.id);
+          if (!alreadyHas) {
+            merged!.addTrack(track);
+          }
+          // Khi track bị ended/unmuted, cập nhật lại UI
+          track.onunmute = () => {
+            setRemotePeers((prev) => {
+              const cur = prev.get(targetUserId);
+              if (!cur) return prev;
+              const copy = new Map(prev);
+              copy.set(targetUserId, {
+                ...cur,
+                stream: new MediaStream(merged!.getTracks()),
+                streamVersion: (cur.streamVersion || 0) + 1,
+              });
+              return copy;
+            });
+          };
+        });
+
+        const dirUser = lookupDirectoryUser(targetUserId);
+        const snapshotStream = new MediaStream(merged.getTracks());
 
         setRemotePeers((prev) => {
           const copy = new Map(prev);
+          const cur = copy.get(targetUserId);
           copy.set(targetUserId, {
             userId: targetUserId,
-            user: dirUser,
-            stream: remoteStream,
+            user: dirUser || cur?.user,
+            stream: snapshotStream,
+            streamVersion: (cur?.streamVersion || 0) + 1,
+            connectionState: pc.iceConnectionState || pc.connectionState || 'connected',
             pc,
           });
           return copy;
@@ -799,17 +981,14 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       return pc;
     };
 
-    // 1. Emit string meetingId on join
-    socketService.emit('join_meeting', meetingKey);
-
     // 2. When another user joins: initiate WebRTC Offer
     const handleUserJoined = async (data: { userId: string; meetingId?: string }) => {
       if (data?.meetingId && data.meetingId !== meetingKey) return;
       const remoteUserId = data?.userId;
-      if (!remoteUserId || remoteUserId === user?.id) return;
+      if (!remoteUserId || remoteUserId === currentUserId) return;
 
       // Track attendance
-      const dirUser = findUser(remoteUserId);
+      const dirUser = lookupDirectoryUser(remoteUserId);
       setRealAttendance((prev) => {
         const copy = new Map(prev);
         if (!copy.has(remoteUserId)) {
@@ -827,8 +1006,33 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         return copy;
       });
 
+      // Hiển thị placeholder tile ngay khi peer vào phòng (trước khi ontrack xong)
+      setRemotePeers((prev) => {
+        if (prev.has(remoteUserId)) return prev;
+        const copy = new Map(prev);
+        copy.set(remoteUserId, {
+          userId: remoteUserId,
+          user: dirUser,
+          connectionState: 'connecting',
+        });
+        return copy;
+      });
+
+      // Nếu đã có kết nối cũ bị closed/failed -> dọn sạch trước khi tạo mới
+      const oldPc = peerConnectionsRef.current.get(remoteUserId);
+      if (oldPc && (oldPc.connectionState === 'failed' || oldPc.connectionState === 'closed')) {
+        try {
+          oldPc.close();
+        } catch {}
+        peerConnectionsRef.current.delete(remoteUserId);
+        remoteStreamsRef.current.delete(remoteUserId);
+      }
+
       // Create Offer
       const pc = createPeerConnection(remoteUserId);
+      if (pc.signalingState !== 'stable') {
+        return;
+      }
       try {
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
@@ -836,22 +1040,22 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         socketService.emit('webrtc_offer', {
           meetingId: meetingKey,
           targetUserId: remoteUserId,
-          sdp: offer,
+          sdp: pc.localDescription || offer,
         });
       } catch (err) {
         console.warn('Error creating WebRTC offer:', err);
       }
     };
 
-    // 3. When receiving WebRTC Offer
+    // 3. When receiving WebRTC Offer (có xử lý glare theo Perfect Negotiation)
     const handleWebRTCOffer = async (data: { fromUserId: string; sdp: any; meetingId: string }) => {
-      if (data?.meetingId !== meetingKey || !data.fromUserId || data.fromUserId === user?.id) return;
+      if (data?.meetingId !== meetingKey || !data.fromUserId || data.fromUserId === currentUserId) return;
 
       const fromUserId = data.fromUserId;
       const pc = createPeerConnection(fromUserId);
 
       // Track attendance
-      const dirUser = findUser(fromUserId);
+      const dirUser = lookupDirectoryUser(fromUserId);
       setRealAttendance((prev) => {
         const copy = new Map(prev);
         if (!copy.has(fromUserId)) {
@@ -870,7 +1074,19 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       });
 
       try {
-        await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+        // Xử lý xung đột Offer đồng thời (glare): peer có userId nhỏ hơn đóng vai "polite"
+        const isPolite = currentUserId < fromUserId;
+        if (pc.signalingState !== 'stable') {
+          if (!isPolite) {
+            return;
+          }
+          await Promise.all([
+            pc.setLocalDescription({ type: 'rollback' }),
+            pc.setRemoteDescription(new RTCSessionDescription(data.sdp)),
+          ]);
+        } else {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+        }
 
         // Drain pending candidates
         const pending = pendingCandidatesRef.current.get(fromUserId) || [];
@@ -885,7 +1101,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         socketService.emit('webrtc_answer', {
           meetingId: meetingKey,
           targetUserId: fromUserId,
-          sdp: answer,
+          sdp: pc.localDescription || answer,
         });
       } catch (err) {
         console.warn('Error handling WebRTC offer:', err);
@@ -945,6 +1161,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         pc.close();
         peerConnectionsRef.current.delete(leftUserId);
       }
+      remoteStreamsRef.current.delete(leftUserId);
 
       setRemotePeers((prev) => {
         const copy = new Map(prev);
@@ -997,11 +1214,11 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     const isAuthorizedControlSender = (senderId?: string): boolean => {
       if (!senderId) return false;
       const sid = String(senderId);
-      const senderUser = directoryUsers.find((u) => u.id === sid);
+      const senderUser = directoryUsersRef.current.find((u) => u.id === sid);
       if (senderUser && String(senderUser.role || '').toUpperCase() === 'STUDENT') {
         return false;
       }
-      if (resolvedHostId && sid === String(resolvedHostId)) return true;
+      if (resolvedHostIdRef.current && sid === String(resolvedHostIdRef.current)) return true;
       if (teamOwnerId && sid === String(teamOwnerId)) return true;
       if (senderUser && String(senderUser.role || '').toUpperCase() === 'ADMIN') return true;
       return false;
@@ -1015,7 +1232,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         return;
       }
       setIsMuteForced(true);
-      if (!isHost) {
+      if (!isHostRef.current) {
         if (localStreamRef.current) {
           localStreamRef.current.getAudioTracks().forEach((t) => (t.enabled = false));
         }
@@ -1077,7 +1294,7 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
         }
         const isForced = Boolean(packet.isMuteForced);
         setIsMuteForced(isForced);
-        if (isForced && !isHost) {
+        if (isForced && !isHostRef.current) {
           if (localStreamRef.current) {
             localStreamRef.current.getAudioTracks().forEach((t) => (t.enabled = false));
           }
@@ -1192,8 +1409,9 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       });
     };
 
-    // 11. Tự đồng bộ lại phòng họp khi Socket.IO kết nối lại sau rớt mạng
+    // 11. Tự đồng bộ lại phòng họp khi Socket.IO kết nối / kết nối lại sau rớt mạng
     const handleSocketReconnect = async () => {
+      setIsSocketOnline(true);
       if (duplicateTabRef.current) return;
       socketService.emit('join_meeting', meetingKey);
       if (realMeetingUuid) {
@@ -1219,8 +1437,13 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       }
     };
 
-    // Register all socket listeners
+    const handleSocketDisconnect = () => {
+      setIsSocketOnline(false);
+    };
+
+    // Register all socket listeners TRƯỚC khi emit join_meeting để không bao giờ bỏ lỡ Offer
     socketService.on('connect', handleSocketReconnect);
+    socketService.on('disconnect', handleSocketDisconnect);
     socketService.on('user_joined_meeting', handleUserJoined);
     socketService.on('webrtc_offer', handleWebRTCOffer);
     socketService.on('webrtc_answer', handleWebRTCAnswer);
@@ -1233,12 +1456,18 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
     socketService.on('live_poll_vote', handlePollVoteEvent);
     socketService.on('whiteboard_stroke', handleWhiteboardStroke);
 
+    // Emit join_meeting ngay sau khi đã gắn đầy đủ listener (nếu socket chưa connected thì handleSocketReconnect sẽ tự emit khi nối xong)
+    if (socketService.connected) {
+      socketService.emit('join_meeting', meetingKey);
+    }
+
     return () => {
       if (!duplicateTabRef.current) {
         socketService.emit('leave_meeting', meetingKey);
       }
 
       socketService.off('connect', handleSocketReconnect);
+      socketService.off('disconnect', handleSocketDisconnect);
       socketService.off('user_joined_meeting', handleUserJoined);
       socketService.off('webrtc_offer', handleWebRTCOffer);
       socketService.off('webrtc_answer', handleWebRTCAnswer);
@@ -1254,8 +1483,41 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
       peerConnectionsRef.current.forEach((pc) => pc.close());
       peerConnectionsRef.current.clear();
       pendingCandidatesRef.current.clear();
+      remoteStreamsRef.current.clear();
     };
-  }, [isJoined, duplicateTabWarning, meetingKey, user?.id, isHost]);
+  }, [isJoined, duplicateTabWarning, meetingKey, currentUserId]);
+
+  // Nếu localStream sẵn sàng SAU khi đã có PeerConnection (ví dụ user bấm vào phòng trước khi cấp quyền cam/mic), tự động gắn track và renegotiate
+  useEffect(() => {
+    if (!isJoined || !localStream || peerConnectionsRef.current.size === 0) return;
+
+    peerConnectionsRef.current.forEach(async (pc, targetUserId) => {
+      if (pc.connectionState === 'closed' || pc.signalingState !== 'stable') return;
+      const existingTrackIds = new Set(
+        pc.getSenders().map((s) => s.track?.id).filter(Boolean)
+      );
+      let added = false;
+      localStream.getTracks().forEach((track) => {
+        if (!existingTrackIds.has(track.id)) {
+          pc.addTrack(track, localStream);
+          added = true;
+        }
+      });
+      if (added) {
+        try {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          socketService.emit('webrtc_offer', {
+            meetingId: meetingKey,
+            targetUserId,
+            sdp: pc.localDescription || offer,
+          });
+        } catch (err) {
+          console.warn('[WebRTC] Late localStream renegotiation error:', err);
+        }
+      }
+    });
+  }, [localStream, isJoined, meetingKey]);
 
   // Load ERP Schedules for Teacher Roll Call
   useEffect(() => {
@@ -2002,6 +2264,20 @@ export const TeamsMeetingRoom: React.FC<TeamsMeetingRoomProps> = ({
               <h3 className="text-sm font-bold text-white leading-tight">{meeting.title}</h3>
               <span className="rounded bg-rose-500/20 text-rose-400 px-2 py-0.5 text-[10px] font-bold uppercase">
                 WebRTC Live
+              </span>
+              <span
+                className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                  isSocketOnline
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-amber-500/20 text-amber-300 animate-pulse'
+                }`}
+                title={
+                  isSocketOnline
+                    ? 'Đã kết nối máy chủ Realtime Socket.IO'
+                    : 'Đang đánh thức / kết nối máy chủ Realtime (Render)...'
+                }
+              >
+                {isSocketOnline ? 'Realtime: Online' : 'Đang kết nối Realtime...'}
               </span>
             </div>
             <p className="text-[11px] text-gray-400 font-mono">
