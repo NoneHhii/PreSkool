@@ -372,7 +372,7 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
 
   const handleStartExamPrompt = (quiz: QuizData) => {
     setActiveQuiz(quiz);
-    if (quiz.password && isStudent) {
+    if ((quiz.hasPassword || quiz.password) && isStudent) {
       setQuizPasswordInput('');
       setShowPasswordModal(true);
     } else {
@@ -426,6 +426,10 @@ export const LmsQuizzes: React.FC<LmsQuizzesProps> = ({
       setExamResult(null);
       setIsExamRunning(true);
     } catch (err: any) {
+      if (err?.response?.data?.errorCode === 'QUIZ_PASSWORD_INVALID' && !showPasswordModal) {
+        setQuizPasswordInput('');
+        setShowPasswordModal(true);
+      }
       showToast(
         err?.response?.data?.message || 'Không thể bắt đầu bài thi. Vui lòng kiểm tra mật khẩu hoặc thời gian mở đề.',
         'error'

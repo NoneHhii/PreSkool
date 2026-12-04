@@ -122,6 +122,7 @@ export interface QuizData {
   closeTime: string;
   durationMinutes: number;
   password?: string;
+  hasPassword?: boolean;
   ipRange?: string;
   maxAttempts?: number;
   shuffleQuestions?: boolean;
