@@ -717,9 +717,7 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
               const statusInfo = getAssignmentStatusBadge(ass);
               const mySub = ass.id ? mySubmissionsByAssignment[ass.id] : undefined;
               const isSubmitted = Boolean(ass.isSubmitted || mySub);
-              const isGraded =
-                (mySub?.score !== undefined && mySub?.score !== null) ||
-                (ass.score !== undefined && ass.score !== null);
+              const isGraded = mySub?.score !== undefined && mySub?.score !== null;
               const isSubmitDisabled = statusInfo.isLocked || isGraded;
               return (
             <div
