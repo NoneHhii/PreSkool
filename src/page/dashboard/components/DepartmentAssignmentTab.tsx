@@ -145,18 +145,21 @@ export default function DepartmentAssignmentTab({ user }: DepartmentAssignmentTa
   }, [teachers, myDepartment]);
 
   const teacherHoursMap = useMemo(() => {
-    const map: Record<string, number> = {};
-    deptTeachers.forEach((t) => {
-      if (typeof t.assignedHours === 'number') {
-        map[t.id] = t.assignedHours;
-      } else {
-        map[t.id] = classes
-          .filter((c) => c.teacherId === t.id || c.teacher?.id === t.id)
-          .reduce((sum, c) => sum + estimateClassHours(c), 0);
-      }
+    const computedMap: Record<string, number> = {};
+    classes.forEach((c) => {
+      const tid = c.teacherId || c.teacher?.id;
+      if (!tid) return;
+      computedMap[tid] = (computedMap[tid] || 0) + estimateClassHours(c);
+    });
+
+    const map: Record<string, number> = { ...computedMap };
+    teachers.forEach((t) => {
+      const apiHours = typeof t.assignedHours === 'number' ? t.assignedHours : 0;
+      const clsHours = computedMap[t.id] || 0;
+      map[t.id] = apiHours > 0 ? apiHours : clsHours;
     });
     return map;
-  }, [deptTeachers, classes]);
+  }, [teachers, classes]);
 
   const filteredClasses = useMemo(() => {
     return classes.filter((c) => {

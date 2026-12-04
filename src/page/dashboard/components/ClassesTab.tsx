@@ -112,6 +112,7 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
   const [rosterSearch, setRosterSearch] = useState('');
   const [rosterAttendanceMap, setRosterAttendanceMap] = useState<Record<string, string>>({});
   const [rosterApiStudents, setRosterApiStudents] = useState<any[] | null>(null);
+  const [rosterCountsByClassId, setRosterCountsByClassId] = useState<Record<string, number>>({});
   const [rosterLoading, setRosterLoading] = useState(false);
 
   // Auto Assign Modal
@@ -353,8 +354,10 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
       const rosterData = (rosterRes as any)?.data?.data || (rosterRes as any)?.data;
       if (Array.isArray(rosterData)) {
         setRosterApiStudents(rosterData);
+        setRosterCountsByClassId((prev) => ({ ...prev, [cls.id]: rosterData.length }));
       } else if (Array.isArray(rosterData?.students)) {
         setRosterApiStudents(rosterData.students);
+        setRosterCountsByClassId((prev) => ({ ...prev, [cls.id]: rosterData.students.length }));
       }
 
       const warnData = (warningRes as any)?.data?.data || (warningRes as any)?.data;
@@ -376,8 +379,19 @@ export default function ClassesTab({ user, onNavigateTab }: ClassesTabProps = {}
   };
 
   const getStudentCount = (cls: Class) => {
+    const raw = cls as any;
     const students = getClassStudents(cls);
-    return Math.max(students.length, cls.students?.length || 0);
+    const countFromApi = Math.max(
+      typeof cls._count?.students === 'number' ? cls._count.students : 0,
+      typeof raw._count?.enrollments === 'number' ? raw._count.enrollments : 0,
+      typeof raw._count?.classStudents === 'number' ? raw._count.classStudents : 0,
+      typeof raw.enrolledCount === 'number' ? raw.enrolledCount : 0,
+      typeof raw.studentCount === 'number' ? raw.studentCount : 0,
+      typeof raw.currentCapacity === 'number' ? raw.currentCapacity : 0,
+      typeof raw.currentStudents === 'number' ? raw.currentStudents : 0
+    );
+    const cachedRosterCount = rosterCountsByClassId[cls.id] || 0;
+    return Math.max(students.length, cls.students?.length || 0, countFromApi, cachedRosterCount);
   };
 
   const handleInitPracticeGroups = async (cls: Class) => {

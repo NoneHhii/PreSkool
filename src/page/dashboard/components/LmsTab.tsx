@@ -510,7 +510,13 @@ export default function LmsTab({ user }: { user: any }) {
                     const moduleCount = sup?.modulesCount ?? sup?._count?.lmsmodules ?? 0;
                     const assignmentCount = sup?.assignmentsCount ?? sup?._count?.assignments ?? 0;
                     const quizCount = sup?.quizzesCount ?? sup?._count?.quizzes ?? 0;
-                    const studentCount = sup?.enrolledStudents ?? sup?._count?.students ?? cls.students?.length ?? 0;
+                    const studentCount = Math.max(
+                      Number(sup?.enrolledStudents ?? 0),
+                      Number(sup?._count?.students ?? 0),
+                      Number(cls._count?.students ?? 0),
+                      Number((cls as any).enrolledCount ?? 0),
+                      cls.students?.length ?? 0
+                    );
                     const hasLmsContent = moduleCount > 0 || assignmentCount > 0 || quizCount > 0;
                     return (
                       <tr key={cls.id} className="hover:bg-blue-50/30 transition">

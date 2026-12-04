@@ -408,7 +408,7 @@ export const TeacherOverview: React.FC<TeacherOverviewProps> = ({ onNavigateTab,
                     <div className="text-gray-700 font-medium truncate">{cls.course?.name || '—'}</div>
                   </div>
                   <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-700 shrink-0">
-                    {cls.course?.credits ?? 0} TC • {cls.students?.length ?? (cls as any)._count?.students ?? 0} SV
+                    {cls.course?.credits ?? 0} TC • {Math.max(cls.students?.length ?? 0, cls._count?.students ?? 0, Number((cls as any).enrolledCount ?? 0))} SV
                   </span>
                 </div>
               ))}

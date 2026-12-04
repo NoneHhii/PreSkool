@@ -153,17 +153,27 @@ export default function FacultyApprovalTab({ user }: FacultyApprovalTabProps = {
   }, [teachers, myFaculty, facultyDepartments]);
 
   const teacherHoursMap = useMemo(() => {
-    const map: Record<string, number> = {};
-    facultyTeachers.forEach((t) => {
-      if (typeof t.assignedHours === 'number') map[t.id] = t.assignedHours;
-      else {
-        map[t.id] = classes
-          .filter((c) => c.teacherId === t.id || c.teacher?.id === t.id)
-          .reduce((sum, c) => sum + estimateClassHours(c), 0);
+    const computedMap: Record<string, number> = {};
+    classes.forEach((c) => {
+      const tid = c.teacherId || c.teacher?.id;
+      if (!tid) return;
+      computedMap[tid] = (computedMap[tid] || 0) + estimateClassHours(c);
+    });
+
+    const map: Record<string, number> = { ...computedMap };
+    teachers.forEach((t) => {
+      const apiHours = typeof t.assignedHours === 'number' ? t.assignedHours : 0;
+      const clsHours = computedMap[t.id] || 0;
+      map[t.id] = apiHours > 0 ? apiHours : clsHours;
+    });
+    classes.forEach((c) => {
+      const t = c.teacher as any;
+      if (t?.id && typeof t.assignedHours === 'number' && t.assignedHours > 0) {
+        map[t.id] = t.assignedHours;
       }
     });
     return map;
-  }, [facultyTeachers, classes]);
+  }, [teachers, classes]);
 
   const stats = useMemo(() => {
     const totalClasses = classes.length;
@@ -478,10 +488,19 @@ export default function FacultyApprovalTab({ user }: FacultyApprovalTabProps = {
                       effectiveStatus,
                       Boolean(cls.teacherId || cls.teacher)
                     );
-                    const teacherObj =
-                      cls.teacher || (cls.teacherId ? teachers.find((t) => t.id === cls.teacherId) : undefined);
-                    const used = teacherObj ? teacherHoursMap[teacherObj.id] || 0 : 0;
-                    const max = teacherObj?.maxTeachingHours ?? 0;
+                    const matchedTeacher = cls.teacherId
+                      ? teachers.find((t) => t.id === cls.teacherId)
+                      : undefined;
+                    const teacherObj = cls.teacher
+                      ? { ...(matchedTeacher || {}), ...cls.teacher }
+                      : matchedTeacher;
+                    const used = teacherObj
+                      ? (typeof (cls as any).teacherAssignedHours === 'number' &&
+                        (cls as any).teacherAssignedHours > 0
+                          ? (cls as any).teacherAssignedHours
+                          : teacherHoursMap[teacherObj.id] ?? 0)
+                      : 0;
+                    const max = teacherObj?.maxTeachingHours ?? matchedTeacher?.maxTeachingHours ?? 0;
 
                     return (
                       <tr key={cls.id} className="hover:bg-gray-50/70 transition">
@@ -565,6 +584,15 @@ export default function FacultyApprovalTab({ user }: FacultyApprovalTabProps = {
                                 Từ chối
                               </button>
                             </div>
+                          )}
+                          {effectiveStatus === 'DRAFT' && (
+                            <span className="text-[11px] text-gray-400 italic">Chờ BM trình</span>
+                          )}
+                          {effectiveStatus === 'REJECTED' && (
+                            <span className="text-[11px] text-rose-400 italic">Chờ BM sửa</span>
+                          )}
+                          {effectiveStatus === 'UNASSIGNED' && (
+                            <span className="text-[11px] text-gray-400 italic">Chưa giao GV</span>
                           )}
                           {cls.assignmentStatus === 'APPROVED' && (
                             <button
