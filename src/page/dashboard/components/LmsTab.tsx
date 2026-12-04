@@ -626,7 +626,12 @@ export default function LmsTab({ user }: { user: any }) {
                 <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded uppercase">
                   {isAdmin ? 'Thanh Tra Lớp Học Phần' : 'LMS Học Trực Tuyến'}
                 </span>
-                <span className="text-[11px] text-gray-400 font-medium">Học kỳ 1 • 2026-2027</span>
+                <span className="text-[11px] text-gray-400 font-medium">
+                  {(() => {
+                    const cls = classes.find((c) => c.id === selectedClassId);
+                    return `Học kỳ ${cls?.semester || 1} • ${cls?.academicYear || '2026-2027'}`;
+                  })()}
+                </span>
               </div>
               <h2 className="text-base font-bold text-gray-900 mt-0.5">{selectedClassName}</h2>
             </div>

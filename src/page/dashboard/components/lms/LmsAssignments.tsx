@@ -717,6 +717,10 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
               const statusInfo = getAssignmentStatusBadge(ass);
               const mySub = ass.id ? mySubmissionsByAssignment[ass.id] : undefined;
               const isSubmitted = Boolean(ass.isSubmitted || mySub);
+              const isGraded =
+                (mySub?.score !== undefined && mySub?.score !== null) ||
+                (ass.score !== undefined && ass.score !== null);
+              const isSubmitDisabled = statusInfo.isLocked || isGraded;
               return (
             <div
               key={ass.id}
@@ -819,10 +823,10 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                 <div className="flex flex-row lg:flex-col gap-2 shrink-0 self-end lg:self-center">
                   {isStudent && (
                     <button
-                      disabled={statusInfo.isLocked}
+                      disabled={isSubmitDisabled}
                       onClick={() => handleOpenSubmit(ass)}
                       className={`flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white transition shadow-xs ${
-                        statusInfo.isLocked
+                        isSubmitDisabled
                           ? 'bg-gray-300 cursor-not-allowed'
                           : isSubmitted
                           ? 'bg-amber-600 hover:bg-amber-700 cursor-pointer'
@@ -831,7 +835,9 @@ export const LmsAssignments: React.FC<LmsAssignmentsProps> = ({
                     >
                       <UploadCloud className="h-4 w-4" />
                       <span>
-                        {statusInfo.isLocked
+                        {isGraded
+                          ? 'Đã chấm điểm'
+                          : statusInfo.isLocked
                           ? statusInfo.label
                           : isSubmitted
                           ? 'Nộp Lại (Resubmit)'
