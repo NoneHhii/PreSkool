@@ -9,9 +9,15 @@ export interface RescheduleRequestData {
 }
 
 export interface RollCallData {
-  classId: string;
-  date: string;
-  attendanceRecords: {
+  classId?: string;
+  scheduleId?: string;
+  date?: string;
+  attendances?: {
+    studentId: string;
+    status: 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED';
+    notes?: string;
+  }[];
+  attendanceRecords?: {
     studentId: string;
     status: 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED';
     note?: string;
@@ -27,7 +33,7 @@ export interface TeachingLogData {
 }
 
 export const teacherService = {
-  getMySchedule: (params?: { startDate?: string; endDate?: string }) => {
+  getMySchedule: (params?: { startDate?: string; endDate?: string; includeTentative?: boolean }) => {
     return api.get('/v1/teacher/my-schedule', { params });
   },
 
@@ -37,6 +43,10 @@ export const teacherService = {
 
   getClassRoster: (classId: string) => {
     return api.get(`/v1/teacher/classes/${classId}/roster`);
+  },
+
+  getMyRescheduleRequests: () => {
+    return api.get('/v1/teacher/reschedule-requests/me');
   },
 
   requestReschedule: (data: RescheduleRequestData) => {

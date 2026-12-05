@@ -24,13 +24,47 @@ export interface UserProfile {
     avatarUrl?: string;
   };
   student?: {
+    id?: string;
     studentCode?: string;
+    cohort?: string;
+    status?: string;
+    majorId?: string;
+    major?: { id: string; code: string; name: string } | null;
+    homeroomClassId?: string;
+    homeroomClass?: {
+      id: string;
+      code: string;
+      name: string;
+      advisor?: {
+        id?: string;
+        teacherCode?: string;
+        fullName?: string;
+        email?: string;
+        phone?: string;
+      } | null;
+    } | null;
     enrollmentDate?: string | null;
-  };
+  } | null;
   teacher?: {
+    id?: string;
+    userId?: string;
     teacherCode?: string;
-    department?: string;
-  };
+    specialization?: string;
+    facultyId?: string;
+    departmentId?: string;
+    academicDegree?: 'BACHELOR' | 'MASTER' | 'PHD' | 'ASSOC_PROF' | 'PROFESSOR' | string;
+    position?: 'LECTURER' | 'HEAD_OF_DEPARTMENT' | 'VICE_DEAN' | 'DEAN' | string;
+    contractType?: 'FULL_TIME' | 'VISITING' | string;
+    maxTeachingHours?: number;
+    faculty?: { id: string; code: string; name: string };
+    department?: { id: string; code: string; name: string } | string;
+    qualifiedCourses?: Array<{
+      id: string;
+      teacherId: string;
+      courseId: string;
+      course: { id: string; code: string; name: string; credits: number };
+    }>;
+  } | null;
 }
 
 export interface ProfileResponse {
@@ -86,6 +120,36 @@ export const userService = {
     return response.data;
   },
 
+  importTeachers: async (file: File): Promise<ImportResponse> => {
+    const formData = new FormData();
+    formData.append('file', file);
+
+    const response = await api.post<ImportResponse>('/users/import-teachers', formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+    });
+
+    return response.data;
+  },
+
+  downloadTeachersTemplate: async (): Promise<void> => {
+    const response = await api.get('/users/import-teachers/template', {
+      responseType: 'blob',
+    });
+    const blob = new Blob([response.data], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'import_teachers_template.xlsx';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  },
+
   getMe: async (): Promise<ProfileResponse> => {
     const response = await api.get<ProfileResponse>('/users/me');
     return response.data;
@@ -99,5 +163,5 @@ export const userService = {
   changePassword: async (data: ChangePasswordRequest): Promise<BaseResponse> => {
     const response = await api.put<BaseResponse>('/users/me/password', data);
     return response.data;
-  }
+  },
 };

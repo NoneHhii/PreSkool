@@ -3,6 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { InputField } from './InputField';
 // import { SocialLogin } from './SocialLogin';
 import { authService } from '../../services/auth.service';
+import { connectSocket } from '../../services/socket';
+import { invalidateAuthSession } from '../../services/api';
+import { getApiErrorMessage } from '../../utils/apiError';
 
 export const LoginForm: React.FC = () => {
   const navigate = useNavigate();
@@ -21,18 +24,23 @@ export const LoginForm: React.FC = () => {
       const response = await authService.login(email, password);
 
       if (response.data?.accessToken) {
+        // Vô hiệu hoá mọi refresh request còn treo từ phiên trước.
+        invalidateAuthSession();
         localStorage.setItem('token', response.data.accessToken);
+        if (response.data.refreshToken) {
+          localStorage.setItem('refreshToken', response.data.refreshToken);
+        }
+        connectSocket(response.data.accessToken);
         if (response.data.user) {
           localStorage.setItem('user', JSON.stringify(response.data.user));
-          alert(`Login successful! Welcome ${response.data.user.role || 'User'}.`);
-        } else {
-          alert('Login successful!');
         }
-        navigate('/dashboard');
+        navigate('/dashboard', { replace: true });
       }
     } catch (err: any) {
       console.error('Login error:', err);
-      setError(err.response?.data?.message || 'Login failed. Please check your credentials.');
+      setError(
+        getApiErrorMessage(err, 'Đăng nhập thất bại. Vui lòng kiểm tra lại tài khoản và mật khẩu.')
+      );
     } finally {
       setLoading(false);
     }
@@ -43,18 +51,6 @@ export const LoginForm: React.FC = () => {
       <h2 className="text-xl font-bold text-gray-900">Welcome</h2>
       <p className="mt-1 text-xs text-gray-500 my-5">Please enter your details to sign in</p>
 
-      {/* Social Buttons */}
-      {/* <div className="mt-5">
-        <SocialLogin />
-      </div> */}
-
-      {/* Divider */}
-      {/* <div className="my-5 flex items-center">
-        <div className="grow border-t border-gray-200"></div>
-        <span className="mx-3 text-[11px] font-medium tracking-wider text-gray-400 uppercase">OR</span>
-        <div className="grow border-t border-gray-200"></div>
-      </div> */}
-
       {/* Form */}
       <form onSubmit={handleSubmit} className="space-y-4">
         {error && (
@@ -64,8 +60,9 @@ export const LoginForm: React.FC = () => {
         )}
 
         <InputField
-          label="Email Address"
-          type="email"
+          label="Tài khoản (Email / Username / MSSV)"
+          type="text"
+          placeholder="admin, hung.nv, 26107002..."
           value={email}
           onChange={(e: ChangeEvent<HTMLInputElement>) => setEmail(e.target.value)}
         />
@@ -97,7 +94,7 @@ export const LoginForm: React.FC = () => {
         <button
           type="submit"
           disabled={loading}
-          className="w-full rounded-md bg-[#4e73df] py-2.5 text-xs font-semibold text-white transition hover:bg-[#3e63cf] shadow-sm disabled:opacity-70 disabled:cursor-not-allowed flex items-center justify-center"
+          className="w-full rounded-md bg-[#4e73df] py-2.5 text-xs font-semibold text-white transition hover:bg-[#3e63cf] shadow-sm disabled:opacity-70 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer"
         >
           {loading ? (
             <svg className="animate-spin -ml-1 mr-2 h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
@@ -107,15 +104,44 @@ export const LoginForm: React.FC = () => {
           ) : null}
           {loading ? 'Signing In...' : 'Sign In'}
         </button>
-      </form>
 
-      {/* Footer link */}
-      {/* <p className="mt-5 text-center text-xs text-gray-500">
-        Don't have an account?{' '}
-        <a href="#" className="font-semibold text-blue-600 hover:underline">
-          Create Account
-        </a>
-      </p> */}
+        {/* Demo Quick Fill */}
+        <div className="pt-3 border-t border-gray-100">
+          <p className="text-[11px] font-semibold text-gray-500 mb-2">Tài khoản mẫu để test nhanh:</p>
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEmail('admin');
+                setPassword('adminpassword123');
+              }}
+              className="rounded-md border border-gray-200 bg-gray-50/80 py-1.5 px-2 text-center text-[11px] font-semibold text-gray-700 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 transition cursor-pointer"
+            >
+              Admin
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEmail('hung.nv');
+                setPassword('Teacher@123');
+              }}
+              className="rounded-md border border-gray-200 bg-gray-50/80 py-1.5 px-2 text-center text-[11px] font-semibold text-gray-700 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 transition cursor-pointer"
+            >
+              Giảng viên
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEmail('26107002');
+                setPassword('05092008');
+              }}
+              className="rounded-md border border-gray-200 bg-gray-50/80 py-1.5 px-2 text-center text-[11px] font-semibold text-gray-700 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 transition cursor-pointer"
+            >
+              Sinh viên
+            </button>
+          </div>
+        </div>
+      </form>
     </div>
   );
 };

@@ -5,6 +5,13 @@ import {
   type StudentStatusUpdateData,
 } from '../../../services/student.service';
 import {
+  academicService,
+  type Major,
+  type HomeroomClass,
+} from '../../../services/academic.service';
+import { getApiErrorMessage } from '../../../utils/apiError';
+import { toLocalDateInputValue } from '../../../utils/date';
+import {
   Search,
   Filter,
   User,
@@ -30,7 +37,9 @@ interface StudentItem {
   policyObject?: string;
   cohort: string;
   majorName: string;
+  majorId?: string;
   homeroomClassName: string;
+  homeroomClassId?: string;
   status: 'ACTIVE' | 'SUSPENDED' | 'DROPPED' | 'GRADUATED';
   gender: 'Male' | 'Female';
   statusLogs?: {
@@ -47,6 +56,8 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
   const searchInputId = useId();
   const statusFilterId = useId();
   const cohortFilterId = useId();
+  const majorFilterId = useId();
+  const homeroomFilterId = useId();
   const identityCardInputId = useId();
   const birthPlaceInputId = useId();
   const emergencyNameInputId = useId();
@@ -58,26 +69,21 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
   const statusNoteInputId = useId();
 
   const isAdmin = user?.role === 'ADMIN';
-
-  if (user?.role === 'STUDENT') {
-    return (
-      <div className="bg-white p-8 rounded-2xl border border-gray-100 shadow-sm text-center max-w-xl mx-auto my-12">
-        <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-full flex items-center justify-center mx-auto mb-4">
-          <User className="w-8 h-8" />
-        </div>
-        <h3 className="text-xl font-bold text-gray-900 mb-2">Quyền Truy Cập Bị Giới Hạn</h3>
-        <p className="text-gray-500 text-sm">
-          Sinh viên không có quyền tra cứu danh bạ toàn trường để đảm bảo an toàn thông tin cá nhân.
-        </p>
-      </div>
-    );
-  }
+  const isStudent = user?.role === 'STUDENT';
 
   const [students, setStudents] = useState<StudentItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [totalStudents, setTotalStudents] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const PAGE_SIZE = 20;
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [cohortFilter, setCohortFilter] = useState('');
+  const [majorFilter, setMajorFilter] = useState('');
+  const [homeroomFilter, setHomeroomFilter] = useState('');
+  const [majors, setMajors] = useState<Major[]>([]);
+  const [homerooms, setHomerooms] = useState<HomeroomClass[]>([]);
 
   // Selected student for detail modal
   const [selectedStudent, setSelectedStudent] = useState<StudentItem | null>(null);
@@ -92,15 +98,24 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
   const [statusForm, setStatusForm] = useState<StudentStatusUpdateData>({
     newStatus: 'SUSPENDED',
     decisionNumber: '',
-    effectiveDate: new Date().toISOString().split('T')[0],
+    effectiveDate: toLocalDateInputValue(),
     note: '',
   });
 
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  useEffect(() => {
-    fetchStudents();
-  }, [statusFilter, cohortFilter]);
+  const loadLookups = async () => {
+    try {
+      const [mRes, hRes] = await Promise.all([
+        academicService.getMajors(),
+        academicService.getHomerooms(),
+      ]);
+      setMajors(mRes.data || []);
+      setHomerooms(hRes.data || []);
+    } catch (err) {
+      console.warn('Failed to load majors/homerooms for student filter:', err);
+    }
+  };
 
   const fetchStudents = async () => {
     setLoading(true);
@@ -109,6 +124,10 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
         search: search.trim() || undefined,
         status: statusFilter || undefined,
         cohort: cohortFilter || undefined,
+        majorId: majorFilter || undefined,
+        homeroomClassId: homeroomFilter || undefined,
+        page,
+        limit: PAGE_SIZE,
       });
 
       let rawList: any[] = [];
@@ -137,7 +156,7 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
         emergencyContactName: s.user?.profile?.emergencyContactName || s.emergencyContactName || '',
         emergencyContactPhone: s.user?.profile?.emergencyContactPhone || s.emergencyContactPhone || '',
         policyObject: s.user?.profile?.policyObject || s.policyObject || '',
-        cohort: s.cohort ? (String(s.cohort).startsWith('K') ? String(s.cohort) : `K${s.cohort}`) : 'K1',
+        cohort: s.cohort ? (String(s.cohort).startsWith('K') ? String(s.cohort) : `K${s.cohort}`) : '—',
         majorName: s.major?.name || s.majorName || (s.major?.code ? `Ngành ${s.major.code}` : 'Chưa phân ngành'),
         homeroomClassName: s.homeroomClass?.name || s.homeroomClassName || 'Chưa xếp lớp',
         status: (s.status || s.user?.status || 'ACTIVE') as any,
@@ -145,23 +164,71 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
         statusLogs: s.statusLogs || [],
       }));
 
+      const pager = payload?.data ?? payload ?? {};
+      setTotalStudents(Number(pager.total ?? formatted.length) || formatted.length);
+      setTotalPages(Math.max(1, Number(pager.totalPages ?? 1) || 1));
       setStudents(formatted);
-    } catch (err) {
+    } catch (err: any) {
       console.warn('API error fetching students:', err);
       setStudents([]);
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể tải danh sách sinh viên từ máy chủ.'),
+      });
     } finally {
       setLoading(false);
     }
   };
 
+  useEffect(() => {
+    if (isStudent) return;
+    loadLookups();
+  }, [isStudent]);
+
+  useEffect(() => {
+    if (isStudent) return;
+    fetchStudents();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isStudent, statusFilter, cohortFilter, majorFilter, homeroomFilter, page]);
+
+  // Đổi bộ lọc phải quay về trang 1.
+  useEffect(() => {
+    setPage(1);
+  }, [statusFilter, cohortFilter, majorFilter, homeroomFilter]);
+
+  if (isStudent) {
+    return (
+      <div className="bg-white p-8 rounded-2xl border border-gray-100 shadow-sm text-center max-w-xl mx-auto my-12">
+        <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-full flex items-center justify-center mx-auto mb-4">
+          <User className="w-8 h-8" />
+        </div>
+        <h3 className="text-xl font-bold text-gray-900 mb-2">Quyền Truy Cập Bị Giới Hạn</h3>
+        <p className="text-gray-500 text-sm">
+          Sinh viên không có quyền tra cứu danh bạ toàn trường để đảm bảo an toàn thông tin cá nhân.
+        </p>
+      </div>
+    );
+  }
+
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    fetchStudents();
+    if (page !== 1) setPage(1);
+    else fetchStudents();
   };
 
-  const openDetail = (s: StudentItem) => {
+  const openDetail = async (s: StudentItem) => {
     setSelectedStudent(s);
     setShowDetailModal(true);
+    // Danh sách không trả statusLogs; tải chi tiết để có lịch sử biến động.
+    try {
+      const res = await studentService.getStudentById(s.id);
+      const detail = res?.data?.data ?? res?.data;
+      if (detail?.statusLogs) {
+        setSelectedStudent((prev) => (prev ? { ...prev, statusLogs: detail.statusLogs } : prev));
+      }
+    } catch {
+      // giữ dữ liệu danh sách nếu không tải được chi tiết
+    }
   };
 
   const openProfileEdit = (s: StudentItem) => {
@@ -183,21 +250,12 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
       await studentService.updateProfile(selectedStudent.id, profileForm);
       setMessage({ type: 'success', text: 'Cập nhật thông tin hồ sơ thành công!' });
       setShowProfileModal(false);
-      // Update local
-      setStudents((prev) =>
-        prev.map((item) =>
-          item.id === selectedStudent.id ? { ...item, ...profileForm } : item
-        )
-      );
+      await fetchStudents();
     } catch (err: any) {
-      // Local fallback update for demo
-      setStudents((prev) =>
-        prev.map((item) =>
-          item.id === selectedStudent.id ? { ...item, ...profileForm } : item
-        )
-      );
-      setMessage({ type: 'success', text: 'Cập nhật thành công (Demo mode)' });
-      setShowProfileModal(false);
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể cập nhật hồ sơ sinh viên.'),
+      });
     }
   };
 
@@ -206,7 +264,7 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
     setStatusForm({
       newStatus: 'SUSPENDED',
       decisionNumber: '',
-      effectiveDate: new Date().toISOString().split('T')[0],
+      effectiveDate: toLocalDateInputValue(),
       note: '',
     });
     setShowStatusModal(true);
@@ -219,16 +277,12 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
       await studentService.updateStatus(selectedStudent.id, statusForm);
       setMessage({ type: 'success', text: `Đã đổi trạng thái sang ${statusForm.newStatus}!` });
       setShowStatusModal(false);
-      fetchStudents();
+      await fetchStudents();
     } catch (err: any) {
-      // Demo update
-      setStudents((prev) =>
-        prev.map((item) =>
-          item.id === selectedStudent.id ? { ...item, status: statusForm.newStatus } : item
-        )
-      );
-      setMessage({ type: 'success', text: `Đã cập nhật trạng thái học vụ (Demo mode)` });
-      setShowStatusModal(false);
+      setMessage({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Không thể cập nhật trạng thái học vụ.'),
+      });
     }
   };
 
@@ -295,7 +349,7 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
           />
         </form>
 
-        <div className="flex items-center gap-3 w-full md:w-auto">
+        <div className="flex items-center gap-3 w-full md:w-auto flex-wrap">
           <div className="flex items-center gap-2 text-sm text-gray-600">
             <Filter className="w-4 h-4" />
             <span>Lọc:</span>
@@ -322,11 +376,41 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
             className="border border-gray-200 rounded-xl px-3 py-2 text-sm bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             <option value="">Tất cả khóa</option>
-            <option value="1">Khóa 1 (K1)</option>
-            <option value="2026">Khóa 2026</option>
-            <option value="K18">Khóa K18</option>
-            <option value="K17">Khóa K17</option>
-            <option value="K16">Khóa K16</option>
+            {['1', '2', '3', '4', '5', '6'].map((c) => (
+              <option key={c} value={c}>
+                Khóa {c}
+              </option>
+            ))}
+          </select>
+
+          <label htmlFor={majorFilterId} className="sr-only">Lọc theo ngành</label>
+          <select
+            id={majorFilterId}
+            value={majorFilter}
+            onChange={(e) => setMajorFilter(e.target.value)}
+            className="border border-gray-200 rounded-xl px-3 py-2 text-sm bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="">Tất cả ngành</option>
+            {majors.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name} ({m.code})
+              </option>
+            ))}
+          </select>
+
+          <label htmlFor={homeroomFilterId} className="sr-only">Lọc theo lớp</label>
+          <select
+            id={homeroomFilterId}
+            value={homeroomFilter}
+            onChange={(e) => setHomeroomFilter(e.target.value)}
+            className="border border-gray-200 rounded-xl px-3 py-2 text-sm bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="">Tất cả lớp sinh hoạt</option>
+            {homerooms.map((h) => (
+              <option key={h.id} value={h.id}>
+                {h.name}
+              </option>
+            ))}
           </select>
         </div>
       </div>
@@ -338,6 +422,7 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
         ) : students.length === 0 ? (
           <div className="p-12 text-center text-gray-400">Không tìm thấy sinh viên nào phù hợp</div>
         ) : (
+          <>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
@@ -400,6 +485,31 @@ export default function StudentDirectoryTab({ user }: { user: any }) {
               </tbody>
             </table>
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 px-5 py-3 text-xs text-gray-600">
+            <span>
+              Trang <strong>{page}</strong> / {totalPages} • Tổng{' '}
+              <strong>{totalStudents}</strong> sinh viên
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={page <= 1 || loading}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="rounded-lg border border-gray-200 px-3 py-1.5 font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                ← Trước
+              </button>
+              <button
+                type="button"
+                disabled={page >= totalPages || loading}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="rounded-lg border border-gray-200 px-3 py-1.5 font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Sau →
+              </button>
+            </div>
+          </div>
+          </>
         )}
       </div>
 

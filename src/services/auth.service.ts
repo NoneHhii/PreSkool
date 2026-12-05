@@ -1,4 +1,6 @@
-import api from './api';
+import api, { invalidateAuthSession } from './api';
+import { disconnectSocket } from './socket';
+import { clearScopedAppStorage } from '../utils/authStorage';
 
 export interface LoginResponse {
   message: string;
@@ -9,7 +11,18 @@ export interface LoginResponse {
       id: string;
       email: string;
       role: string;
+      student?: any;
+      teacher?: any;
+      [key: string]: any;
     };
+  };
+}
+
+export interface RefreshResponse {
+  message: string;
+  data?: {
+    accessToken: string;
+    refreshToken: string;
   };
 }
 
@@ -21,13 +34,34 @@ export const authService = {
     });
     return response.data;
   },
-  
-  logout: () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
+
+  refresh: async (refreshToken: string): Promise<RefreshResponse> => {
+    const response = await api.post<RefreshResponse>('/auth/refresh', { refreshToken });
+    return response.data;
   },
-  
+
+  logout: () => {
+    const refreshToken = localStorage.getItem('refreshToken');
+    const accessToken = localStorage.getItem('token');
+
+    // Clear auth state & socket synchronously so route guards immediately treat user as logged out
+    invalidateAuthSession();
+    disconnectSocket();
+    clearScopedAppStorage();
+
+    // Revoke token on backend in background without blocking navigation
+    api
+      .post(
+        '/auth/logout',
+        refreshToken ? { refreshToken } : {},
+        accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : undefined
+      )
+      .catch(() => {
+        // Ignore network/401 errors during background logout cleanup
+      });
+  },
+
   isAuthenticated: () => {
     return !!localStorage.getItem('token');
-  }
+  },
 };
